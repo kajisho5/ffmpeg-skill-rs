@@ -23,3 +23,15 @@ path = "src/bin/probe.rs"
 [lib]
 name = "ffskill"
 path = "src/lib.rs"
+
+[[bin]]
+name = "deinterlace"
+path = "src/bin/deinterlace.rs"
+
+[[bin]]
+name = "denoise"
+path = "src/bin/denoise.rs"
+
+[[bin]]
+name = "proxy"
+path = "src/bin/proxy.rs"

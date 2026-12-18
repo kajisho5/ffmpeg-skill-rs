@@ -1,19 +1,19 @@
 //! What the ported tools share: the error document and its exit, usage errors, running a
-//! child process, and JSON written the way Python's json module writes it.
+//! child process, and JSON written the way Python's json module writes it. The modules hold the
+//! shared core of the writing tools: the run's state and failure document (`state`), the command
+//! line (`args`), probe (`probe`), running ffmpeg (`runner`), the encoder decisions (`decision`)
+//! and the result document (`emit`).
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::process::{Command, exit};
 
-/// The error code ffmpeg-skill gives each error kind (error.code in the result document).
-fn code_of(kind: &str) -> &'static str {
-    match kind {
-        "input" => "INPUT_INVALID",
-        "ffmpeg" => "FFMPEG_EXECUTION_FAILED",
-        "missing_tool" => "TOOL_MISSING",
-        "output" => "OUTPUT_VERIFICATION_FAILED",
-        _ => "ERROR",
-    }
-}
+pub mod args;
+pub mod decision;
+pub mod emit;
+pub mod probe;
+pub mod py;
+pub mod runner;
+pub mod state;
 
 /// A refusal or failure, as ffmpeg-skill's die()/refuse() report it: "error: ..." and "hint: ..."
 /// on stderr, and under --json the failed document on stdout. Exit code 1.
@@ -27,25 +27,17 @@ pub struct Failure<'a> {
 
 impl Failure<'_> {
     pub fn exit(self, as_json: bool) -> ! {
-        eprintln!("error: {}", self.message);
-        if let Some(h) = &self.hint {
-            eprintln!("hint: {h}");
-        }
-        if as_json {
-            let mut error = json!({"kind": self.kind, "message": self.message, "code": code_of(self.kind), "retryable": false});
-            if let Some(h) = self.hint {
-                error["hint"] = json!(h);
-            }
-            if let Some(r) = self.reason {
-                error["reason"] = json!(r);
-            }
-            if let Some(d) = self.details {
-                error["details"] = Value::Object(d);
-            }
-            let doc = json!({"status": "failed", "exit_code": 1, "error": error, "commands": []});
-            println!("{}", pretty(&doc));
-        }
-        exit(1)
+        state::st().json = as_json;
+        state::die_with(
+            self.kind,
+            self.message,
+            state::DieOpts {
+                hint: self.hint,
+                reason: self.reason.map(str::to_string),
+                details: self.details.map(Value::Object),
+                ..Default::default()
+            },
+        )
     }
 }
 
