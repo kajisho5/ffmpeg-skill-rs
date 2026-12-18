@@ -194,8 +194,10 @@ pub fn decode_pcm_mono(path: &str, rate: i64) -> Vec<f64> {
         return vec![];
     }
     out.raw
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f64 / 32768.0)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b) as f64 / 32768.0)
         .collect()
 }
 
