@@ -10,6 +10,7 @@ it against ffmpeg-skill's `main` on every pull request.
 | Tool | Ported | Cases agreeing |
 |---|---|---|
 | `cut` | the stream copy of one `--start`/`--end` span (see the top of `src/bin/cut.rs` for what is not yet) | 21 of 21 |
+| `probe` | everything but `--analyze` and `--keyframes-near` (refused as not ported); stdout compared byte for byte | 35 of 35 |
 
 ## Why
 
@@ -17,6 +18,7 @@ A first trial (2026-12-18) measured what a port changes on `cut`, with both vers
 same 15 ffmpeg/ffprobe calls on a 2.5 s copy of a 1080p clip:
 
 - **Time**: about 0.2 s less per call, Python's own start-up and work; everything else is ffmpeg.
+  `probe`, where the work is one ffprobe call, goes from 0.20 s to 0.07 s (median of 20).
 - **Output**: byte-identical MP4.
 - **Defects**: the port's first version reported a 0.01 s cut as completed and verified (it wrote
   0.134 s), ran ffmpeg before refusing a `.txt` output, and gave no hint for a misspelt flag. Each
