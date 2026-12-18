@@ -11,6 +11,32 @@ it against ffmpeg-skill's `main` on every pull request.
 |---|---|---|
 | `cut` | the stream copy of one `--start`/`--end` span (see the top of `src/bin/cut.rs` for what is not yet) | 21 of 21 |
 | `probe` | everything but `--analyze` and `--keyframes-near` (refused as not ported); stdout compared byte for byte | 35 of 35 |
+| `deinterlace` | everything but `--plan` and `--hw` (refused as not ported); the result or failure document, stderr's wrote/error/hint/warning lines, the decoded output and the files left compared | 87 of 87 |
+| `denoise` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 99 of 99 |
+| `proxy` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 98 of 98 |
+
+The three re-encoding tools share a core in the library, ported from ffmpeg-skill's `_common`:
+`state` (the run's flags, commands and collector; die/refuse and the failure document), `args`
+(argparse's reading of the command line and apply_common()'s checks: shared flags spelled in full,
+--timeout's range, every number inside the range its help states, --quality, --codec prores's
+container), `probe` (probe(), which the `probe` tool prints too), `runner` (ffmpeg and ffprobe found
+and checked, input guards, the output checks before a command runs, the staging of an existing
+output, the even-size retry, --timeout, --progress, run_keeping_subtitles()), `decision` (the encoder
+line: x264 BT.709, the BT.601/RGB matrix conversion, x265 Main10 for HDR with its HDR10 metadata,
+--codec hevc/av1/prores; the VFR conform and the timecode an --fps relabels) and `emit` (the result
+document, source_carry and the dropped-track, HDR10 and bit-depth reports, --json-brief).
+
+Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw`, the variables
+`FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_STAGE`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,
+`FFMPEG_SKILL_MCP_PROGRESS`, `FFMPEG_SKILL_USAGE_LOG`, an argument with a control character, an
+FFmpeg outside 6.x-9.x or a git build (its untested-build warning), an output lock held by another
+run, and --codec av1 on a build without libsvtav1. SIGINT/SIGTERM handling (`kind: interrupted`) is
+not ported either: a stopped Rust tool ends without a document.
+
+x265, and x264 fed a 10-bit picture, are not byte-identical between two runs of the Python version
+itself; those cases (`NONDET` in `tests/compare.py`) compare everything but the file sizes, bitrates
+and frame hashes. `python3 tests/compare.py ... --py-twice` runs Python on both sides and shows that
+every other case is reproducible as it stands.
 
 ## Why
 

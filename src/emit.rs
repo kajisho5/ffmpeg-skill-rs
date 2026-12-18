@@ -1,0 +1,544 @@
+//! The result document a writing tool prints (ffmpeg-skill's emit.emit()): the output verified
+//! (it exists, is not empty, ffprobe reads a picture or sound from it), what it is ("wrote"), the
+//! commands that made it, its probe and identity, the encoder it was made with, what the source
+//! carried and the output kept (source_carry), the reports every tool gets (audio tracks left out,
+//! HDR10 metadata lost, bit depth reduced), and the collector. --json-brief trims it.
+
+use crate::pretty;
+use crate::probe::{MEDIA_EXT, Role, STILL_EXT, output_failed, probe};
+use crate::py::py_float;
+use crate::runner::{ext_of, file_identity, realpath};
+use crate::state::{merge_collector, st, warn};
+use serde_json::{Map, Value, json};
+use std::path::Path;
+
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::Null => false,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
+fn media_ext(p: &str) -> bool {
+    let e = ext_of(p).to_lowercase();
+    MEDIA_EXT.contains(&e.as_str()) && !e.is_empty()
+}
+
+/// verify_output: the success criterion of every writing tool; the probe (empty for non-media).
+pub fn verify_output(path: &str) -> Value {
+    if !Path::new(path).is_file() {
+        output_failed(path, "not written");
+    }
+    if std::fs::metadata(path)
+        .map(|m| m.len() == 0)
+        .unwrap_or(true)
+    {
+        output_failed(path, "0 bytes");
+    }
+    if !media_ext(path) {
+        return json!({});
+    }
+    let meta = probe(path, Role::Output);
+    if !truthy(&meta["video"]) && !truthy(&meta["audio"]) {
+        output_failed(path, "no video or audio stream");
+    }
+    meta
+}
+
+fn note_last_warning() {
+    let mut s = st();
+    if let Some(m) = s
+        .warnings
+        .last()
+        .and_then(|w| w["message"].as_str())
+        .map(str::to_string)
+        && !s.notes.contains(&m)
+    {
+        s.notes.push(m);
+    }
+}
+
+fn report_dropped_audio_tracks(meta: &Value) {
+    let (first, many) = {
+        let s = st();
+        (s.first_input.clone(), s.audio_inputs.len() > 1)
+    };
+    let Some(first) = first else { return };
+    if first.audio_tracks < 2 || meta.as_object().is_none_or(|m| m.is_empty()) || many {
+        return;
+    }
+    let kept = meta["audio_streams"].as_array().map(Vec::len).unwrap_or(0);
+    if kept == 0 || kept >= first.audio_tracks {
+        return;
+    }
+    if st()
+        .warnings
+        .iter()
+        .any(|w| w["code"] == "audio_tracks_dropped")
+    {
+        return;
+    }
+    let n = first.audio_tracks;
+    warn(
+        &format!(
+            "the source has {n} audio tracks; this output kept {kept} and left {} out (the tools write one audio track; --audio-stream N picks which, where a tool takes it)",
+            n - kept
+        ),
+        "audio_tracks_dropped",
+        vec![
+            ("source", json!(n)),
+            ("kept", json!(kept)),
+            ("dropped", json!(n - kept)),
+        ],
+    );
+    note_last_warning();
+}
+
+fn report_dropped_hdr10_metadata(meta: &Value) {
+    let (src, many) = {
+        let s = st();
+        (
+            s.first_input.as_ref().map(|f| f.hdr10_static.clone()),
+            s.video_inputs.len() > 1,
+        )
+    };
+    let v = &meta["video"];
+    let Some(src) = src.filter(truthy) else {
+        return;
+    };
+    if v["color_transfer"] != "smpte2084" || many {
+        return;
+    }
+    let have = &v["hdr10_static"];
+    let lost: Vec<&str> = ["mastering_display", "content_light"]
+        .into_iter()
+        .filter(|k| truthy(&src[*k]) && !truthy(&have[*k]))
+        .collect();
+    if lost.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = lost
+        .iter()
+        .map(|k| {
+            if *k == "mastering_display" {
+                "mastering display"
+            } else {
+                "content light level"
+            }
+        })
+        .collect();
+    warn(
+        &format!(
+            "the source's HDR10 {} metadata did not come through to this output (the encoder or this FFmpeg build did not write it); players may tone-map it differently",
+            names.join(" and ")
+        ),
+        "hdr10_metadata_dropped",
+        vec![("dropped", json!(lost)), ("codec", v["codec"].clone())],
+    );
+    note_last_warning();
+}
+
+fn report_reduced_bit_depth(output: &str, meta: &Value) {
+    let mut s = st();
+    let src = s.first_input.as_ref().and_then(|f| f.bit_depth);
+    let out = meta["video"]["bit_depth"].as_i64();
+    let ext = ext_of(output).to_lowercase();
+    if let (Some(src), Some(out)) = (src, out)
+        && src != 0
+        && out != 0
+        && out < src
+        && src > 8
+        && media_ext(output)
+        && !STILL_EXT.contains(&ext.as_str())
+        && s.video_inputs.len() <= 1
+    {
+        s.notes.push(format!(
+            "the source picture is {src}-bit and this output is {out}-bit: the encoder writes {out} bits (a ProRes master, --codec prores where the tool offers it, keeps the depth)"
+        ));
+    }
+}
+
+const CARRY_CONTENT: [&str; 6] = [
+    "subtitles",
+    "chapters",
+    "cover_art",
+    "audio_channels",
+    "attachments",
+    "video_streams",
+];
+const CARRY_TAGS: [&str; 3] = ["creation_time", "audio_language", "timecode"];
+
+fn carry_name(i: &str) -> &'static str {
+    match i {
+        "subtitles" => "subtitle track",
+        "chapters" => "chapters",
+        "cover_art" => "cover picture",
+        "audio_channels" => "audio channels",
+        "attachments" => "attached files (a subtitle track's fonts)",
+        _ => "video streams",
+    }
+}
+
+fn source_carry(output: &str, extra: &[(String, Value)]) -> Option<Value> {
+    let (first, src, out, expected, several) = {
+        let s = st();
+        let first = s.first_input.clone()?;
+        let own = realpath(output);
+        let several = [&s.video_inputs, &s.audio_inputs]
+            .iter()
+            .any(|set| set.iter().filter(|p| **p != own).count() > 1);
+        (
+            first.clone(),
+            s.carry.get(&realpath(&first.path)).cloned(),
+            s.carry.get(&own).cloned(),
+            s.expected_timecode.clone(),
+            several,
+        )
+    };
+    if several {
+        return None;
+    }
+    let ext = ext_of(output).to_lowercase();
+    if !media_ext(output) || STILL_EXT.contains(&ext.as_str()) {
+        return None;
+    }
+    let (src, out) = (src?, out?);
+    if realpath(&first.path) == realpath(output) {
+        return None;
+    }
+    let n = |v: &Value, k: &str| v[k].as_i64().unwrap_or(0);
+    let mut kept: Vec<&str> = vec![];
+    let mut dropped: Vec<&str> = vec![];
+    for item in CARRY_CONTENT.iter().chain(CARRY_TAGS.iter()) {
+        if !truthy(&src[*item]) {
+            continue;
+        }
+        if *item == "audio_channels" && n(&src, item) <= 2 {
+            continue;
+        }
+        if *item == "video_streams" && n(&src, item) <= 1 {
+            continue;
+        }
+        if ["subtitles", "timecode", "attachments", "video_streams"].contains(item)
+            && truthy(&src["has_video"])
+            && !truthy(&out["has_video"])
+        {
+            continue;
+        }
+        if ["audio_channels", "audio_language"].contains(item) && !truthy(&out["has_audio"]) {
+            continue;
+        }
+        if *item == "timecode" {
+            let want = match &expected {
+                None => src["timecode_value"].as_str().map(str::to_string),
+                Some(w) => Some(w.clone()),
+            };
+            let ok = want
+                .as_ref()
+                .is_some_and(|w| !w.is_empty() && out["timecode_value"].as_str() == Some(w));
+            if ok {
+                kept.push(item)
+            } else {
+                dropped.push(item)
+            }
+            continue;
+        }
+        if n(&out, item) >= n(&src, item) {
+            kept.push(item)
+        } else {
+            dropped.push(item)
+        }
+    }
+    if kept.is_empty() && dropped.is_empty() {
+        return None;
+    }
+    let od = out["duration"].as_f64().unwrap_or(0.0);
+    let sd = src["duration"].as_f64().unwrap_or(0.0);
+    if kept.contains(&"chapters") && (od - sd).abs() > 0.1 {
+        warn(
+            &format!(
+                "the output is {od:.2} s against the source's {sd:.2} s, and its chapters were carried at the source's times: the tool moved the picture in time without moving them"
+            ),
+            "chapters_not_retimed",
+            vec![
+                ("source_chapters", src["chapter_times"].clone()),
+                ("output_chapters", out["chapter_times"].clone()),
+            ],
+        );
+    }
+    let mut said: Vec<&str> = vec![];
+    let dropped_streams = extra
+        .iter()
+        .any(|(k, v)| k == "dropped_non_av_streams" && truthy(v));
+    if dropped_streams
+        || st()
+            .fallbacks
+            .iter()
+            .any(|w| w["code"] == "non_av_streams_dropped")
+    {
+        said.push("subtitles");
+    }
+    let loud: Vec<&str> = dropped
+        .iter()
+        .copied()
+        .filter(|i| CARRY_CONTENT.contains(i) && !said.contains(i))
+        .collect();
+    if !loud.is_empty() {
+        let parts: Vec<String> = loud
+            .iter()
+            .map(|i| {
+                if *i == "audio_channels" || *i == "video_streams" {
+                    format!(
+                        "{} of its {} {}",
+                        n(&src, i) - n(&out, i),
+                        n(&src, i),
+                        carry_name(i)
+                    )
+                } else {
+                    format!("its {}", carry_name(i))
+                }
+            })
+            .collect();
+        warn(
+            &format!(
+                "the source carried {} that this output does not have (source_carry lists everything kept and dropped)",
+                parts.join(", ")
+            ),
+            "source_items_dropped",
+            vec![("dropped", json!(loud))],
+        );
+        note_last_warning();
+    }
+    Some(json!({"kept": kept, "dropped": dropped}))
+}
+
+/// (the last video encoder the commands name, or `copy`; its command line)
+fn video_encoders(commands: &[String]) -> (Option<String>, Option<String>) {
+    let (mut enc, mut line, mut copied) = (None, None, false);
+    for c in commands {
+        let words: Vec<&str> = c.split_whitespace().collect();
+        for w in words.windows(2) {
+            if ["-c:v", "-vcodec", "-codec:v"].contains(&w[0]) {
+                if w[1] == "copy" {
+                    copied = true;
+                } else {
+                    enc = Some(w[1].to_string());
+                    line = Some(c.clone());
+                }
+            }
+            if (w[0] == "-c" || w[0] == "-codec") && w[1] == "copy" {
+                copied = true;
+            }
+        }
+    }
+    if enc.is_none() && copied {
+        return (Some("copy".into()), None);
+    }
+    (enc, line)
+}
+
+fn option_value(line: &str, key: &str) -> Option<String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let mut found = None;
+    for w in words.windows(2) {
+        if w[0] == format!("-{key}") || w[0] == format!("-{key}:v") {
+            found = Some(w[1].to_string());
+            break;
+        }
+    }
+    found
+}
+
+fn encoder_report(doc: &mut Map<String, Value>) {
+    let (commands, fast) = {
+        let s = st();
+        (s.commands.clone(), s.fast)
+    };
+    let (enc, line) = video_encoders(&commands);
+    if let Some(enc) = &enc {
+        doc.insert("encoder".into(), json!(enc));
+        if enc != "copy" {
+            let line = line.unwrap_or_default();
+            let crf = option_value(&line, "crf");
+            let preset = option_value(&line, "preset");
+            let codec = match enc.as_str() {
+                "libx264" => "h264".to_string(),
+                "libx265" => "hevc".into(),
+                "libsvtav1" | "libaom-av1" => "av1".into(),
+                "prores_ks" => "prores".into(),
+                e => e.split('_').next().unwrap_or(e).to_string(),
+            };
+            let crf = crf
+                .filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()))
+                .and_then(|c| c.parse::<i64>().ok());
+            doc.insert(
+                "encode".into(),
+                json!({"codec": codec, "crf": crf, "preset": preset, "hw": enc.ends_with("_videotoolbox") || enc.ends_with("_nvenc"), "policy": null}),
+            );
+        }
+    }
+    if fast {
+        doc.insert("preview".into(), json!(true));
+    }
+}
+
+fn brief(doc: &Map<String, Value>, meta: &Value) -> Value {
+    let mut b = Map::new();
+    b.insert("status".into(), doc["status"].clone());
+    b.insert("output".into(), doc["output"].clone());
+    b.insert("dry_run".into(), doc["dry_run"].clone());
+    b.insert(
+        "verified".into(),
+        doc.get("verified").cloned().unwrap_or(json!(false)),
+    );
+    let mut summary = Map::new();
+    if let Some(d) = meta["duration"].as_f64() {
+        summary.insert("duration_s".into(), json!(crate::round_to(d, 3)));
+    }
+    let (v, a) = (&meta["video"], &meta["audio"]);
+    for (k, val) in [
+        ("width", &v["width"]),
+        ("height", &v["height"]),
+        ("fps", &v["fps"]),
+        ("vcodec", &v["codec"]),
+        ("acodec", &a["codec"]),
+        ("channels", &a["channels"]),
+    ] {
+        if !val.is_null() {
+            summary.insert(k.into(), val.clone());
+        }
+    }
+    if !summary.is_empty() {
+        b.insert("summary".into(), Value::Object(summary));
+    }
+    b.insert(
+        "commands".into(),
+        json!(
+            doc.get("commands")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0)
+        ),
+    );
+    for (k, val) in doc {
+        if !b.contains_key(k) && !["probe", "commands", "verification"].contains(&k.as_str()) {
+            b.insert(k.clone(), val.clone());
+        }
+    }
+    let failed: Vec<Value> = doc
+        .get("verification")
+        .and_then(Value::as_array)
+        .map(|steps| steps.iter().filter(|s| s["ok"] != true).cloned().collect())
+        .unwrap_or_default();
+    if !failed.is_empty() {
+        b.insert("verification".into(), Value::Array(failed));
+    }
+    Value::Object(b)
+}
+
+fn shown(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n
+            .as_i64()
+            .map(|i| i.to_string())
+            .unwrap_or_else(|| py_float(n.as_f64().unwrap_or(0.0))),
+        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+        other => other.to_string(),
+    }
+}
+
+/// emit(output, **extra): the result on stdout, the document under --json.
+pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
+    let dry = st().dry_run;
+    let mut meta = json!({});
+    if !dry {
+        meta = verify_output(output);
+        report_dropped_audio_tracks(&meta);
+        report_dropped_hdr10_metadata(&meta);
+        report_reduced_bit_depth(output, &meta);
+        if let Some(carry) = source_carry(output, &extra)
+            && !extra.iter().any(|(k, _)| k == "source_carry")
+        {
+            extra.push(("source_carry".into(), carry));
+        }
+    }
+    let (as_json, brief_mode, commands) = {
+        let s = st();
+        (s.json, s.json_brief, s.commands.clone())
+    };
+    if !as_json {
+        println!("{output}");
+        return;
+    }
+    let probed = meta.as_object().is_some_and(|m| !m.is_empty()) && meta["dry_run"] != true;
+    let mut doc = Map::new();
+    doc.insert("status".into(), json!("completed"));
+    if probed && let Some(got) = meta["duration"].as_f64() {
+        let v = &meta["video"];
+        let shape = if truthy(v) {
+            format!(
+                ", {}x{}, {} fps",
+                shown(&v["width"]),
+                shown(&v["height"]),
+                shown(&v["fps"])
+            )
+        } else {
+            String::new()
+        };
+        let what = if truthy(v) && truthy(&meta["audio"]) {
+            "picture and sound"
+        } else if truthy(v) {
+            "picture only"
+        } else {
+            "sound only"
+        };
+        doc.insert("wrote".into(), json!(format!("{got:.3} s{shape}, {what}")));
+    }
+    doc.insert("output".into(), json!(output));
+    doc.insert("dry_run".into(), json!(dry));
+    doc.insert("commands".into(), json!(commands));
+    if probed {
+        doc.insert("probe".into(), meta.clone());
+    }
+    if !dry && let Some(id) = file_identity(output) {
+        doc.insert("output_identity".into(), id);
+    }
+    let non_media = !dry && !media_ext(output);
+    let mut steps: Vec<Value> = if probed {
+        vec![json!({"step": "probe", "ok": true})]
+    } else {
+        vec![]
+    };
+    if non_media {
+        steps.insert(0, json!({"step": "exists", "ok": true}));
+    }
+    if dry {
+        steps.clear();
+    }
+    let passed = !steps.is_empty() && steps.iter().all(|s| s["ok"] == true);
+    let evidence = probed || non_media;
+    doc.insert("verified".into(), json!(passed && evidence));
+    let lossless = probed && {
+        let s = st();
+        s.stream_copy_outputs.contains(&realpath(output)) && !s.encoded_media
+    };
+    doc.insert("lossless".into(), json!(lossless));
+    doc.insert("verification".into(), Value::Array(steps));
+    encoder_report(&mut doc);
+    for (k, v) in extra {
+        doc.insert(k, v);
+    }
+    merge_collector(&mut doc);
+    let out = if brief_mode {
+        brief(&doc, if probed { &meta } else { &Value::Null })
+    } else {
+        Value::Object(doc)
+    };
+    println!("{}", pretty(&out));
+}

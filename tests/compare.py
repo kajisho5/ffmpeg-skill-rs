@@ -4,6 +4,10 @@
 The Python version is the reference: a case passes when both versions agree on whether the call
 succeeds, on the error's kind when it fails, and on the written file's packets (their hashes), its
 measured length and its notes when it succeeds. A difference is a defect in one of them.
+For the re-encoding tools (deinterlace, denoise, proxy) a case compares the exit code, the whole
+result or failure document (the run's folder, file mtimes, the ffmpeg path and pids masked), what
+the tool says on stderr (wrote/error/hint/warning lines), the decoded output, and the files left in
+the folder.
 
     python3 tests/compare.py --py ../ffmpeg-skill --rs target/release
 
@@ -142,13 +146,360 @@ def outcome(rc, doc, stderr, out):
     return o
 
 
+
+# The re-encoding tools (deinterlace, denoise, proxy) write files, so each case runs in a folder of
+# its own per side. Fixtures are made here by ffmpeg; "@name" in a case copies fixture `name` into
+# the case's folder and passes it by that name. OUT.ext is the output, EXISTS.mp4 a file already at
+# the output, LINK a symlink to the first @fixture, ADIR a folder, EMPTY.mp4 a 0-byte file,
+# TEXT.mp4 a text file, LIST.m3u8 a playlist. --json and --overwrite are added unless the case
+# says NOJSON / --no-overwrite (--json-brief replaces --json). NONDET marks a case whose encode the
+# Python version does not reproduce byte for byte on two runs (x265; x264 fed a 10-bit picture):
+# its sizes and frame hashes are not compared (`--py-twice` shows which cases need it).
+WRITE_FIXTURES = [
+    ("sdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i sine=d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                "-c:a aac -shortest"),
+    ("noaudio.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("vfr.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -vf \"setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'\" -fps_mode vfr "
+                "-c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("subs.mp4", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -c:s mov_text -metadata:s:s:0 language=eng"),
+    ("tc.mov", "-i sdr.mp4 -c copy -timecode 10:00:00:00"),
+    ("tc25.mov", "-f lavfi -i testsrc2=s=320x240:r=25:d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p -timecode 01:00:00:12"),
+    ("hdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
+                "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
+                "WP(15635,16450)L(10000000,1):max-cll=1000,400:log-level=error"),
+    ("twoaudio.mp4", "-i sdr.mp4 -f lavfi -i sine=f=880:d=2 -map 0:v -map 0:a -map 1:a -c:v copy -c:a aac "
+                     "-metadata:s:a:0 language=jpn -metadata:s:a:1 language=eng -shortest"),
+    ("odd.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -vf scale=321:241 -c:v libx264 -preset veryfast -pix_fmt yuv444p"),
+    ("odd601.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -vf scale=321:241 -c:v libx264 -preset veryfast -pix_fmt yuv444p "
+                   "-colorspace smpte170m"),
+    ("bt601.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                  "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m"),
+    ("rgb.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v qtrle -pix_fmt rgb24"),
+    ("tenbit.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p10le"),
+    ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=1 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("chapters.mp4", "-i sdr.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
+    ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                       "-flags +ilme+ildct -top 1"),
+    ("rotated.mp4", "-display_rotation:v:0 90 -i sdr.mp4 -c copy"),
+    ("attach.mkv", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -attach meta.txt -metadata:s:t mimetype=text/plain"),
+    ("webm.webm", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v libvpx-vp9 -deadline realtime -cpu-used 8"),
+]
+
+# what every one of the three tools is asked, then each tool's own options
+COMMON_WRITE_CASES = [
+    ("an SDR clip", ["@sdr.mp4", "-o", "OUT.mp4"]),
+    ("a clip with no audio", ["@noaudio.mp4", "-o", "OUT.mp4"]),
+    ("a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4"]),
+    ("a subtitle track into MP4", ["@subs.mp4", "-o", "OUT.mp4"]),
+    ("a subtitle track into Matroska", ["@subs.mp4", "-o", "OUT.mkv"]),
+    ("a timecode track into MOV", ["@tc.mov", "-o", "OUT.mov"]),
+    ("a timecode track into Matroska", ["@tc.mov", "-o", "OUT.mkv"]),
+    ("an HDR10 clip", ["@hdr.mp4", "-o", "OUT.mp4", "NONDET"]),
+    ("two audio tracks", ["@twoaudio.mp4", "-o", "OUT.mp4"]),
+    ("an odd-sized picture", ["@odd.mkv", "-o", "OUT.mkv"]),
+    ("a BT.601 source", ["@bt601.mp4", "-o", "OUT.mp4"]),
+    ("an odd-sized BT.601 source", ["@odd601.mkv", "-o", "OUT.mkv"]),
+    ("an RGB source", ["@rgb.mov", "-o", "OUT.mov"]),
+    ("a 10-bit SDR source", ["@tenbit.mkv", "-o", "OUT.mkv", "NONDET"]),
+    ("non-square pixels", ["@sar.mp4", "-o", "OUT.mp4"]),
+    ("chapters", ["@chapters.mp4", "-o", "OUT.mp4"]),
+    ("a rotated clip", ["@rotated.mp4", "-o", "OUT.mp4"]),
+    ("attachments into Matroska", ["@attach.mkv", "-o", "OUT.mkv"]),
+    ("attachments into MP4", ["@attach.mkv", "-o", "OUT.mp4"]),
+    ("a WebM source, default output name", ["@webm.webm"]),
+    ("the default output name", ["@sdr.mp4"]),
+    ("-o=OUT", ["@sdr.mp4", "-o=OUT.mp4"]),
+    ("-oOUT", ["@sdr.mp4", "-oOUT.mov"]),
+    ("--output=OUT", ["@sdr.mp4", "--output=OUT.mkv"]),
+    ("a dry run", ["@sdr.mp4", "-o", "OUT.mp4", "--dry-run"]),
+    ("a dry run over an existing output", ["@sdr.mp4", "-o", "EXISTS.mp4", "--dry-run"]),
+    ("an existing output without --overwrite", ["@sdr.mp4", "-o", "EXISTS.mp4", "--no-overwrite"]),
+    ("an existing output replaced", ["@sdr.mp4", "-o", "EXISTS.mp4"]),
+    ("the output is the input", ["@sdr.mp4", "-o", "sdr.mp4"]),
+    ("the output is the input through a link", ["@sdr.mp4", "-o", "LINK"]),
+    ("a missing input", ["MISSING.mp4", "-o", "OUT.mp4"]),
+    ("a folder as input", ["ADIR", "-o", "OUT.mp4"]),
+    ("an empty input", ["EMPTY.mp4", "-o", "OUT.mp4"]),
+    ("a text file as input", ["TEXT.mp4", "-o", "OUT.mp4"]),
+    ("a playlist as input", ["LIST.m3u8", "-o", "OUT.mp4"]),
+    ("an output with no extension", ["@sdr.mp4", "-o", "OUT"]),
+    ("an output no muxer takes", ["@sdr.mp4", "-o", "OUT.xyz"]),
+    ("a WebM output", ["@sdr.mp4", "-o", "OUT.webm"]),
+    ("an audio-only output", ["@sdr.mp4", "-o", "OUT.m4a"]),
+    ("a WMA output", ["@sdr.mp4", "-o", "OUT.wma"]),
+    ("an AVI output", ["@sdr.mp4", "-o", "OUT.avi"]),
+    ("a .nut output", ["@sdr.mp4", "-o", "OUT.nut"]),
+    ("an output folder that does not exist", ["@sdr.mp4", "-o", "nodir/out.mp4"]),
+    ("a folder as output", ["@sdr.mp4", "-o", "ADIR"]),
+    ("a URL as output", ["@sdr.mp4", "-o", "http://127.0.0.1:9/out.mp4"]),
+    ("a playlist as output", ["@sdr.mp4", "-o", "OUT.m3u8"]),
+    ("--quality 99", ["@sdr.mp4", "-o", "OUT.mp4", "--quality", "99"]),
+    ("--quality -1", ["@sdr.mp4", "-o", "OUT.mp4", "--quality", "-1"]),
+    ("--quality 1e8 (not an int)", ["@sdr.mp4", "-o", "OUT.mp4", "--quality", "1e8"]),
+    ("--quality 99999999", ["@sdr.mp4", "-o", "OUT.mp4", "--quality", "99999999"]),
+    ("--quality 24", ["@sdr.mp4", "-o", "OUT.mp4", "--quality", "24"]),
+    ("--timeout -1", ["@sdr.mp4", "-o", "OUT.mp4", "--timeout", "-1"]),
+    ("--timeout nan", ["@sdr.mp4", "-o", "OUT.mp4", "--timeout", "nan"]),
+    ("--timeout 1e9", ["@sdr.mp4", "-o", "OUT.mp4", "--timeout", "1e9"]),
+    ("--timeout 60", ["@sdr.mp4", "-o", "OUT.mp4", "--timeout", "60"]),
+    ("--codec hevc", ["@sdr.mp4", "-o", "OUT.mp4", "--codec", "hevc"]),
+    ("--codec hevc on HDR at --quality 50", ["@hdr.mp4", "-o", "OUT.mp4", "--codec", "hevc", "--quality", "50", "NONDET"]),
+    ("--codec h264 on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--codec", "h264"]),
+    ("--codec prores", ["@sdr.mp4", "-o", "OUT.mov", "--codec", "prores"]),
+    ("--codec prores into MP4", ["@sdr.mp4", "-o", "OUT.mp4", "--codec", "prores"]),
+    ("--codec prores without -o", ["@sdr.mp4", "--codec", "prores"]),
+    ("--codec av1", ["@sdr.mp4", "-o", "OUT.mkv", "--codec", "av1", "--quality", "60"]),
+    ("--codec av1 --quality 64", ["@sdr.mp4", "-o", "OUT.mkv", "--codec", "av1", "--quality", "64"]),
+    ("--codec vp9", ["@sdr.mp4", "-o", "OUT.mp4", "--codec", "vp9"]),
+    ("--no-hw", ["@sdr.mp4", "-o", "OUT.mp4", "--no-hw"]),
+    ("--hw --no-hw", ["@sdr.mp4", "-o", "OUT.mp4", "--hw", "--no-hw"]),
+    ("--json-brief", ["@sdr.mp4", "-o", "OUT.mp4", "--json-brief"]),
+    ("--json-brief, a dry run", ["@sdr.mp4", "-o", "OUT.mp4", "--json-brief", "--dry-run"]),
+    ("without --json", ["@sdr.mp4", "-o", "OUT.mp4", "NOJSON"]),
+    ("--fast", ["@sdr.mp4", "-o", "OUT.mp4", "--fast"]),
+    ("--progress", ["@sdr.mp4", "-o", "OUT.mp4", "--progress"]),
+    ("--audio-stream 1", ["@twoaudio.mp4", "-o", "OUT.mp4", "--audio-stream", "1"]),
+    ("--audio-stream 5", ["@sdr.mp4", "-o", "OUT.mp4", "--audio-stream", "5"]),
+    ("--audio-stream -1", ["@sdr.mp4", "-o", "OUT.mp4", "--audio-stream", "-1"]),
+    ("--audio-stream 1 without audio", ["@noaudio.mp4", "-o", "OUT.mp4", "--audio-stream", "1"]),
+    ("a misspelt flag", ["@sdr.mp4", "-o", "OUT.mp4", "--overwrit"]),
+    ("a shared flag shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--dry"]),
+    ("no input", ["-o", "OUT.mp4"]),
+]
+
+TOOL_WRITE_CASES = {
+    "deinterlace": [
+        ("--mode field", ["@interlaced.mp4", "-o", "OUT.mp4", "--mode", "field"]),
+        ("--mode field on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--mode", "field"]),
+        ("--parity tff --only-interlaced", ["@interlaced.mp4", "-o", "OUT.mp4", "--parity", "tff", "--only-interlaced"]),
+        ("--parity bff", ["@interlaced.mp4", "-o", "OUT.mp4", "--parity", "bff"]),
+        ("--preset ultrafast", ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "ultrafast"]),
+        ("--preset slow --fast", ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "slow", "--fast"]),
+        ("--mode=field shortened to --mo", ["@sdr.mp4", "-o", "OUT.mp4", "--mo=field"]),
+        ("--mode bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--mode", "bogus"]),
+        ("--mode field --codec hevc on HDR", ["@hdr.mp4", "-o", "OUT.mkv", "--mode", "field", "--codec", "hevc", "NONDET"]),
+    ],
+    "denoise": [
+        ("--strength high", ["@sdr.mp4", "-o", "OUT.mp4", "--strength", "high"]),
+        ("--strength low on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--strength", "low", "NONDET"]),
+        ("each value given", ["@sdr.mp4", "-o", "OUT.mp4", "--luma-spatial", "6", "--chroma-spatial", "0",
+                              "--luma-temporal", "8.25", "--chroma-temporal", "6"]),
+        ("--luma-spatial -1", ["@sdr.mp4", "-o", "OUT.mp4", "--luma-spatial", "-1"]),
+        ("--luma-spatial 1e7", ["@sdr.mp4", "-o", "OUT.mp4", "--luma-spatial", "1e7"]),
+        ("--luma-spatial nan", ["@sdr.mp4", "-o", "OUT.mp4", "--luma-spatial", "nan"]),
+        ("--luma-spatial nan without --json", ["@sdr.mp4", "-o", "OUT.mp4", "--luma-spatial", "nan", "NOJSON"]),
+        ("--chroma-temporal abc", ["@sdr.mp4", "-o", "OUT.mp4", "--chroma-temporal", "abc"]),
+        ("--fps 24", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "24"]),
+        ("--fps 30000/1001", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "30000/1001"]),
+        ("--fps 60/2", ["@vfr.mp4", "-o", "OUT.mp4", "--fps", "60/2"]),
+        ("--fps 0", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "0"]),
+        ("--fps -5", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "-5"]),
+        ("--fps abc", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "abc"]),
+        ("--fps inf", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "inf"]),
+        ("--fps 1/0", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "1/0"]),
+        ("--fps 50 relabels a 25 fps timecode", ["@tc25.mov", "-o", "OUT.mov", "--fps", "50"]),
+        ("--fps 30000/1001 relabels a 25 fps timecode", ["@tc25.mov", "-o", "OUT.mov", "--fps", "30000/1001"]),
+        ("--fps 25 on a 25 fps timecode", ["@tc25.mov", "-o", "OUT.mov", "--fps", "25"]),
+        ("--fps on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--fps", "15"]),
+        ("--strength strong", ["@sdr.mp4", "-o", "OUT.mp4", "--strength", "strong"]),
+    ],
+    "proxy": [
+        ("--width 160", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "160"]),
+        ("--width 161", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "161"]),
+        ("--width 0", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "0"]),
+        ("--width 99999", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "99999"]),
+        ("--width 1", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "1"]),
+        ("--height 120", ["@sdr.mp4", "-o", "OUT.mp4", "--height", "120"]),
+        ("--height 1", ["@sdr.mp4", "-o", "OUT.mp4", "--height", "1"]),
+        ("--height on non-square pixels", ["@sar.mp4", "-o", "OUT.mp4", "--height", "100"]),
+        ("--scale 0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--scale", "0.5"]),
+        ("--scale 0", ["@sdr.mp4", "-o", "OUT.mp4", "--scale", "0"]),
+        ("--scale 2", ["@sdr.mp4", "-o", "OUT.mp4", "--scale", "2"]),
+        ("--scale -0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--scale", "-0.5"]),
+        ("--scale 0.001", ["@sdr.mp4", "-o", "OUT.mp4", "--scale", "0.001"]),
+        ("--scale on a rotated clip", ["@rotated.mp4", "-o", "OUT.mp4", "--scale", "0.5"]),
+        ("--no-audio", ["@sdr.mp4", "-o", "OUT.mp4", "--no-audio"]),
+        ("--no-audio on two audio tracks", ["@twoaudio.mp4", "-o", "OUT.mp4", "--no-audio"]),
+        ("--fps 10", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "10"]),
+        ("--fps 50 relabels a 25 fps timecode", ["@tc25.mov", "-o", "OUT.mov", "--fps", "50"]),
+        ("--quality 40 on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--quality", "40", "NONDET"]),
+        ("--width shortened to --wid", ["@sdr.mp4", "-o", "OUT.mp4", "--wid", "200"]),
+    ],
+}
+
+WRITE_TOOLS = ("deinterlace", "denoise", "proxy")
+_ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
+
+
+def make_write_fixtures(fx: Path) -> None:
+    import shlex
+    fx.mkdir()
+    (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Chaptered\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
+                                 "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
+    (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+    for name, spec in WRITE_FIXTURES:
+        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+
+
+def _normalise(value, d: Path):
+    """The parts of a document that differ between two correct runs: the folder each side runs in,
+    a file's mtime, the absolute ffmpeg path at the head of a command, a pid in a staging name, and
+    ffmpeg's context addresses."""
+    if isinstance(value, dict):
+        return {k: ("<mtime>" if k == "mtime_ns" else _normalise(v, d)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalise(v, d) for v in value]
+    if isinstance(value, str):
+        value = value.replace(str(d), "<dir>")
+        value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
+        return _ADDR.sub("@ ADDR]", value)
+    return value
+
+
+def write_outcome(rc, stdout, stderr, d: Path):
+    o = {"exit": rc}
+    try:
+        doc = json.loads(stdout)
+    except ValueError:
+        doc = None
+    if rc == 2:
+        # argparse's refusal (or a flag the port refuses): no document in either contract
+        o["json"] = doc is not None
+        return o, None
+    if isinstance(doc, dict):
+        doc = _normalise(doc, d)
+        if isinstance(doc.get("commands"), list):
+            doc["commands"] = [re.sub(r"^\S*ffmpeg ", "ffmpeg ", c) for c in doc["commands"]]
+        o["doc"] = doc
+    else:
+        o["stdout"] = _normalise(stdout, d)
+    # what the tool says on stderr besides the commands it echoes and ffmpeg's progress
+    o["said"] = [_normalise(ln, d) for ln in stderr.splitlines()
+                 if ln.startswith(("wrote ", "[dry-run] would write", "error: ", "hint: ", "warning: "))]
+    out = None
+    if isinstance(doc, dict) and doc.get("status") == "completed" and not doc.get("dry_run"):
+        out = d / doc["output"]
+    elif doc is None and rc == 0 and stdout.strip():
+        out = d / stdout.strip()
+    return o, out
+
+
+def decoded(out: Path, nondet: bool):
+    """The output as a decoder sees it: picture and sound decoded, other streams' packets. For a
+    case whose encoder the reference itself does not reproduce bit for bit (NONDET: x265, and x264
+    fed a 10-bit picture), the frame hashes are left out and the frames' times and sizes kept."""
+    if not out or not out.is_file():
+        return None
+    av = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:v?", "-map", "0:a?", "-f", "framemd5", "-"],
+                        capture_output=True, text=True)
+    kinds = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(out)],
+                           capture_output=True, text=True).stdout.split()
+    other = None
+    if {"subtitle", "data"} & set(kinds):
+        other = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:s?", "-map", "0:d?", "-c", "copy",
+                                "-f", "framemd5", "-"], capture_output=True, text=True).stdout
+    frames = av.stdout
+    if nondet:
+        frames = "\n".join(ln.rsplit(",", 1)[0] if not ln.startswith("#") else ln for ln in frames.splitlines())
+    return {"av": frames, "av_ok": av.returncode == 0, "other": other, "streams": kinds}
+
+
+_SIZES = ("size", "size_bytes", "bitrate")
+
+
+def _mask_sizes(value):
+    if isinstance(value, dict):
+        return {k: ("<size>" if k in _SIZES and isinstance(v, int) else _mask_sizes(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_sizes(v) for v in value]
+    return value
+
+
+def run_write_case(base, argv, d: Path, fx: Path):
+    d.mkdir()
+    cmd = list(base)
+    first = None
+    for a in argv:
+        if a in ("--no-overwrite", "NOJSON", "NONDET"):
+            continue
+        if a.startswith("@"):
+            shutil.copy(fx / a[1:], d / a[1:])
+            first = first or a[1:]
+            a = a[1:]
+        elif a.startswith("OUT"):
+            a = "out" + a[3:]
+        elif "OUT" in a:
+            a = a.replace("OUT", "out")
+        elif a == "EXISTS.mp4":
+            (d / "exists.mp4").write_bytes(b"x")
+            a = "exists.mp4"
+        elif a == "LINK":
+            (d / "link.mp4").symlink_to(d / first)
+            a = "link.mp4"
+        elif a == "ADIR":
+            (d / "adir").mkdir(exist_ok=True)
+            a = "adir"
+        elif a == "EMPTY.mp4":
+            (d / "empty.mp4").write_bytes(b"")
+            a = "empty.mp4"
+        elif a == "TEXT.mp4":
+            (d / "text.mp4").write_text("not media\n")
+            a = "text.mp4"
+        elif a == "LIST.m3u8":
+            (d / "list.m3u8").write_text("#EXTM3U\n#EXTINF:1,\nsdr.mp4\n")
+            a = "list.m3u8"
+        elif a == "MISSING.mp4":
+            a = "missing.mp4"
+        cmd.append(a)
+    if "NOJSON" not in argv and "--json-brief" not in argv:
+        cmd.append("--json")
+    if "--no-overwrite" not in argv:
+        cmd.append("--overwrite")
+    before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and not p.is_symlink()}
+    proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    o, out = write_outcome(proc.returncode, proc.stdout, proc.stderr, d)
+    if "NONDET" in argv and "doc" in o:
+        o["doc"] = _mask_sizes(o["doc"])
+    o["decoded"] = decoded(out, "NONDET" in argv)
+    # every input is as it was, and nothing is left beside the output (a staging file, a lock)
+    o["inputs_unchanged"] = all((d / n).read_bytes() == b for n, b in before.items()
+                                if not (out and n == out.name) and (d / n).is_file()) and all((d / n).exists() for n in before)
+    o["files"] = sorted(p.name for p in d.iterdir())
+    return o
+
+
+def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
+    cases = [c for c in COMMON_WRITE_CASES + TOOL_WRITE_CASES[tool] if only in c[0]]
+    failures = 0
+    for i, (name, argv) in enumerate(cases):
+        results = {}
+        sides = (("py", [sys.executable, str(py_tool)]),
+                 ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)]))
+        for side, base in sides:
+            results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx)
+        same = results["py"] == results["rs"]
+        failures += not same
+        print(f"{'same' if same else 'DIFF'}  {tool} {name}")
+        if not same:
+            import difflib
+            a = json.dumps(results["py"], indent=1, sort_keys=True).splitlines()
+            b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
+            for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
+                print("      " + line[:300])
+    return len(cases), failures
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
     ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
-    ap.add_argument("--tool", choices=["cut", "probe", "all"], default="all")
+    ap.add_argument("--tool", choices=["cut", "probe", *WRITE_TOOLS, "all"], default="all")
+    ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
+    ap.add_argument("--py-twice", action="store_true",
+                    help="run the Python version on both sides of the writing tools' cases: shows the comparison "
+                         "itself is deterministic (x264, x265 and the masks)")
     args = ap.parse_args()
-    tools = ["cut", "probe"] if args.tool == "all" else [args.tool]
+    tools = ["cut", "probe", *WRITE_TOOLS] if args.tool == "all" else [args.tool]
     for t in tools:
         for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t):
             if not p.exists():
@@ -158,15 +509,27 @@ def main() -> int:
     if "probe" in tools:
         n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", Path(args.rs).resolve() / "probe", work)
         total, failures = total + n, failures + f
-    if "cut" not in tools:
-        shutil.rmtree(work, ignore_errors=True)
-        print(f"\n{total - failures} of {total} cases agree")
-        return 1 if failures else 0
-    py_tool = Path(args.py).resolve() / "scripts" / "cut.py"
-    rs_tool = Path(args.rs).resolve() / "cut"
+    writing = [t for t in tools if t in WRITE_TOOLS]
+    if writing:
+        fx = work / "fixtures"
+        make_write_fixtures(fx)
+        for t in writing:
+            n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+                                      work, fx, args.py_twice, args.only)
+            print(f"  {t}: {n - f} of {n} cases agree")
+            total, failures = total + n, failures + f
+    if "cut" in tools:
+        n, f = compare_cut(Path(args.py).resolve() / "scripts" / "cut.py", Path(args.rs).resolve() / "cut", work)
+        total, failures = total + n, failures + f
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"\n{total - failures} of {total} cases agree")
+    return 1 if failures else 0
+
+
+def compare_cut(py_tool, rs_tool, work):
     clip = work / "clip.mp4"
     make_clip(clip)
-    total += len(CASES)
+    failures = 0
     for i, (name, argv) in enumerate(CASES):
         results = {}
         for side, base in (("py", [sys.executable, str(py_tool)]), ("rs", [str(rs_tool)])):
@@ -195,9 +558,7 @@ def main() -> int:
         failures += not same
         shown = {k: {kk: (f"{len(vv.splitlines())} packet lines" if kk == "packets" and vv else vv) for kk, vv in v.items()} for k, v in results.items()}
         print(f"{'same' if same else 'DIFF'}  {name}" + ("" if same else f"\n      py: {shown['py']}\n      rs: {shown['rs']}"))
-    shutil.rmtree(work, ignore_errors=True)
-    print(f"\n{total - failures} of {total} cases agree")
-    return 1 if failures else 0
+    return len(CASES), failures
 
 
 if __name__ == "__main__":
