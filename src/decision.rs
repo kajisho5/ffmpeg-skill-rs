@@ -164,21 +164,9 @@ fn bt709_matrix_args(meta: &Value) -> Vec<String> {
 }
 
 fn hdr_rgb_matrix_args(meta: &Value) -> Vec<String> {
-    let v = video(meta);
-    if !truthy(&v["bt2020_or_hdr"]) || !is_rgb(meta) {
-        return vec![];
-    }
-    let Some(m) = sws_out_matrix(&hdr_line_matrix(v)) else {
-        return vec![];
-    };
-    let pre = if v["pix_fmt"] == "pal8" {
-        "format=rgb24,"
-    } else {
-        ""
-    };
-    matrix_vf(format!(
-        "{pre}scale=out_color_matrix={m}:out_range=tv,format=yuv444p10le"
-    ))
+    hdr_rgb_matrix_filter(meta)
+        .map(matrix_vf)
+        .unwrap_or_default()
 }
 
 pub fn bt709_tag_args(encoder: &str) -> Vec<String> {
@@ -1020,12 +1008,14 @@ pub fn parse_time(value: &str, fps: Option<f64>) -> Result<f64, TimeError> {
     Ok(total)
 }
 
-/// decision.time_arg(value, flag, fps): parse_time() or a `kind: input` refusal naming the flag.
-/// The SMPTE hint is not kept: it needs a probed source timecode, and the tools that use this
-/// read their times before probing anything.
+/// decision.time_arg(value, flag, fps): parse_time() or a `kind: input` refusal naming the flag,
+/// and the SMPTE hint die() adds when an hh:mm:ss:ff time reads past a timecoded source's end.
 pub fn time_arg(value: &str, flag: &str, fps: Option<f64>) -> f64 {
     match parse_time(value, fps) {
-        Ok(t) => t,
+        Ok(t) => {
+            remember_smpte_hint(value, flag, fps, t);
+            t
+        }
         Err(TimeError::MissingFps(e)) => {
             crate::state::die(format!("{flag} {}: {e}", crate::py::repr(value)))
         }
@@ -1258,4 +1248,323 @@ pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
     // float(Fraction(frames) / exact), correctly rounded
     let q = frac(frames * exact.1, exact.0);
     q.0 as f64 / q.1 as f64
+}
+
+/// fmt_smpte_time(seconds, fps): non-drop hh:mm:ss:ff, counted at parse_time()'s rate.
+fn fmt_smpte_time(seconds: f64, fps: f64) -> String {
+    let seconds = seconds.max(0.0);
+    let whole = round_int(fps) as i128;
+    let total = round_int(seconds * ntsc_rate(fps)) as i128;
+    let frame = total.rem_euclid(whole);
+    let secs = total.div_euclid(whole);
+    let (h, rem) = (secs.div_euclid(3600), secs.rem_euclid(3600));
+    let (m, sec) = (rem.div_euclid(60), rem.rem_euclid(60));
+    format!("{h:02}:{m:02}:{sec:02}:{frame:02}")
+}
+
+/// decision._remember_smpte_hint(): an hh:mm:ss:ff time past the end of a source that carries a
+/// start timecode was likely typed off that timecode; the hint names the frame it would be.
+fn remember_smpte_hint(value: &str, flag: &str, fps: Option<f64>, seconds: f64) {
+    let Some((start_tc, duration)) = st().source_timecode.clone() else {
+        return;
+    };
+    let stripped = value.trim();
+    let text = if value.contains('@') {
+        stripped.rsplit_once('@').map(|x| x.0).unwrap_or("")
+    } else {
+        stripped
+    };
+    if text.split(':').count() != 4 {
+        return;
+    }
+    let mut rate = fps;
+    if value.contains('@') {
+        match crate::state::parse_py_float(value.rsplit_once('@').unwrap().1) {
+            Some(r) => rate = Some(r),
+            None => return,
+        }
+    }
+    // re.sub(r"[;.](\d+)$", r":\1", start_tc)
+    let tc = {
+        let digits = start_tc.len()
+            - start_tc
+                .trim_end_matches(|c: char| c.is_ascii_digit())
+                .len();
+        let cut = start_tc.len() - digits;
+        if digits > 0 && cut > 0 && matches!(&start_tc[cut - 1..cut], ";" | ".") {
+            format!("{}:{}", &start_tc[..cut - 1], &start_tc[cut..])
+        } else {
+            start_tc.clone()
+        }
+    };
+    let Ok(start) = parse_time(&tc, rate) else {
+        return;
+    };
+    let Some(duration) = duration.filter(|d| *d != 0.0) else {
+        return;
+    };
+    if seconds <= duration || seconds < start {
+        return;
+    }
+    let within = seconds - start;
+    let place = if within <= duration {
+        format!(
+            "{flag} {text} is {} from the file's start",
+            fmt_smpte_time(within, rate.unwrap_or(0.0))
+        )
+    } else {
+        format!("{flag} {text} is past the end of this {duration:.3} s file even so")
+    };
+    let prefix = format!(
+        "hh:mm:ss:ff times count from the file's first frame (00:00:00:00), not from the source's start timecode {start_tc}: "
+    );
+    let mut s = st();
+    let before = match &s.smpte_hint {
+        Some(h) if h.starts_with(&prefix) => format!("{}; ", &h[prefix.len()..]),
+        _ => String::new(),
+    };
+    s.smpte_hint = Some(format!("{prefix}{before}{place}"));
+}
+
+// ---- the frame-grid and retiming helpers speedramp, freeze and redact use ----------------------
+
+/// on_frame(t, v0, rate): a time written in milliseconds is the frame it reads back to (#653).
+pub fn on_frame(t: f64, v0: f64, rate: f64) -> f64 {
+    if rate == 0.0 {
+        return t;
+    }
+    let n = round_int((t - v0) * rate);
+    if n < 0 {
+        return t;
+    }
+    let gt = v0 + n as f64 / rate;
+    if (gt - t).abs() <= 0.0005 { gt } else { t }
+}
+
+/// grid_at_or_after(t, v0, rate): the first frame at or after `t` on a grid from `v0`.
+pub fn grid_at_or_after(t: f64, v0: f64, rate: f64) -> f64 {
+    if rate == 0.0 {
+        return t;
+    }
+    v0 + ((t - v0) * rate - 1e-6).ceil() / rate
+}
+
+/// conform_filter(samples, rate): pad or trim to exactly `samples`.
+pub fn conform_filter(samples: i64, rate: i64) -> String {
+    let head = if rate != 0 {
+        format!("aformat=sample_rates={rate},")
+    } else {
+        String::new()
+    };
+    format!("{head}apad=whole_len={samples},atrim=end_sample={samples}")
+}
+
+/// atempo_lead(sample_rate): the samples atempo leaves out at the start (half its window).
+fn atempo_lead(sample_rate: i64) -> i64 {
+    let window = sample_rate.div_euclid(24);
+    if window < 1 {
+        return 0;
+    }
+    let pot = 1i64 << (63 - window.leading_zeros());
+    (if pot < window { pot * 2 } else { pot }) / 2
+}
+
+/// atempo_chain(factor, sample_rate): atempo stages for any factor, led by the samples they drop.
+pub fn atempo_chain(factor: f64, sample_rate: i64) -> String {
+    let mut stages: Vec<String> = vec![];
+    let mut remaining = factor;
+    while remaining < 0.5 {
+        stages.push("0.5".into());
+        remaining /= 0.5;
+    }
+    while remaining > 100.0 {
+        stages.push("100.0".into());
+        remaining /= 100.0;
+    }
+    stages.push(format!("{remaining:.6}"));
+    let lead = atempo_lead(sample_rate);
+    let chain = stages
+        .iter()
+        .map(|v| format!("atempo={v}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    if lead == 0 {
+        return chain;
+    }
+    let (mut total, mut product, mut widest) = (0.0f64, 1.0f64, 1.0f64);
+    for v in &stages {
+        total += lead as f64 * product;
+        product *= v.parse::<f64>().unwrap_or(1.0);
+        widest = widest.max(product);
+    }
+    let extra = round_int(2.0 * lead as f64 * widest);
+    let cut = round_int(extra as f64 / product);
+    format!(
+        "adelay={}S:all=1,{chain},atrim=start_sample={cut},asetpts=PTS-{cut}/SR/TB",
+        round_int(total) + extra
+    )
+}
+
+/// cfr_at_input(graph, meta, fps, src, origin): the graph with cfr_filter() on its main picture
+/// as it is decoded (moved to start at 0 first, on a microsecond base, with `origin`).
+pub fn cfr_at_input(
+    graph: &str,
+    meta: &Value,
+    fps: Option<&Rate>,
+    src: &str,
+    origin: Option<f64>,
+) -> String {
+    let mut f = cfr_filter(meta, fps);
+    if f.is_empty() {
+        return graph.to_string();
+    }
+    let count = graph.matches(src).count();
+    if count != 1 {
+        crate::state::not_ported(
+            "ffmpeg-skill",
+            &format!("cfr_at_input over a graph that reads {src} {count} times"),
+        );
+    }
+    if let Some(o) = origin {
+        f = if o != 0.0 {
+            format!("setpts=PTS-{o:.6}/TB,{f},settb=AVTB")
+        } else {
+            format!("{f},settb=AVTB")
+        };
+    }
+    format!("{src}{f}[cfrin];{}", graph.replace(src, "[cfrin]"))
+}
+
+/// The q of `setpts=N*q.den/(q.num*TB)` a graph regrids with: frame_durations()'s rational, or
+/// Fraction(rate).limit_denominator(1001).
+pub fn grid_fraction(grid: &str, rate: f64) -> (i128, i128) {
+    match grid.strip_prefix("fps=") {
+        Some(r) if r.contains('/') => text_fraction(r).unwrap_or((0, 1)),
+        _ => limit_denominator(frac_of_f64(rate), 1001),
+    }
+}
+
+/// boxblur_chroma_radius(want): the chroma radius as an expression on the chroma plane's size.
+pub fn boxblur_chroma_radius(want: i64) -> String {
+    format!("max(0\\,min({want}\\,floor((min(cw\\,ch)-1)/2)))")
+}
+
+/// overlay_format(meta): ":format=yuvNNNp10" for an overlay over a deep picture on a deep line.
+pub fn overlay_format(meta: &Value) -> String {
+    let v = video(meta);
+    if v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8) <= 8 {
+        return String::new();
+    }
+    if !(truthy(&v["bt2020_or_hdr"]) || crate::color::keeps_source_tags()) {
+        return String::new();
+    }
+    let pix = v["pix_fmt"].as_str().unwrap_or("");
+    let sub = if pix.contains("444") {
+        "444"
+    } else if pix.contains("422") {
+        "422"
+    } else {
+        "420"
+    };
+    format!(":format=yuv{sub}p10")
+}
+
+/// hdr_rgb_matrix_filter(meta): an RGB source that probes BT.2020/HDR made YUV with its line's matrix.
+pub fn hdr_rgb_matrix_filter(meta: &Value) -> Option<String> {
+    let v = video(meta);
+    if !truthy(&v["bt2020_or_hdr"]) || !is_rgb(meta) {
+        return None;
+    }
+    let m = sws_out_matrix(&hdr_line_matrix(v))?;
+    let pre = if v["pix_fmt"] == "pal8" {
+        "format=rgb24,"
+    } else {
+        ""
+    };
+    Some(format!(
+        "{pre}scale=out_color_matrix={m}:out_range=tv,format=yuv444p10le"
+    ))
+}
+
+/// line_matrix_filter(meta): the conversion video_args(meta)'s line ends with, as a filter.
+pub fn line_matrix_filter(meta: &Value) -> Option<String> {
+    hdr_rgb_matrix_filter(meta).or_else(|| {
+        if crate::color::keeps_source_tags() || truthy(&video(meta)["bt2020_or_hdr"]) {
+            None
+        } else {
+            bt709_matrix_filter(meta)
+        }
+    })
+}
+
+/// video_args(None, crf, preset, source=meta): the SDR line (or --codec's, for no source), with
+/// the conversion of the source's RGB or non-BT.709 pixels to the BT.709 it is tagged with.
+pub fn video_args_for_source(crf: i64, preset: &str, source: &Value) -> Vec<String> {
+    let codec = st().codec.clone();
+    let fix = if crate::color::keeps_source_tags() {
+        vec![]
+    } else {
+        bt709_matrix_args(source)
+    };
+    let mut line = match codec {
+        Some(c) => encoder_args(&c, crf, preset, &Value::Null),
+        None => x264_raw(crf, preset),
+    };
+    line.extend(fix);
+    line
+}
+
+/// default_output(input, suffix, ext): <stem>_<suffix>.<ext>.
+pub fn default_output_ext(input: &str, suffix: &str, ext: &str) -> String {
+    let (dir, name) = match input.rfind('/') {
+        Some(i) => (&input[..=i], &input[i + 1..]),
+        None => ("", input),
+    };
+    let old = crate::runner::ext_of(name);
+    let stem = &name[..name.len() - old.len()];
+    crate::runner::file_arg(&format!("{dir}{stem}_{suffix}.{ext}"))
+}
+
+/// decision.escape_filter_path() on POSIX.
+pub fn escape_filter_path(path: &str) -> String {
+    // str(Path(path)): repeated and trailing slashes and "." parts dropped
+    let mut p = {
+        let abs = path.starts_with('/');
+        let lead2 = path.starts_with("//") && !path.starts_with("///");
+        let parts: Vec<&str> = path
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        let body = parts.join("/");
+        if lead2 {
+            format!("//{body}")
+        } else if abs {
+            format!("/{body}")
+        } else if body.is_empty() {
+            ".".into()
+        } else {
+            body
+        }
+    };
+    p = p.replace('\\', "\\\\\\\\");
+    if p.split('/').next().unwrap_or("").contains(':') && !p.starts_with('/') {
+        p = format!("./{p}");
+    }
+    p = p.replace(':', "\\\\:");
+    p = p.replace('\'', "\\\\\\'");
+    for ch in [',', ';', '[', ']'] {
+        p = p.replace(ch, &format!("\\{ch}"));
+    }
+    let lead = p.len() - p.trim_start().len();
+    let trail = p.len() - p.trim_end().len();
+    if lead > 0 || trail > 0 {
+        let body = &p[lead..p.len() - trail];
+        let pre: String = p[..lead].chars().map(|c| format!("\\\\{c}")).collect();
+        let post: String = p[p.len() - trail..]
+            .chars()
+            .map(|c| format!("\\\\{c}"))
+            .collect();
+        p = format!("{pre}{body}{post}");
+    }
+    p
 }

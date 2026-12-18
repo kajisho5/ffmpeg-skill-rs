@@ -598,3 +598,14 @@ pub fn emit_none(extra: Vec<(String, Value)>) {
 pub fn print_json(v: &Value) {
     println!("{}", pretty(v));
 }
+
+/// `result["video"]` where a tool's info line reads its fields: a written file with no picture
+/// (a clip too short to hold a frame) has none, and the reference then fails with a traceback,
+/// which the port keeps.
+pub fn result_video(result: &Value) -> &Value {
+    let v = &result["video"];
+    if v.is_null() {
+        crate::state::py_crash("TypeError: 'NoneType' object is not subscriptable");
+    }
+    v
+}

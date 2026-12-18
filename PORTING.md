@@ -48,12 +48,12 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `pad` | 121 | ported (`--plan`, `--hw` refused): 107 cases |
 | `sphere` | 135 | ported (`--plan`, `--hw` refused): 94 cases |
 | `background` | 136 | partial (`--transparent`, `--plan`, `--hw` refused): 37 cases |
-| `insert` | 136 | not started |
-| `stabilize` | 141 | not started |
+| `insert` | 136 | ported (`--plan`, `--hw` refused): 72 cases |
+| `stabilize` | 141 | ported (`--plan`, `--hw` refused): 105 cases |
 | `probe` | 146 | ported (all but --analyze, --keyframes-near): 35 cases |
-| `redact` | 166 | not started |
-| `speedramp` | 190 | not started |
-| `freeze` | 197 | not started |
+| `redact` | 166 | ported (`--plan`, `--hw` refused): 131 cases |
+| `speedramp` | 190 | ported (`--plan`, `--hw` refused): 137 cases |
+| `freeze` | 197 | ported (`--plan`, `--hw` refused): 128 cases |
 | `cropdetect` | 216 | ported (`--plan` refused): 47 cases |
 | `grid` | 236 | not started |
 | `sequence` | 279 | not started |

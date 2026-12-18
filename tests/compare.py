@@ -7,7 +7,7 @@ measured length and its notes when it succeeds. A difference is a defect in one 
 For the analysis tools (cropdetect, scenes, check) a case compares the exit code, the whole document
 (or the text printed without --json), every stderr line, and the bytes of every file left.
 For the re-encoding tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere,
-background) a case compares the exit code, the whole
+background, speedramp, freeze, redact, stabilize, insert) a case compares the exit code, the whole
 result or failure document (the run's folder, file mtimes, the ffmpeg path and pids masked), what
 the tool says on stderr (wrote/error/hint/warning lines), the decoded output, and the files left in
 the folder.
@@ -199,6 +199,13 @@ WRITE_FIXTURES = [
     ("fullrange.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuvj420p"),
     ("vertical.mp4", "-f lavfi -i testsrc2=s=180x320:r=30:d=1 -f lavfi -i sine=d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                      "-c:a aac -shortest"),
+    ("still.png", "-f lavfi -i testsrc2=s=320x240:d=1 -frames:v 1"),
+    ("still.jpg", "-f lavfi -i testsrc2=s=320x240:d=1 -frames:v 1"),
+    ("oddstill.png", "-f lavfi -i testsrc2=s=321x241:d=1 -frames:v 1"),
+    ("sarstill.png", "-f lavfi -i testsrc2=s=352x240:d=1 -vf setsar=10/11 -frames:v 1"),
+    ("rgba.png", "-f lavfi -i testsrc2=s=160x120:d=1 -vf format=rgba -frames:v 1"),
+    ("gray.png", "-f lavfi -i testsrc2=s=160x120:d=1 -vf format=gray -frames:v 1"),
+    ("pct%d.png", "-f lavfi -i testsrc2=s=160x120:d=1 -frames:v 1 -update 1"),
 ]
 
 # what every one of the three tools is asked, then each tool's own options
@@ -426,6 +433,204 @@ TOOL_WRITE_CASES = {
         ("--fps 24", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "24"]),
         ("--yaw 12.5 shown with g", ["@sdr.mp4", "-o", "OUT.mp4", "--yaw", "12.5", "--pitch", "-0.25"]),
     ],
+    "speedramp": [
+        ("three segments", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-0.5:2", "--segment", "0.5-1.2:0.25", "--segment", "1.2-2:1"]),
+        ("segments out of order", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "1-2:0.5", "--segment", "0-1:3"]),
+        ("segments in m:s", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0:00-0:01:1.5", "--segment", "0:01-0:02:0.75"]),
+        ("a factor of 0.05", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-0.2:0.05", "--segment", "0.2-2:1"]),
+        ("a factor of 20", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1.8:20", "--segment", "1.8-2:1"]),
+        ("a factor of 0.3 (two atempo stages)", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-0.5:0.3", "--segment", "0.5-2:1"]),
+        ("a factor of 0.04", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:0.04", "--segment", "1-2:1"]),
+        ("a factor of 21", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2:21"]),
+        ("a factor of 0", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2:0"]),
+        ("a factor of nan", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2:nan"]),
+        ("a factor of inf", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2:inf"]),
+        ("a factor of 1e308", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2:1e308"]),
+        ("a factor that is not a number", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2:fast"]),
+        ("a segment with no colon", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2"]),
+        ("a segment with no dash", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "2:1"]),
+        ("a segment end before its start", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "1-0.5:1"]),
+        ("a segment start that is not a time", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "x-2:1"]),
+        ("a segment end of nan", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-nan:1"]),
+        ("a segment end of 1e308", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1e308:1"]),
+        ("segments not from 0", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0.5-2:1"]),
+        ("segments short of the end", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:1"]),
+        ("segments past the end within 0.5 s", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:2", "--segment", "1-2.4:1"]),
+        ("segments short of the end within 0.5 s", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:2", "--segment", "1-1.7:1"]),
+        ("a gap between segments", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:2", "--segment", "1.1-2:1"]),
+        ("overlapping segments", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:2", "--segment", "0.9-2:1"]),
+        ("a segment that holds no frame", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-0.01:2", "--segment", "0.01-2:1"]),
+        ("one-frame segments", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-0.0333:1", "--segment", "0.0333-0.0667:2",
+                                "--segment", "0.0667-0.1:1", "--segment", "0.1-2:1"]),
+        ("a bound in milliseconds", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1.902:0.5", "--segment", "1.902-2:1"]),
+        ("--speed alone", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2"]),
+        ("--speed .5 --start 0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", ".5", "--start", "0.5"]),
+        ("--speed 3. --end 1", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "3.", "--end", "1"]),
+        ("--speed 1", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "1", "--start", "0.5", "--end", "1"]),
+        ("--speed 1.0 over the whole clip", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "1.0"]),
+        ("--speed 0", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "0"]),
+        ("--speed -1", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "-1"]),
+        ("--speed nan", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "nan"]),
+        ("--speed 1e3", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "1e3"]),
+        ("--speed 100", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "100"]),
+        ("--speed 99999999999999999999", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "99999999999999999999"]),
+        ("--speed with times as m:s", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2.5", "--start", "0:00.5", "--end", "0:01.5"]),
+        ("--speed --start -1", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--start", "-1"]),
+        ("--speed --end 99", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--end", "99"]),
+        ("--speed --end before --start", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--start", "1", "--end", "0.5"]),
+        ("--speed --start nan", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--start", "nan"]),
+        ("--speed --end of a few microseconds", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--start", "0", "--end", "0.00001"]),
+        ("--speed --start empty", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--start="]),
+        ("--speed and --segment", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--segment", "0-2:1"]),
+        ("neither --speed nor --segment", ["@sdr.mp4", "-o", "OUT.mp4"]),
+        ("--start with --segment", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-2:1", "--start", "1"]),
+        ("a VFR clip with sound", ["@vfraudio.mp4", "-o", "OUT.mp4", "--segment", "0-0.7:2", "--segment", "0.7-1.5:0.5", "--segment", "1.5-2:1"]),
+        ("a late sound", ["@late.mp4", "-o", "OUT.mp4", "--segment", "0-1:0.5", "--segment", "1-2:2"]),
+        ("a sound longer than the picture", ["@longsound.mp4", "-o", "OUT.mp4", "--segment", "0-0.5:2", "--segment", "0.5-1:1"]),
+        ("chapters across segments", ["@chapters.mp4", "-o", "OUT.mp4", "--segment", "0-0.5:2", "--segment", "0.5-1.5:0.5", "--segment", "1.5-2:1"]),
+        ("a 25 fps clip", ["@tc25.mov", "-o", "OUT.mov", "--segment", "0-1:1.5", "--segment", "1-2:1"]),
+        ("a still", ["@still.png", "-o", "OUT.mp4", "--speed", "2"]),
+        ("--speed 1, a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--speed", "1", "--dry-run"]),
+        ("--segment, a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--segment", "0-1:2", "--dry-run"]),
+        ("--seg shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--seg", "0-2:2"]),
+        ("--speed=2 --start=0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--speed=2", "--start=0.5"]),
+    ],
+    "freeze": [
+        ("--at 1 --hold 0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1", "--hold", "0.5"]),
+        ("--at 1 --duration 0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1", "--duration", "0.5"]),
+        ("--at 0", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "0", "--hold", "1"]),
+        ("--at 0.01 (before the second frame)", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "0.01", "--hold", "0.5"]),
+        ("--at 1.902", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1.902", "--hold", "0.5"]),
+        ("--at 1.99 (past the last frame)", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1.99", "--hold", "0.5"]),
+        ("--at 2 (the end)", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "2", "--hold", "0.5"]),
+        ("--at 0:01", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "0:01", "--hold", "0.5"]),
+        ("--at 00:00:01:15 (the source's fps)", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "00:00:01:15", "--hold", "0.5"]),
+        ("--at 00:00:01:15@25", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "00:00:01:15@25", "--hold", "0.5"]),
+        ("--at a source timecode", ["@tc.mov", "-o", "OUT.mov", "--at", "10:00:01:00", "--hold", "0.5"]),
+        ("--at past a source timecode's end", ["@tc.mov", "-o", "OUT.mov", "--at", "10:00:09:00", "--hold", "0.5"]),
+        ("--at a 25 fps timecode, JSON", ["@tc25.mov", "-o", "OUT.mov", "--at", "01:00:00:20", "--hold", "0.5"]),
+        ("--at 3 (outside)", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "3", "--hold", "0.5"]),
+        ("--at -1", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "-1", "--hold", "0.5"]),
+        ("--at nan", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "nan", "--hold", "0.5"]),
+        ("--at 1e308", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1e308", "--hold", "0.5"]),
+        ("--at abc", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "abc", "--hold", "0.5"]),
+        ("--hold 0", ["@sdr.mp4", "-o", "OUT.mp4", "--hold", "0"]),
+        ("--duration 0", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "0"]),
+        ("--hold -1", ["@sdr.mp4", "-o", "OUT.mp4", "--hold", "-1"]),
+        ("--hold nan", ["@sdr.mp4", "-o", "OUT.mp4", "--hold", "nan"]),
+        ("--hold inf", ["@sdr.mp4", "-o", "OUT.mp4", "--hold", "inf"]),
+        ("--hold 1e7", ["@sdr.mp4", "-o", "OUT.mp4", "--hold", "1e7"]),
+        ("--hold abc", ["@sdr.mp4", "-o", "OUT.mp4", "--hold", "abc"]),
+        ("--hold 0.04 (one frame)", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1", "--hold", "0.04"]),
+        ("--hold 0.001", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1", "--hold", "0.001"]),
+        ("no --hold", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1", "NOHOLD"]),
+        ("--mode extend", ["@sdr.mp4", "-o", "OUT.mp4", "--mode", "extend", "--hold", "1"]),
+        ("--mode extend --at 1", ["@sdr.mp4", "-o", "OUT.mp4", "--mode", "extend", "--at", "1", "--hold", "1"]),
+        ("--mode extend --at 1.995", ["@sdr.mp4", "-o", "OUT.mp4", "--mode", "extend", "--at", "1.995", "--hold", "1"]),
+        ("--mode bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--mode", "bogus", "--hold", "1"]),
+        ("--at 0 on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--at", "0", "--hold", "1"]),
+        ("--at 1.2 on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--at", "1.2", "--hold", "0.5"]),
+        ("--at 0.06 on a VFR clip with sound", ["@vfraudio.mp4", "-o", "OUT.mp4", "--at", "0.06", "--hold", "0.5"]),
+        ("--at 0.5 on a late sound", ["@late.mp4", "-o", "OUT.mp4", "--at", "0.5", "--hold", "0.5"]),
+        ("--at 0 on a late sound", ["@late.mp4", "-o", "OUT.mp4", "--at", "0", "--hold", "0.5"]),
+        ("--at 0.5 on a sound longer than the picture", ["@longsound.mp4", "-o", "OUT.mp4", "--at", "0.5", "--hold", "0.5"]),
+        ("--at 1 with chapters", ["@chapters.mp4", "-o", "OUT.mp4", "--at", "1", "--hold", "0.5"]),
+        ("--at 0 with chapters", ["@chapters.mp4", "-o", "OUT.mp4", "--at", "0", "--hold", "0.5"]),
+        ("--at 1 with subtitles", ["@subs.mp4", "-o", "OUT.mkv", "--at", "1", "--hold", "0.5"]),
+        ("--at 0.5 with no audio", ["@noaudio.mp4", "-o", "OUT.mp4", "--at", "0.5", "--hold", "0.5"]),
+        ("--at 0.5 on a BT.601 clip with sound", ["@bt601a.mp4", "-o", "OUT.mp4", "--at", "0.5", "--hold", "0.5"]),
+        ("--at 0.5 on an odd-sized clip", ["@odda.mkv", "-o", "OUT.mkv", "--at", "0.5", "--hold", "0.5"]),
+        ("--at 0.5 on an RGB clip", ["@rgb.mov", "-o", "OUT.mov", "--at", "0.5", "--hold", "0.5"]),
+        ("--at 0.5 --codec prores", ["@sdr.mp4", "-o", "OUT.mov", "--at", "0.5", "--hold", "0.5", "--codec", "prores"]),
+        ("--at 0.5 on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--at", "0.5", "--hold", "0.5", "NONDET"]),
+        ("a still", ["@still.png", "-o", "OUT.mp4", "--hold", "1"]),
+        ("a still, --at 1", ["@still.png", "-o", "OUT.mp4", "--at", "1", "--hold", "1"]),
+        ("--ho shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "1", "--ho", "0.5"]),
+    ],
+    "redact": [
+        ("--x --y --width --height", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "10", "--y", "10", "--width", "40", "--height", "40"]),
+        ("--rect at an odd position", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "11:13:40:40"]),
+        ("--rect with commas", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10,10,40,40"]),
+        ("--rect with x", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10x10x40x40"]),
+        ("--rect and --x", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--x", "1"]),
+        ("--rect of three numbers", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40"]),
+        ("--rect negative", ["@sdr.mp4", "-o", "OUT.mp4", "--rect=-1:0:40:40"]),
+        ("--rect of 40 digits", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:0:" + "9" * 40 + ":2"]),
+        ("no rectangle", ["@sdr.mp4", "-o", "OUT.mp4", "NORECT"]),
+        ("--x only", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "1"]),
+        ("--x -1", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "-1", "--y", "0", "--width", "40", "--height", "40"]),
+        ("--width 0", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "0", "--y", "0", "--width", "0", "--height", "40"]),
+        ("--width 41", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "0", "--y", "0", "--width", "41", "--height", "40"]),
+        ("--width 1e7", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "0", "--y", "0", "--width", "1e7", "--height", "40"]),
+        ("--width 9999998", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "0", "--y", "0", "--width", "9999998", "--height", "40"]),
+        ("a rectangle past the frame", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "300:200:40:40"]),
+        ("the whole frame", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:0:320:240"]),
+        ("a 4 px region", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:4:4"]),
+        ("a 30 px region", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:30:30"]),
+        ("--blur-strength 1", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--blur-strength", "1"]),
+        ("--blur-strength 0", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--blur-strength", "0"]),
+        ("--blur-strength -1", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--blur-strength", "-1"]),
+        ("--blur-strength 1000000", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--blur-strength", "1000000"]),
+        ("--blur-strength nan", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--blur-strength", "nan"]),
+        ("--mode pixelate", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "11:11:60:40", "--mode", "pixelate"]),
+        ("--mode pixelate --block-size 8", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "pixelate", "--block-size", "8"]),
+        ("--block-size 1", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "pixelate", "--block-size", "1"]),
+        ("--block-size 0", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "pixelate", "--block-size", "0"]),
+        ("--block-size 99999", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "pixelate", "--block-size", "99999"]),
+        ("--block-size with --mode blur", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--block-size", "8"]),
+        ("--blur-strength with --mode pixelate", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "pixelate", "--blur-strength", "5"]),
+        ("--blur-strength 20 with --mode delogo", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "delogo", "--blur-strength", "20"]),
+        ("--mode delogo", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "delogo"]),
+        ("--mode delogo on the edge", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:10:60:40", "--mode", "delogo"]),
+        ("--mode delogo to the right edge", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "260:10:60:40", "--mode", "delogo"]),
+        ("--mode delogo on a 10-bit clip", ["@tenbit.mkv", "-o", "OUT.mkv", "--rect", "10:10:60:40", "--mode", "delogo"]),
+        ("--mode delogo on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "delogo"]),
+        ("--mode delogo on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "delogo"]),
+        ("--mode delogo on non-square pixels", ["@sar.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "delogo"]),
+        ("--mode delogo --fps 24", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "delogo", "--fps", "24"]),
+        ("--mode bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:60:40", "--mode", "bogus"]),
+        ("--fps 24", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--fps", "24"]),
+        ("--fps 0", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--fps", "0"]),
+        ("--fps 30000/1001 on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--fps", "30000/1001"]),
+        ("an odd rectangle on a 10-bit clip", ["@tenbit.mkv", "-o", "OUT.mkv", "--rect", "11:11:40:40", "NONDET"]),
+        ("an odd rectangle on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--rect", "11:11:40:40", "NONDET"]),
+        ("an odd rectangle, --codec prores", ["@tenbit.mkv", "-o", "OUT.mov", "--rect", "11:11:40:40", "--codec", "prores"]),
+        ("a rotated clip, the displayed frame", ["@rotated.mp4", "-o", "OUT.mp4", "--rect", "100:250:40:40"]),
+        ("a rotated clip, past the displayed frame", ["@rotated.mp4", "-o", "OUT.mp4", "--rect", "250:100:40:40"]),
+        ("an RGB clip", ["@rgb.mov", "-o", "OUT.mov", "--rect", "11:11:40:40"]),
+        ("a 4:4:4 clip, a 30 px region", ["@odd.mkv", "-o", "OUT.mkv", "--rect", "10:10:30:30"]),
+        ("a still", ["@still.png", "-o", "OUT.png", "--rect", "10:10:40:40"]),
+        ("--blur shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--blur", "5"]),
+    ],
+    "stabilize": [
+        ("--shakiness 8 --smoothing 20 --zoom 5", ["@sdr.mp4", "-o", "OUT.mp4", "--shakiness", "8", "--smoothing", "20", "--zoom", "5"]),
+        ("--tripod --crop black", ["@sdr.mp4", "-o", "OUT.mp4", "--tripod", "--crop", "black"]),
+        ("--strength 3", ["@sdr.mp4", "-o", "OUT.mp4", "--strength", "3"]),
+        ("--strength 0", ["@sdr.mp4", "-o", "OUT.mp4", "--strength", "0"]),
+        ("--shakiness 0", ["@sdr.mp4", "-o", "OUT.mp4", "--shakiness", "0"]),
+        ("--shakiness 11", ["@sdr.mp4", "-o", "OUT.mp4", "--shakiness", "11"]),
+        ("--shakiness -1", ["@sdr.mp4", "-o", "OUT.mp4", "--shakiness", "-1"]),
+        ("--shakiness 1.5", ["@sdr.mp4", "-o", "OUT.mp4", "--shakiness", "1.5"]),
+        ("--smoothing 0", ["@sdr.mp4", "-o", "OUT.mp4", "--smoothing", "0"]),
+        ("--smoothing 1000", ["@sdr.mp4", "-o", "OUT.mp4", "--smoothing", "1000"]),
+        ("--smoothing 1001", ["@sdr.mp4", "-o", "OUT.mp4", "--smoothing", "1001"]),
+        ("--smoothing -1", ["@sdr.mp4", "-o", "OUT.mp4", "--smoothing", "-1"]),
+        ("--smoothing 99999999", ["@sdr.mp4", "-o", "OUT.mp4", "--smoothing", "99999999"]),
+        ("--zoom 0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--zoom", "0.5"]),
+        ("--zoom 100", ["@sdr.mp4", "-o", "OUT.mp4", "--zoom", "100"]),
+        ("--zoom 101", ["@sdr.mp4", "-o", "OUT.mp4", "--zoom", "101"]),
+        ("--zoom -1", ["@sdr.mp4", "-o", "OUT.mp4", "--zoom", "-1"]),
+        ("--zoom nan", ["@sdr.mp4", "-o", "OUT.mp4", "--zoom", "nan"]),
+        ("--zoom 1e-7", ["@sdr.mp4", "-o", "OUT.mp4", "--zoom", "1e-7"]),
+        ("--crop bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--crop", "bogus"]),
+        ("--tripod on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--tripod"]),
+        ("an RGB clip --codec prores", ["@rgb.mov", "-o", "OUT.mov", "--codec", "prores"]),
+        ("a rotated clip", ["@rotated.mp4", "-o", "OUT.mp4", "--zoom", "3"]),
+        ("an odd-sized clip with sound", ["@odda.mkv", "-o", "OUT.mkv"]),
+        ("a still", ["@still.png", "-o", "OUT.mp4"]),
+        ("a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--dry-run"]),
+        ("--stren shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--stren", "4"]),
+    ],
 }
 
 # what each of these tools needs on top of a common case (pad pads nothing by default, straighten
@@ -434,6 +639,9 @@ TOOL_EXTRA = {
     "pad": ["--start", "0.5"],
     "straighten": ["--degrees", "3"],
     "sphere": ["--width", "320", "--height", "180"],
+    "speedramp": ["--speed", "2", "--start", "0.2", "--end", "0.6"],
+    "freeze": ["--hold", "0.5"],
+    "redact": ["--rect", "20:20:40:40"],
 }
 
 # background makes its clip from ffmpeg's own sources: no input, its own cases
@@ -477,6 +685,84 @@ BACKGROUND_CASES = [
     ("a misspelt flag", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--colour", "red"]),
 ]
 
+# insert makes a clip of a still: its own cases, on the still fixtures
+INSERT_CASES = [
+    ("a PNG", ["@still.png", "-o", "OUT.mp4", "--duration", "1"]),
+    ("a JPEG", ["@still.jpg", "-o", "OUT.mp4", "--duration", "1"]),
+    ("an odd-sized PNG", ["@oddstill.png", "-o", "OUT.mp4", "--duration", "0.5"]),
+    ("a PNG of non-square pixels", ["@sarstill.png", "-o", "OUT.mp4", "--duration", "0.5"]),
+    ("an RGBA PNG", ["@rgba.png", "-o", "OUT.mp4", "--duration", "0.5"]),
+    ("a grey PNG", ["@gray.png", "-o", "OUT.mp4", "--duration", "0.5"]),
+    ("a % in the name", ["@pct%d.png", "-o", "OUT.mp4", "--duration", "0.5"]),
+    ("the default output name", ["@still.png", "--duration", "0.5"]),
+    ("--width 320 --height 180", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--width", "320", "--height", "180"]),
+    ("--width 199", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--width", "199"]),
+    ("--height 101", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--height", "101"]),
+    ("--height on non-square pixels", ["@sarstill.png", "-o", "OUT.mp4", "--duration", "0.5", "--height", "120"]),
+    ("--width 0", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--width", "0"]),
+    ("--width -2", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--width", "-2"]),
+    ("--width 1e7", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--width", "1e7"]),
+    ("--width 99999999", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--width", "99999999"]),
+    ("--fps 24", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "24"]),
+    ("--fps 30000/1001", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "30000/1001"]),
+    ("--fps 0", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "0"]),
+    ("--fps -1", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "-1"]),
+    ("--fps nan", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "nan"]),
+    ("--fps abc", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "abc"]),
+    ("--fps 1e7", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "1e7"]),
+    ("--duration 0", ["@still.png", "-o", "OUT.mp4", "--duration", "0"]),
+    ("--duration -1", ["@still.png", "-o", "OUT.mp4", "--duration", "-1"]),
+    ("--duration nan", ["@still.png", "-o", "OUT.mp4", "--duration", "nan"]),
+    ("--duration abc", ["@still.png", "-o", "OUT.mp4", "--duration", "abc"]),
+    ("--duration 0:00.5", ["@still.png", "-o", "OUT.mp4", "--duration", "0:00.5"]),
+    ("--duration 00:00:00:12 at --fps 24", ["@still.png", "-o", "OUT.mp4", "--duration", "00:00:00:12", "--fps", "24"]),
+    ("--duration 00:00:00:12@25", ["@still.png", "-o", "OUT.mp4", "--duration", "00:00:00:12@25"]),
+    ("--duration 0.0001", ["@still.png", "-o", "OUT.mp4", "--duration", "0.0001"]),
+    ("no --duration", ["@still.png", "-o", "OUT.mp4"]),
+    ("--zoom in", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "in", "--width", "160", "--height", "120"]),
+    ("--zoom out --zoom-amount 1.5", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "out", "--zoom-amount", "1.5",
+                                      "--width", "160", "--height", "120"]),
+    ("--zoom in --pan left", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "in", "--pan", "left", "--width", "160", "--height", "120"]),
+    ("--zoom in --pan right", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "in", "--pan", "right", "--width", "160", "--height", "120"]),
+    ("--zoom out --pan up", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "out", "--pan", "up", "--width", "160", "--height", "120"]),
+    ("--zoom out --pan down --fps 30000/1001", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "out", "--pan", "down",
+                                                "--width", "160", "--height", "120", "--fps", "30000/1001"]),
+    ("--zoom in on non-square pixels", ["@sarstill.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "in", "--width", "160"]),
+    ("--pan without --zoom", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--pan", "left"]),
+    ("--zoom-amount 1", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "in", "--zoom-amount", "1"]),
+    ("--zoom-amount 0", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom-amount", "0"]),
+    ("--zoom-amount -2", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom-amount", "-2"]),
+    ("--zoom-amount nan", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom-amount", "nan"]),
+    ("--zoom-amount 1e7", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom-amount", "1e7"]),
+    ("--zoom-amount without --zoom", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom-amount", "2"]),
+    ("--zoom bogus", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoom", "bogus"]),
+    ("a video", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1"]),
+    ("a silent video", ["@noaudio.mp4", "-o", "OUT.mp4", "--duration", "1"]),
+    ("a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--duration", "1"]),
+    ("a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--duration", "1", "--dry-run"]),
+    ("a folder as input", ["ADIR", "-o", "OUT.mp4", "--duration", "1"]),
+    ("an empty input", ["EMPTY.mp4", "-o", "OUT.mp4", "--duration", "1"]),
+    ("a text file as input", ["TEXT.mp4", "-o", "OUT.mp4", "--duration", "1"]),
+    ("a dry run", ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--dry-run"]),
+    ("an existing output without --overwrite", ["@still.png", "-o", "EXISTS.mp4", "--duration", "1", "--no-overwrite"]),
+    ("an existing output replaced", ["@still.png", "-o", "EXISTS.mp4", "--duration", "0.5"]),
+    ("the output is the input", ["@still.png", "-o", "still.png", "--duration", "0.5"]),
+    ("a PNG output", ["@still.png", "-o", "OUT.png", "--duration", "0.5"]),
+    ("an output no muxer takes", ["@still.png", "-o", "OUT.xyz", "--duration", "0.5"]),
+    ("an audio-only output", ["@still.png", "-o", "OUT.m4a", "--duration", "0.5"]),
+    ("--codec prores", ["@still.png", "-o", "OUT.mov", "--duration", "0.5", "--codec", "prores"]),
+    ("--codec hevc", ["@still.jpg", "-o", "OUT.mp4", "--duration", "0.5", "--codec", "hevc"]),
+    ("--codec vp9", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--codec", "vp9"]),
+    ("--quality 99", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--quality", "99"]),
+    ("--fast --quality 30", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fast", "--quality", "30"]),
+    ("--json-brief", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--json-brief"]),
+    ("without --json", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "NOJSON"]),
+    ("--timeout nan", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--timeout", "nan"]),
+    ("--zoo shortened", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--zoo", "in"]),
+    ("a misspelt flag", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--widht", "100"]),
+    ("no input", ["-o", "OUT.mp4", "--duration", "0.5"]),
+]
+
 # what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
 WRITE_REFUSED = {
     "background": [["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--transparent"],
@@ -485,9 +771,17 @@ WRITE_REFUSED = {
     "pad": [["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--hw"]],
     "straighten": [["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--hw"]],
     "sphere": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
+    "speedramp": [["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--hw"]],
+    "freeze": [["@sdr.mp4", "-o", "OUT.mp4", "--hold", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hold", "1", "--hw"]],
+    "redact": [["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:0:20:20", "--plan", "OUT.json"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:0:20:20", "--hw"]],
+    "stabilize": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
+    "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
+               ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
 }
 
-WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background")
+WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
+               "speedramp", "freeze", "redact", "stabilize", "insert")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -513,6 +807,7 @@ def _normalise(value, d: Path):
         value = value.replace(str(d), "<dir>")
         value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
+        value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -581,7 +876,7 @@ def run_write_case(base, argv, d: Path, fx: Path):
     cmd = list(base)
     first = None
     for a in argv:
-        if a in ("--no-overwrite", "NOJSON", "NONDET", "NODEG"):
+        if a in ("--no-overwrite", "NOJSON", "NONDET", "NODEG", "NOHOLD", "NORECT"):
             continue
         if a.startswith("@"):
             shutil.copy(fx / a[1:], d / a[1:])
@@ -617,7 +912,10 @@ def run_write_case(base, argv, d: Path, fx: Path):
     if "--no-overwrite" not in argv:
         cmd.append("--overwrite")
     before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and not p.is_symlink()}
-    proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    # libvidstab spreads its motion search over OpenMP threads and its result depends on their
+    # timing (two runs of the Python version differ under load): one thread makes it reproducible
+    env = dict(os.environ, OMP_NUM_THREADS="1")
+    proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     o, out = write_outcome(proc.returncode, proc.stdout, proc.stderr, d)
     if proc.returncode == 2:
         o["not_ported"] = "not ported to Rust yet" in proc.stderr
@@ -634,6 +932,8 @@ def run_write_case(base, argv, d: Path, fx: Path):
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     if tool == "background":
         cases = BACKGROUND_CASES
+    elif tool == "insert":
+        cases = INSERT_CASES
     else:
         extra = TOOL_EXTRA.get(tool, [])
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
@@ -641,6 +941,11 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             if tool == "straighten" and not {"--degrees", "--angle", "--deg", "NODEG"} & set(a):
                 a = a + extra
             elif tool == "sphere" and not {"--width", "--height"} & set(a):
+                a = a + extra
+            elif tool == "freeze" and not {"--hold", "--duration", "--ho", "NOHOLD"} & set(a):
+                a = a + extra
+            elif tool == "redact" and not {"--rect", "--x", "--y", "--width", "--height", "NORECT"} & set(a) \
+                    and not any(x.startswith("--rect=") for x in a):
                 a = a + extra
             cases.append((n, a))
     cases = [c for c in cases if only in c[0]]

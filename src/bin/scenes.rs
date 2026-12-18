@@ -13,7 +13,7 @@ use ffskill::analysis::{
     guard_sidecar, input_length, rms_envelope, seek_args, square_pixels, write_sidecar,
 };
 use ffskill::args::{Opt, Ty, Val, apply_common, choice, common_plain, opt, parse, refuse_unread};
-use ffskill::decision::{is_rgb, truthy};
+use ffskill::decision::{escape_filter_path, is_rgb, truthy};
 use ffskill::emit::{emit_none, print_json};
 use ffskill::probe::{Role, probe};
 use ffskill::py::g;
@@ -385,50 +385,6 @@ fn default_font_file(name: &str) -> Option<String> {
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let path = text.lines().next().unwrap_or("").trim().to_string();
     (!path.is_empty() && std::path::Path::new(&path).exists()).then_some(path)
-}
-
-/// decision.escape_filter_path() on POSIX.
-fn escape_filter_path(path: &str) -> String {
-    // str(Path(path)): repeated and trailing slashes and "." parts dropped
-    let mut p = {
-        let abs = path.starts_with('/');
-        let lead2 = path.starts_with("//") && !path.starts_with("///");
-        let parts: Vec<&str> = path
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .collect();
-        let body = parts.join("/");
-        if lead2 {
-            format!("//{body}")
-        } else if abs {
-            format!("/{body}")
-        } else if body.is_empty() {
-            ".".into()
-        } else {
-            body
-        }
-    };
-    p = p.replace('\\', "\\\\\\\\");
-    if p.split('/').next().unwrap_or("").contains(':') && !p.starts_with('/') {
-        p = format!("./{p}");
-    }
-    p = p.replace(':', "\\\\:");
-    p = p.replace('\'', "\\\\\\'");
-    for ch in [',', ';', '[', ']'] {
-        p = p.replace(ch, &format!("\\{ch}"));
-    }
-    let lead = p.len() - p.trim_start().len();
-    let trail = p.len() - p.trim_end().len();
-    if lead > 0 || trail > 0 {
-        let body = &p[lead..p.len() - trail];
-        let pre: String = p[..lead].chars().map(|c| format!("\\\\{c}")).collect();
-        let post: String = p[p.len() - trail..]
-            .chars()
-            .map(|c| format!("\\\\{c}"))
-            .collect();
-        p = format!("{pre}{body}{post}");
-    }
-    p
 }
 
 fn bt709_label_filter(meta: &Value) -> Option<String> {

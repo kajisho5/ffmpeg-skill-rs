@@ -827,6 +827,12 @@ pub fn probe(path: &str, role: Role) -> Value {
         {
             s.audio_inputs.insert(real.clone());
         }
+        if let Some(tc) = out["timecode"]["value"].as_str()
+            && !tc.is_empty()
+            && s.source_timecode.is_none()
+        {
+            s.source_timecode = Some((tc.to_string(), duration));
+        }
         if s.first_input.is_none() {
             s.first_input = Some(FirstInput {
                 path: path.to_string(),

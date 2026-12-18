@@ -501,3 +501,15 @@ pub fn write_sidecar(path: &str, text: &str) {
     }
     st().written.insert(realpath(path));
 }
+
+/// emit.refuse_still(meta, path, why): a still picture where a clip with a length is needed.
+pub fn refuse_still(meta: &Value, path: &str, why: &str) {
+    let fmt = meta["format"].as_str().unwrap_or("");
+    if truthy(&meta["dry_run"]) || !(fmt == "image2" || fmt.ends_with("_pipe")) {
+        return;
+    }
+    die_hint(
+        format!("{path} is a still picture (one image, no length of its own): {why}"),
+        "make a clip of the still first (insert.py STILL --duration SECONDS), then run this on that clip",
+    );
+}

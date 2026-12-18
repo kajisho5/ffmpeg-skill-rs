@@ -2676,3 +2676,89 @@ pub fn with_mapped_chapters(
     out.extend(["-map_chapters".into(), n.to_string()]);
     out
 }
+
+// ---- what stabilize and insert use --------------------------------------------------------------
+
+/// tempfile.mkdtemp(prefix=...) under the temp root: a private directory the run removes when it
+/// ends (and the tool may remove sooner with remove_temp_dir).
+pub fn make_temp_dir(prefix: &str) -> String {
+    use std::os::unix::fs::DirBuilderExt;
+    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ ((std::process::id() as u64) << 32);
+    for _ in 0..100 {
+        let name: String = (0..8)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                chars[((seed >> 33) % chars.len() as u64) as usize]
+            })
+            .collect();
+        let path = format!("{}/{prefix}{name}", temp_root());
+        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
+            st().temp_dirs.push(path.clone());
+            return path;
+        }
+    }
+    not_ported("ffmpeg-skill", "a run with no private temp directory")
+}
+
+/// The end of a `with tempfile.TemporaryDirectory()` block: the directory and what is in it removed.
+pub fn remove_temp_dir(path: &str) {
+    let _ = std::fs::remove_dir_all(path);
+    st().temp_dirs.retain(|d| d != path);
+}
+
+/// probe.probed_maps(meta): `-map` for the picture and the sound probe() describes.
+pub fn probed_maps(meta: &Value) -> Vec<String> {
+    let mut out = vec![];
+    if crate::decision::truthy(&meta["video"]) {
+        out.extend([
+            "-map".into(),
+            format!("0:{}", crate::analysis::PROBED_VIDEO),
+        ]);
+    }
+    if crate::decision::truthy(&meta["audio"]) {
+        out.extend(["-map".into(), "0:a:0".into()]);
+    }
+    out
+}
+
+/// runner.require_filter(name, why): refused before ffmpeg runs when this build has no `name`.
+pub fn require_filter(name: &str, why: &str) {
+    let names = ffmpeg_filters();
+    if names.is_empty() || names.contains(name) {
+        return;
+    }
+    die_with(
+        "ffmpeg",
+        format!("this ffmpeg build has no {name} filter, which {why} needs"),
+        DieOpts {
+            hint: Some(format!(
+                "this ffmpeg build has no {name} filter: `python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build"
+            )),
+            reason: Some("filter_missing".into()),
+            details: Some(json!({"name": name})),
+            ..Default::default()
+        },
+    );
+}
+
+const STILL_PATTERN_EXT: [&str; 21] = [
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".dpx", ".exr", ".tga", ".ppm",
+    ".pgm", ".pbm", ".pam", ".sgi", ".jp2", ".j2k", ".xbm", ".xpm", ".pcx", ".qoi",
+];
+
+/// runner.still_input_args(path): image2 named for a still whose path has a `%` in it.
+pub fn still_input_args(path: &str) -> Vec<String> {
+    if path.contains('%') && STILL_PATTERN_EXT.contains(&ext_of(path).to_lowercase().as_str()) {
+        return ["-f", "image2", "-pattern_type", "none"]
+            .map(String::from)
+            .to_vec();
+    }
+    vec![]
+}

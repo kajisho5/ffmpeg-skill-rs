@@ -19,6 +19,8 @@ pub enum Ty {
     Int,
     Float,
     Fps,
+    /// action="append": a string kept each time the option is given
+    Append,
 }
 
 #[derive(Clone, Debug)]
@@ -29,6 +31,7 @@ pub enum Val {
     Int(i128),
     Float(f64),
     Rate(Rate),
+    List(Vec<String>),
 }
 
 impl Val {
@@ -178,6 +181,13 @@ impl Parsed {
             _ => None,
         }
     }
+    /// An append option's values in the order given (empty when it was not given).
+    pub fn list(&self, dest: &str) -> Vec<String> {
+        match self.get(dest) {
+            Val::List(l) => l.clone(),
+            _ => vec![],
+        }
+    }
     pub fn rate(&self, dest: &str) -> Option<Rate> {
         match self.get(dest) {
             Val::Rate(r) => Some(r.clone()),
@@ -231,7 +241,7 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
     };
     let v = match o.ty {
         Ty::Flag => unreachable!(),
-        Ty::Str => Val::Str(raw.to_string()),
+        Ty::Str | Ty::Append => Val::Str(raw.to_string()),
         Ty::Int => match parse_py_int(raw) {
             Some(i) => Val::Int(i),
             None => usage_error(
@@ -429,6 +439,14 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
             }
         };
         let v = convert(tool, o, &raw, json_mode);
+        let v = match (o.ty, v, vals.remove(o.dest)) {
+            (Ty::Append, Val::Str(s), Some(Val::List(mut l))) => {
+                l.push(s);
+                Val::List(l)
+            }
+            (Ty::Append, Val::Str(s), _) => Val::List(vec![s]),
+            (_, v, _) => v,
+        };
         vals.insert(o.dest, v);
         given.push(o.dest);
         i += 1;
