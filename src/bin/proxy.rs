@@ -188,9 +188,9 @@ fn main() {
     }
     let dropped = run_keeping_subtitles(cmd, &output);
 
-    // proxy.py reads its output back as an input (probe(output)), so the output counts as a
-    // second picture and sound source in the reports emit() makes
-    let result = probe(&output, Role::Input);
+    // proxy.py reads its output back as an output (ffmpeg-skill #927), so emit()'s reports that
+    // compare the output with the source fire
+    let result = probe(&output, Role::Output);
     let rv = &result["video"];
     info(&format!(
         "wrote {output} ({}, {}x{}, {}, crf {crf})",

@@ -62,6 +62,12 @@ pub struct State {
     pub text_tmpdir: Option<String>,
     /// the long spellings of each parser option that has several (typed_spellings)
     pub long_aliases: Vec<Vec<String>>,
+    /// temp directories a tool made for itself (tempfile.TemporaryDirectory), removed at the end
+    pub temp_dirs: Vec<String>,
+    /// (start timecode, duration) of the first input probed that carries one (time_arg's hint)
+    pub source_timecode: Option<(String, Option<f64>)>,
+    /// what die() says when an hh:mm:ss:ff flag read past the end looks like a source timecode
+    pub smpte_hint: Option<String>,
 }
 
 impl Default for State {
@@ -100,6 +106,9 @@ impl Default for State {
             pending_files: vec![],
             text_tmpdir: None,
             long_aliases: vec![],
+            temp_dirs: vec![],
+            source_timecode: None,
+            smpte_hint: None,
         }
     }
 }
@@ -270,6 +279,10 @@ pub fn merge_collector(doc: &mut Map<String, Value>) {
 /// End the run (emit.die): "error: ..." and "hint: ..." on stderr, under --json the failure
 /// document on stdout, exit code 1 unless `opts.code` says otherwise.
 pub fn die_with(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> ! {
+    if opts.hint.is_none() && kind == "input" {
+        // an hh:mm:ss:ff flag read past a timecoded source's end (#411)
+        opts.hint = st().smpte_hint.clone();
+    }
     let msg = typed_spellings(&msg.into());
     opts.hint = opts.hint.map(|h| typed_spellings(&h));
     let code = opts.code.unwrap_or(1);
@@ -416,6 +429,10 @@ pub fn remove_temp_dirs() {
     if let Some(d) = dir {
         let _ = std::fs::remove_dir_all(d);
     }
+    let dirs = std::mem::take(&mut st().temp_dirs);
+    for d in dirs {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// A behaviour this port does not have yet: refused (exit 2), never ignored.
@@ -473,4 +490,14 @@ pub fn typed_spellings(text: &str) -> String {
         text = out;
     }
     text
+}
+
+/// An uncaught Python exception in the reference (a quirk the port keeps): the traceback's last
+/// line on stderr, no document, exit 1.
+pub fn py_crash(exception: &str) -> ! {
+    eprintln!("Traceback (most recent call last):");
+    eprintln!("{exception}");
+    remove_temp_dirs();
+    crate::runner::release_locks();
+    std::process::exit(1)
 }

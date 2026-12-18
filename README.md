@@ -19,6 +19,11 @@ it against ffmpeg-skill's `main` on every pull request.
 | `straighten` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 98 of 98 |
 | `sphere` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 94 of 94 |
 | `background` | solid and gradient clips; `--transparent` (the alpha line), `--plan` and `--hw` refused as not ported; compared as `deinterlace` | 37 of 37 |
+| `speedramp` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 137 of 137 |
+| `freeze` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 128 of 128 |
+| `redact` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 131 of 131 |
+| `stabilize` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace`, with vid.stab on one OpenMP thread (on several its result depends on their timing, Python against Python too) | 105 of 105 |
+| `insert` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace`, on still fixtures | 72 of 72 |
 | `cropdetect` | everything but `--plan` (refused as not ported); the result document (or the JSON printed without --json), every stderr line and the files left compared | 47 of 47 |
 | `scenes` | everything but `--beats`, `--find`/`--words`/`--nth` and `--plan` (refused as not ported): cuts, highlights and `--edl`, `--shots`, `--audio-peaks`, `--speech`, `--sheet`; compared as `cropdetect`, the sheet and EDL byte for byte | 66 of 66 |
 | `check` | the delivery rows on every platform, loudness, a silent track, `--expect-identity`, the text table; `--content`, `--levels`, `--compare`, `--expect-changed`/`--expect-audio-changed`/`--expect-removed`, `--change-grid`/`--change-floor` and `--plan` refused as not ported; compared as `cropdetect` | 68 of 68 |
@@ -40,12 +45,20 @@ scdet's scene cuts; the dry-run skip of a pending input; the guards of a side fi
 itself). The small encoding tools (`reverse`, `pad`, `straighten`, `sphere`, `background`) add
 `color` (a `--color` token checked before it reaches a graph, whether a colour has chroma, and
 drawn_chain()/rgb_island(): a drawn colour landing in the BT.709 the output is tagged with), the
-time grammar (parse_time/time_arg, without the SMPTE hint, which needs a probed source timecode),
+time grammar (parse_time/time_arg, and the SMPTE hint a failure gets when an hh:mm:ss:ff time reads
+past a timecoded source's end),
 the frame and sound helpers (stream_starts, av_trim, av_clip_length, frame_durations, tpad_length,
 silence_filter, cfr_filter, delivered_rate), with_mapped_chapters()/declare_time_map() (chapters
 moved onto the output's clock through an ffmetadata side file written when the command runs),
 the BT.709 conversion folded into a -filter_complex, and typed_spellings() (a failure names an
-option the way the caller typed it).
+option the way the caller typed it). The retiming and region tools (`speedramp`, `freeze`, `redact`,
+`stabilize`, `insert`) add the frame grid (on_frame, grid_at_or_after, the regrid by frame count),
+atempo_chain() led by the samples atempo drops, conform_filter(), cfr_at_input() (the conform as the
+picture is decoded), overlay_format() and boxblur's chroma radius, line_matrix_filter() and the SDR
+line for a still (video_args with `source`), refuse_still(), require_filter(), probed_maps(), a
+private temp directory removed when the run ends, and an append option (`--segment`). Where the
+reference ends in a traceback (a result with no picture, speedramp's empty segment list) the port
+ends the same way: exit 1, no document.
 
 Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw`, the variables
 `FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_STAGE`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,
