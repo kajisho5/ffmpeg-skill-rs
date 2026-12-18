@@ -35,3 +35,15 @@ path = "src/bin/denoise.rs"
 [[bin]]
 name = "proxy"
 path = "src/bin/proxy.rs"
+
+[[bin]]
+name = "cropdetect"
+path = "src/bin/cropdetect.rs"
+
+[[bin]]
+name = "scenes"
+path = "src/bin/scenes.rs"
+
+[[bin]]
+name = "check"
+path = "src/bin/check.rs"

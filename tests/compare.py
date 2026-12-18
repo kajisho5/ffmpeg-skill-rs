@@ -4,6 +4,8 @@
 The Python version is the reference: a case passes when both versions agree on whether the call
 succeeds, on the error's kind when it fails, and on the written file's packets (their hashes), its
 measured length and its notes when it succeeds. A difference is a defect in one of them.
+For the analysis tools (cropdetect, scenes, check) a case compares the exit code, the whole document
+(or the text printed without --json), every stderr line, and the bytes of every file left.
 For the re-encoding tools (deinterlace, denoise, proxy) a case compares the exit code, the whole
 result or failure document (the run's folder, file mtimes, the ffmpeg path and pids masked), what
 the tool says on stderr (wrote/error/hint/warning lines), the decoded output, and the files left in
@@ -489,17 +491,345 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
     return len(cases), failures
 
 
+# The analysis tools (cropdetect, scenes, check) write no media of their own (scenes' --sheet PNG
+# and --edl list aside): a case compares the exit code, the whole result or failure document (or
+# the text a tool prints without --json), every line the tool says on stderr, and the bytes of
+# every file it leaves. Fixtures are made here by ffmpeg, as for the writing tools; IDENTITY in a
+# case is the first fixture's SIZE:MTIME_NS (copied with its mtime, so both sides agree).
+ANALYSIS_FIXTURES = [
+    ("full.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i sine=d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                 "-c:a aac -shortest"),
+    ("lb.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=4 -f lavfi -i sine=d=4 -vf drawbox=x=0:y=0:w=320:h=30:color=black:t=fill,"
+               "drawbox=x=0:y=210:w=320:h=30:color=black:t=fill -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
+    ("pillar.mp4", "-f lavfi -i testsrc2=s=240x240:r=25:d=2 -vf pad=320:240:40:0 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("cuts.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=3 -f lavfi -i smptebars=s=320x240:r=30:d=3 -f lavfi -i mandelbrot=s=320x240:r=30 "
+                 "-f lavfi -i sine=f=300:d=9 -f lavfi -i sine=f=900:d=9 -filter_complex "
+                 "\"[2:v]trim=duration=3,setpts=PTS-STARTPTS[m];[0:v][1:v][m]concat=n=3:v=1:a=0[v];"
+                 "[4:a]volume=enable='between(t,3,6)':volume=8[b];[3:a][b]amix=inputs=2[a]\" "
+                 "-map [v] -map [a] -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
+    ("noaudio.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("tone.wav", "-f lavfi -i sine=f=440:d=3 -c:a pcm_s16le"),
+    ("tone22.wav", "-f lavfi -i sine=f=440:d=1:sample_rate=22050 -c:a pcm_s16le"),
+    ("silent.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i anullsrc=r=48000:cl=stereo -c:v libx264 -preset veryfast "
+                   "-pix_fmt yuv420p -c:a aac -t 2"),
+    ("short.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=0.3 -f lavfi -i sine=d=0.3 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                  "-c:a aac -shortest"),
+    ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=2 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("rotated.mp4", "-display_rotation:v:0 90 -i lb.mp4 -c copy"),
+    ("tenbit.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p10le"),
+    ("hdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
+                "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:log-level=error"),
+    ("bt601.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                  "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m"),
+    ("tagged709.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                      "-colorspace bt709 -color_primaries bt709 -color_trc bt709"),
+    ("vfr.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -vf \"setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'\" -fps_mode vfr "
+                "-c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("vertical.mp4", "-f lavfi -i testsrc2=s=1080x1920:r=30:d=1 -f lavfi -i sine=d=1 -c:v libx264 -preset ultrafast -pix_fmt yuv420p "
+                     "-c:a aac -shortest"),
+    ("subs.mp4", "-i full.mp4 -i s.srt -map 0 -map 1 -c copy -c:s mov_text -metadata:s:s:0 language=eng"),
+    ("subsnolang.mkv", "-i full.mp4 -i s.srt -map 0 -map 1 -c copy -c:s srt"),
+    ("episode.m4a", "-f lavfi -i sine=d=2 -i meta.txt -map 0 -map_metadata 1 -map_chapters 1 -c:a aac"),
+    ("surround.m4a", "-f lavfi -i sine=d=2 -af pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0 -c:a aac"),
+    ("stream.ts", "-i lb.mp4 -c copy -f mpegts"),
+    ("rgb.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v qtrle -pix_fmt rgb24"),
+]
+
+ANALYSIS_COMMON = [
+    ("a missing input", ["MISSING.mp4"]),
+    ("a folder as input", ["ADIR"]),
+    ("an empty input", ["EMPTY.mp4"]),
+    ("a text file as input", ["TEXT.mp4"]),
+    ("a playlist as input", ["LIST.m3u8"]),
+    ("a dry run of a missing input", ["MISSING.mp4", "--dry-run"]),
+    ("--json-brief", ["@full.mp4", "--json-brief"]),
+    ("--timeout -1", ["@full.mp4", "--timeout", "-1"]),
+    ("--timeout 60", ["@full.mp4", "--timeout", "60"]),
+    ("--fast", ["@full.mp4", "--fast"]),
+    ("a misspelt flag", ["@full.mp4", "--overwrit"]),
+    ("a shared flag shortened", ["@full.mp4", "--dry"]),
+    ("--codec (not an option here)", ["@full.mp4", "--codec", "h264"]),
+    ("no input", []),
+]
+
+ANALYSIS_CASES = {
+    "cropdetect": [
+        ("letterbox", ["@lb.mp4"]),
+        ("letterbox without --json", ["@lb.mp4", "NOJSON"]),
+        ("letterbox --motion-centre", ["@lb.mp4", "--motion-centre"]),
+        ("no bars", ["@full.mp4"]),
+        ("pillarbox", ["@pillar.mp4", "--motion-centre"]),
+        ("non-square pixels", ["@sar.mp4", "--motion-centre"]),
+        ("a rotated clip", ["@rotated.mp4", "--motion-centre"]),
+        ("MPEG-TS", ["@stream.ts"]),
+        ("VFR", ["@vfr.mp4"]),
+        ("an RGB source", ["@rgb.mov"]),
+        ("10-bit --limit 1", ["@tenbit.mkv", "--limit", "1"]),
+        ("--limit 1", ["@lb.mp4", "--limit", "1"]),
+        ("--limit 0", ["@lb.mp4", "--limit", "0"]),
+        ("--limit 0.5", ["@lb.mp4", "--limit", "0.5"]),
+        ("--limit 1.5", ["@lb.mp4", "--limit", "1.5"]),
+        ("--limit nan", ["@lb.mp4", "--limit", "nan"]),
+        ("--limit abc", ["@lb.mp4", "--limit", "abc"]),
+        ("--samples 1", ["@lb.mp4", "--samples", "1"]),
+        ("--samples 2 --seconds 30", ["@lb.mp4", "--samples", "2", "--seconds", "30", "--motion-centre"]),
+        ("--samples 0", ["@lb.mp4", "--samples", "0"]),
+        ("--samples 101", ["@lb.mp4", "--samples", "101"]),
+        ("--seconds 0", ["@lb.mp4", "--seconds", "0"]),
+        ("--seconds -1", ["@lb.mp4", "--seconds", "-1"]),
+        ("--duration 0.2", ["@lb.mp4", "--duration", "0.2"]),
+        ("--round 2", ["@lb.mp4", "--round", "2"]),
+        ("--round 3", ["@lb.mp4", "--round", "3"]),
+        ("--round 1", ["@lb.mp4", "--round", "1"]),
+        ("--round 0", ["@lb.mp4", "--round", "0"]),
+        ("--round -4", ["@lb.mp4", "--round", "-4"]),
+        ("--sam shortened", ["@lb.mp4", "--sam", "2"]),
+        ("no video", ["@tone.wav"]),
+        ("no audio", ["@noaudio.mp4", "--dry-run"]),
+        ("a dry run", ["@lb.mp4", "--dry-run"]),
+    ],
+    "scenes": [
+        ("three scenes", ["@cuts.mp4"]),
+        ("without --json", ["@cuts.mp4", "NOJSON"]),
+        ("--threshold 20", ["@cuts.mp4", "--threshold", "20"]),
+        ("--threshold 101", ["@cuts.mp4", "--threshold", "101"]),
+        ("--ratio 0.5", ["@cuts.mp4", "--ratio", "0.5"]),
+        ("--ratio -1", ["@cuts.mp4", "--ratio", "-1"]),
+        ("--min-scene 4", ["@cuts.mp4", "--min-scene", "4"]),
+        ("--highlights 2", ["@cuts.mp4", "--highlights", "2"]),
+        ("--highlights 2 --rank-by duration", ["@cuts.mp4", "--highlights", "2", "--rank-by", "duration"]),
+        ("--highlights 3 --target 3", ["@cuts.mp4", "--highlights", "3", "--target", "3"]),
+        ("--highlights 1 --max-scene 0.7", ["@cuts.mp4", "--highlights", "1", "--max-scene", "0.7"]),
+        ("--highlights 9 (more than scenes)", ["@cuts.mp4", "--highlights", "9", "--target", "5"]),
+        ("--highlights 1 --target 0.004", ["@cuts.mp4", "--highlights", "1", "--target", "0.004"]),
+        ("--highlights 2 --edl", ["@cuts.mp4", "--highlights", "2", "--edl", "OUT.txt"]),
+        ("--edl under --dry-run", ["@cuts.mp4", "--highlights", "2", "--edl", "OUT.txt", "--dry-run"]),
+        ("--edl over an existing file", ["@cuts.mp4", "--highlights", "2", "--edl", "EXISTS.mp4", "--no-overwrite"]),
+        ("--edl replacing a file", ["@cuts.mp4", "--highlights", "2", "--edl", "EXISTS.mp4"]),
+        ("--edl is the input", ["@cuts.mp4", "--highlights", "2", "--edl", "cuts.mp4"]),
+        ("--edl is the --sheet", ["@cuts.mp4", "--highlights", "2", "--edl", "OUT.png", "--sheet", "OUT.png"]),
+        ("--edl in a missing folder", ["@cuts.mp4", "--highlights", "2", "--edl", "nodir/x.txt"]),
+        ("--edl without --highlights", ["@cuts.mp4", "--edl", "OUT.txt"]),
+        ("--target without --highlights", ["@cuts.mp4", "--target", "5"]),
+        ("--rank-by without --highlights", ["@cuts.mp4", "--rank-by", "duration"]),
+        ("--rank-by audio without --highlights", ["@cuts.mp4", "--rank-by", "audio"]),
+        ("--no-timecode without --sheet", ["@cuts.mp4", "--no-timecode"]),
+        ("--beat-step without --beats", ["@cuts.mp4", "--beat-step", "0.02"]),
+        ("--beat-range without --beats", ["@cuts.mp4", "--beat-range", "80-120"]),
+        ("--highlights -1", ["@cuts.mp4", "--highlights", "-1"]),
+        ("--highlights 1 --target 0", ["@cuts.mp4", "--highlights", "1", "--target", "0"]),
+        ("--highlights 1 --max-scene 0", ["@cuts.mp4", "--highlights", "1", "--max-scene", "0"]),
+        ("--rank-by bogus", ["@cuts.mp4", "--highlights", "1", "--rank-by", "bogus"]),
+        ("--shots", ["@cuts.mp4", "--shots"]),
+        ("--audio-peaks --speech", ["@cuts.mp4", "--audio-peaks", "--speech"]),
+        ("everything", ["@cuts.mp4", "--shots", "--audio-peaks", "--speech", "--highlights", "2", "--edl", "OUT.txt",
+                        "--sheet", "OUT.png"]),
+        ("--sheet", ["@cuts.mp4", "--sheet", "OUT.png"]),
+        ("--sheet --no-timecode", ["@cuts.mp4", "--sheet", "OUT.png", "--no-timecode"]),
+        ("--sheet of non-square pixels", ["@sar.mp4", "--sheet", "OUT.png"]),
+        ("--sheet of a rotated clip", ["@rotated.mp4", "--sheet", "OUT.png", "--shots"]),
+        ("--sheet of a BT.601 clip", ["@bt601.mp4", "--sheet", "OUT.png"]),
+        ("--sheet under --dry-run", ["@cuts.mp4", "--sheet", "OUT.png", "--dry-run"]),
+        ("--sheet over an existing file", ["@cuts.mp4", "--sheet", "EXISTS.mp4", "--no-overwrite"]),
+        ("--sheet .txt", ["@cuts.mp4", "--sheet", "OUT.txt"]),
+        ("audio only", ["@tone.wav"]),
+        ("audio only --speech --audio-peaks --highlights 1", ["@tone.wav", "--speech", "--audio-peaks", "--highlights", "1"]),
+        ("audio only --shots --sheet", ["@tone.wav", "--shots", "--sheet", "OUT.png"]),
+        ("no audio", ["@noaudio.mp4", "--audio-peaks", "--speech", "--highlights", "1"]),
+        ("a silent track", ["@silent.mp4", "--audio-peaks", "--speech"]),
+        ("MPEG-TS", ["@stream.ts", "--shots"]),
+        ("VFR", ["@vfr.mp4", "--shots"]),
+        ("a dry run", ["@cuts.mp4", "--dry-run"]),
+        ("a dry run of a missing input with --shots", ["MISSING.mp4", "--dry-run", "--shots", "--speech"]),
+        ("--hi shortened", ["@cuts.mp4", "--hi", "1"]),
+    ],
+    "check": [
+        ("no platform", ["@full.mp4"]),
+        ("no platform, text", ["@full.mp4", "NOJSON"]),
+        ("youtube", ["@full.mp4", "--platform", "youtube"]),
+        ("youtube, text", ["@full.mp4", "--platform", "youtube", "NOJSON"]),
+        ("tiktok", ["@full.mp4", "--platform", "tiktok"]),
+        ("tiktok, vertical", ["@vertical.mp4", "--platform", "tiktok"]),
+        ("tiktok, vertical, text", ["@vertical.mp4", "--platform", "tiktok", "NOJSON"]),
+        ("reels an HDR clip", ["@hdr.mp4", "--platform", "reels"]),
+        ("youtube an HDR clip", ["@hdr.mp4", "--platform", "yt"]),
+        ("x a BT.601 clip", ["@bt601.mp4", "--platform", "twitter"]),
+        ("a tagged BT.709 clip", ["@tagged709.mp4"]),
+        ("a 10-bit clip", ["@tenbit.mkv", "--platform", "custom"]),
+        ("an RGB clip", ["@rgb.mov"]),
+        ("non-square pixels", ["@sar.mp4", "--platform", "ig"]),
+        ("a rotated clip", ["@rotated.mp4", "--platform", "shorts"]),
+        ("VFR", ["@vfr.mp4", "--platform", "linkedin"]),
+        ("broadcast", ["@full.mp4", "--platform", "broadcast"]),
+        ("facebook, text", ["@full.mp4", "--platform", "fb", "NOJSON"]),
+        ("podcast, a tone", ["@tone.wav", "--platform", "podcast"]),
+        ("podcast, chapters", ["@episode.m4a", "--platform", "podcast"]),
+        ("podcast, 5.1", ["@surround.m4a", "--platform", "podcast"]),
+        ("podcast, no audio", ["@noaudio.mp4", "--platform", "podcast"]),
+        ("custom, no audio", ["@noaudio.mp4", "--platform", "custom"]),
+        ("custom --tp -3", ["@full.mp4", "--platform", "custom", "--tp", "-3"]),
+        ("custom --tp 0, text", ["@full.mp4", "--platform", "custom", "--tp", "0", "NOJSON"]),
+        ("a 22.05 kHz tone", ["@tone22.wav"]),
+        ("a silent track", ["@silent.mp4", "--platform", "youtube"]),
+        ("a silent track, --no-loudness", ["@silent.mp4", "--no-loudness"]),
+        ("a silent track, custom", ["@silent.mp4", "--platform", "custom"]),
+        ("shorter than a loudness block", ["@short.mp4", "--platform", "youtube"]),
+        ("--no-loudness", ["@full.mp4", "--no-loudness"]),
+        ("subtitles tagged", ["@subs.mp4"]),
+        ("subtitles untagged", ["@subsnolang.mkv"]),
+        ("--max-duration 1", ["@full.mp4", "--max-duration", "1"]),
+        ("--max-duration 1 on youtube", ["@full.mp4", "--platform", "youtube", "--max-duration", "1"]),
+        ("--max-duration 0", ["@full.mp4", "--max-duration", "0"]),
+        ("--max-duration -1", ["@full.mp4", "--max-duration", "-1"]),
+        ("--max-mb 0.01", ["@full.mp4", "--platform", "x", "--max-mb", "0.01"]),
+        ("--max-mb nan", ["@full.mp4", "--max-mb", "nan"]),
+        ("--aspect 4:3", ["@full.mp4", "--platform", "youtube", "--aspect", "4:3"]),
+        ("--aspect 1:1, 9:16", ["@full.mp4", "--platform", "youtube", "--aspect", "1:1, 9:16"]),
+        ("--lufs -23 --tp -2", ["@full.mp4", "--platform", "youtube", "--lufs", "-23", "--tp", "-2"]),
+        ("--platform bogus", ["@full.mp4", "--platform", "bogus"]),
+        ("--levels-window -1", ["@full.mp4", "--levels-window", "-1"]),
+        ("--levels-tolerance 150", ["@full.mp4", "--levels-tolerance", "150"]),
+        ("--expect-identity", ["@full.mp4", "--expect-identity", "IDENTITY"]),
+        ("--expect-identity wrong", ["@full.mp4", "--expect-identity", "1:2"]),
+        ("--expect-identity junk", ["@full.mp4", "--expect-identity", "abc"]),
+        ("--expect-identity empty", ["@full.mp4", "--expect-identity="]),
+        ("--expect-identity on a missing file", ["MISSING.mp4", "--expect-identity", "1:2"]),
+        ("a dry run", ["@full.mp4", "--dry-run"]),
+        ("a dry run, text", ["@full.mp4", "--dry-run", "NOJSON"]),
+        ("--plat shortened", ["@full.mp4", "--plat", "x"]),
+        ("--lev ambiguous", ["@full.mp4", "--lev", "3"]),
+    ],
+}
+
+# what the port refuses (exit 2, "not ported to Rust yet"): checked on the Rust side only
+ANALYSIS_REFUSED = {
+    "cropdetect": [["@lb.mp4", "--plan", "OUT.json"]],
+    "scenes": [["@cuts.mp4", "--beats"], ["@cuts.mp4", "--find", "x", "--words", "w.json"], ["@cuts.mp4", "--nth", "1"],
+               ["@cuts.mp4", "--plan", "OUT.json"]],
+    "check": [["@full.mp4", "--content"], ["@full.mp4", "--levels", "bt709"], ["@full.mp4", "--compare", "full.mp4"],
+              ["@full.mp4", "--compare", "full.mp4", "--expect-changed", "0-1"], ["@full.mp4", "--expect-removed", "0-1"],
+              ["@full.mp4", "--expect-audio-changed", "none"], ["@full.mp4", "--change-grid", "64"],
+              ["@full.mp4", "--change-floor", "30"], ["@full.mp4", "--plan", "OUT.json"]],
+}
+
+ANALYSIS_TOOLS = ("cropdetect", "scenes", "check")
+_FFMPEG_ECHO = re.compile(r"^((?:\[dry-run\] )?\$ )\S*/ffmpeg ")
+
+
+def make_analysis_fixtures(fx: Path) -> None:
+    import shlex
+    fx.mkdir()
+    (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Episode\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
+                                 "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
+    (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+    for name, spec in ANALYSIS_FIXTURES:
+        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+
+
+def run_analysis_case(base, argv, d: Path, fx: Path):
+    d.mkdir()
+    cmd = list(base)
+    first = None
+    for a in argv:
+        if a in ("--no-overwrite", "NOJSON"):
+            continue
+        if a.startswith("@"):
+            shutil.copy2(fx / a[1:], d / a[1:])
+            first = first or a[1:]
+            a = a[1:]
+        elif a.startswith("OUT"):
+            a = "out" + a[3:]
+        elif a == "IDENTITY":
+            st = os.stat(d / first)
+            a = f"{st.st_size}:{st.st_mtime_ns}"
+        elif a == "EXISTS.mp4":
+            (d / "exists.mp4").write_bytes(b"x")
+            a = "exists.mp4"
+        elif a == "ADIR":
+            (d / "adir").mkdir(exist_ok=True)
+            a = "adir"
+        elif a == "EMPTY.mp4":
+            (d / "empty.mp4").write_bytes(b"")
+            a = "empty.mp4"
+        elif a == "TEXT.mp4":
+            (d / "text.mp4").write_text("not media\n")
+            a = "text.mp4"
+        elif a == "LIST.m3u8":
+            (d / "list.m3u8").write_text("#EXTM3U\n#EXTINF:1,\nfull.mp4\n")
+            a = "list.m3u8"
+        elif a == "MISSING.mp4":
+            a = "missing.mp4"
+        cmd.append(a)
+    if "NOJSON" not in argv and "--json-brief" not in argv:
+        cmd.append("--json")
+    if "--no-overwrite" not in argv:
+        cmd.append("--overwrite")
+    before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file()}
+    proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    o = {"exit": proc.returncode}
+    try:
+        doc = json.loads(proc.stdout)
+    except ValueError:
+        doc = None
+    if proc.returncode == 2:
+        o["json"] = doc is not None
+        o["not_ported"] = "not ported to Rust yet" in proc.stderr
+    else:
+        if isinstance(doc, dict):
+            doc = _normalise(doc, d)
+            if isinstance(doc.get("commands"), list):
+                doc["commands"] = [re.sub(r"^\S*ffmpeg ", "ffmpeg ", c) for c in doc["commands"]]
+            o["doc"] = doc
+        else:
+            o["stdout"] = _normalise(proc.stdout, d)
+        o["said"] = [_FFMPEG_ECHO.sub(r"\1ffmpeg ", _normalise(ln, d)) for ln in proc.stderr.splitlines()]
+    import hashlib
+    o["files"] = {p.name: (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir")
+                  for p in sorted(d.iterdir())}
+    o["inputs_unchanged"] = all((d / n).is_file() and (d / n).read_bytes() == b for n, b in before.items()
+                                if n not in ("exists.mp4",))
+    return o
+
+
+def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
+    cases = [c for c in ANALYSIS_COMMON + ANALYSIS_CASES[tool] if only in c[0]]
+    failures = 0
+    for i, (name, argv) in enumerate(cases):
+        results = {}
+        sides = (("py", [sys.executable, str(py_tool)]),
+                 ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)]))
+        for side, base in sides:
+            results[side] = run_analysis_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx)
+        same = results["py"] == results["rs"]
+        failures += not same
+        print(f"{'same' if same else 'DIFF'}  {tool} {name}")
+        if not same:
+            import difflib
+            a = json.dumps(results["py"], indent=1, sort_keys=True).splitlines()
+            b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
+            for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
+                print("      " + line[:300])
+    refused_bad = 0
+    if not py_twice and not only:
+        for j, argv in enumerate(ANALYSIS_REFUSED[tool]):
+            o = run_analysis_case([str(rs_tool)], argv, work / f"{tool}_refused_{j:02d}", fx)
+            ok = o["exit"] == 2 and o.get("not_ported") and not o.get("json")
+            refused_bad += not ok
+            print(f"{'refused' if ok else 'NOT REFUSED'}  {tool} {' '.join(argv)}")
+    return len(cases), failures + refused_bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
     ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
-    ap.add_argument("--tool", choices=["cut", "probe", *WRITE_TOOLS, "all"], default="all")
+    ap.add_argument("--tool", choices=["cut", "probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
     ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
     ap.add_argument("--py-twice", action="store_true",
                     help="run the Python version on both sides of the writing tools' cases: shows the comparison "
                          "itself is deterministic (x264, x265 and the masks)")
     args = ap.parse_args()
-    tools = ["cut", "probe", *WRITE_TOOLS] if args.tool == "all" else [args.tool]
+    tools = ["cut", "probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
     for t in tools:
         for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t):
             if not p.exists():
@@ -516,6 +846,15 @@ def main() -> int:
         for t in writing:
             n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
                                       work, fx, args.py_twice, args.only)
+            print(f"  {t}: {n - f} of {n} cases agree")
+            total, failures = total + n, failures + f
+    analysis = [t for t in tools if t in ANALYSIS_TOOLS]
+    if analysis:
+        afx = work / "analysis_fixtures"
+        make_analysis_fixtures(afx)
+        for t in analysis:
+            n, f = compare_analysis_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+                                         work, afx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f
     if "cut" in tools:

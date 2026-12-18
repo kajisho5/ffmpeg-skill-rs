@@ -45,7 +45,7 @@ fn s<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
     v[k].as_str().filter(|x| !x.is_empty())
 }
 
-fn truthy(v: &Value) -> bool {
+pub fn truthy(v: &Value) -> bool {
     match v {
         Value::Bool(b) => *b,
         Value::Null => false,
@@ -56,7 +56,7 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-fn is_rgb(meta: &Value) -> bool {
+pub fn is_rgb(meta: &Value) -> bool {
     let p = video(meta)["pix_fmt"].as_str().unwrap_or("");
     [
         "rgb", "bgr", "argb", "abgr", "0rgb", "0bgr", "gbr", "x2rgb", "x2bgr", "pal8",
