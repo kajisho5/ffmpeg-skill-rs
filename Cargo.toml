@@ -1,0 +1,17 @@
+[package]
+name = "ffmpeg-skill-rs"
+version = "0.1.0"
+edition = "2024"
+description = "A Rust port of ffmpeg-skill's tools, checked tool by tool against the Python version"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "cut"
+path = "src/bin/cut.rs"
+
+[dependencies]
+serde_json = "1"
+
+[profile.release]
+strip = true
