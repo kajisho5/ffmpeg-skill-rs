@@ -40,9 +40,9 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | Tool | Python lines | State |
 |---|---|---|
 | `crop` | 60 | not started |
-| `proxy` | 87 | not started |
-| `deinterlace` | 90 | not started |
-| `denoise` | 92 | not started |
+| `proxy` | 87 | ported (`--plan`, `--hw` refused): 98 cases |
+| `deinterlace` | 90 | ported (`--plan`, `--hw` refused): 87 cases |
+| `denoise` | 92 | ported (`--plan`, `--hw` refused): 99 cases |
 | `reverse` | 114 | not started |
 | `straighten` | 119 | not started |
 | `pad` | 121 | not started |
