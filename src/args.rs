@@ -138,6 +138,14 @@ pub fn common(crf_default: i128) -> Vec<Opt> {
     ]
 }
 
+/// The options add_common() gives a tool that does not encode (no --codec, --quality, --hw).
+pub fn common_plain() -> Vec<Opt> {
+    common(0)
+        .into_iter()
+        .filter(|o| !["codec", "quality", "hw", "no_hw"].contains(&o.dest))
+        .collect()
+}
+
 pub struct Parsed {
     pub input: String,
     pub vals: HashMap<&'static str, Val>,

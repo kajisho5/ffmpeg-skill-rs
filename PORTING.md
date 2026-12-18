@@ -54,7 +54,7 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `redact` | 166 | not started |
 | `speedramp` | 190 | not started |
 | `freeze` | 197 | not started |
-| `cropdetect` | 216 | not started |
+| `cropdetect` | 216 | ported (`--plan` refused): 47 cases |
 | `grid` | 236 | not started |
 | `sequence` | 279 | not started |
 | `broll` | 282 | not started |
@@ -64,14 +64,14 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `verify` | 413 | not started |
 | `loudness` | 417 | not started |
 | `metadata` | 420 | not started |
-| `scenes` | 464 | not started |
+| `scenes` | 464 | partial (`--beats`, `--find`/`--words`/`--nth`, `--plan` refused): 66 cases |
 | `look` | 478 | not started |
 | `waveform` | 503 | not started |
 | `sync` | 508 | not started |
 | `color` | 698 | not started |
 | `overlay` | 774 | not started |
 | `graphics` | 932 | not started |
-| `check` | 982 | not started |
+| `check` | 982 | partial (`--content`, `--levels`, `--compare`, `--expect-changed`, `--expect-audio-changed`, `--expect-removed`, `--change-grid`, `--change-floor`, `--plan` refused): 68 cases |
 | `fit` | 1001 | not started |
 | `silence` | 1004 | not started |
 | `join` | 1094 | not started |

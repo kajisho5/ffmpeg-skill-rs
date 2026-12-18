@@ -7,6 +7,7 @@
 use serde_json::{Map, Value};
 use std::process::{Command, exit};
 
+pub mod analysis;
 pub mod args;
 pub mod decision;
 pub mod emit;

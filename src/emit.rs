@@ -542,3 +542,57 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     };
     println!("{}", pretty(&out));
 }
+
+/// emit(None, **extra): the document of a tool that writes no single output (an analysis tool,
+/// check). Without --json it prints nothing: such a tool printed its own text already.
+pub fn emit_none(extra: Vec<(String, Value)>) {
+    let (as_json, brief_mode, dry, commands) = {
+        let s = st();
+        (s.json, s.json_brief, s.dry_run, s.commands.clone())
+    };
+    if !as_json {
+        return;
+    }
+    const RESULT_FIELDS: [&str; 7] = [
+        "status",
+        "dry_run",
+        "commands",
+        "probe",
+        "output_identity",
+        "verified",
+        "lossless",
+    ];
+    let extra: Vec<(String, Value)> = extra
+        .into_iter()
+        .filter(|(k, _)| !RESULT_FIELDS.contains(&k.as_str()))
+        .collect();
+    let mut doc = Map::new();
+    doc.insert("status".into(), json!("completed"));
+    if let Some((_, h)) = extra.iter().find(|(k, _)| k == "hint")
+        && truthy(h)
+    {
+        doc.insert("hint".into(), h.clone());
+    }
+    doc.insert("output".into(), Value::Null);
+    doc.insert("dry_run".into(), json!(dry));
+    doc.insert("commands".into(), json!(commands));
+    doc.insert("verified".into(), json!(false));
+    doc.insert("lossless".into(), json!(false));
+    doc.insert("verification".into(), json!([]));
+    encoder_report(&mut doc);
+    for (k, v) in extra {
+        doc.insert(k, v);
+    }
+    merge_collector(&mut doc);
+    let out = if brief_mode {
+        brief(&doc, &Value::Null)
+    } else {
+        Value::Object(doc)
+    };
+    println!("{}", pretty(&out));
+}
+
+/// print_json(): the document on stdout, indented, as json.dumps(indent=2) writes it.
+pub fn print_json(v: &Value) {
+    println!("{}", pretty(v));
+}

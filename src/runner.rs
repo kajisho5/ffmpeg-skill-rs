@@ -22,6 +22,8 @@ pub struct Output {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
+    /// stdout as the bytes the child wrote (a raw PCM or picture pipe)
+    pub raw: Vec<u8>,
 }
 
 impl Output {
@@ -235,7 +237,7 @@ fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8
 
 /// Run a child to its end with an optional time limit; None when it was killed at the limit.
 /// `progress`: print percent / ETA on stderr from ffmpeg's -progress lines on stdout.
-fn capture_plain(cmd: &[String], limit: Option<f64>, progress: bool) -> Option<Output> {
+pub fn capture_plain(cmd: &[String], limit: Option<f64>, progress: bool) -> Option<Output> {
     let mut child = match Command::new(&cmd[0])
         .args(&cmd[1..])
         .stdin(Stdio::null())
@@ -304,7 +306,8 @@ fn capture_plain(cmd: &[String], limit: Option<f64>, progress: bool) -> Option<O
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let stdout = String::from_utf8_lossy(&out_h.join().unwrap_or_default()).into_owned();
+    let raw = out_h.join().unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&raw).into_owned();
     let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
     use std::os::unix::process::ExitStatusExt;
     let code = status
@@ -314,6 +317,7 @@ fn capture_plain(cmd: &[String], limit: Option<f64>, progress: bool) -> Option<O
         code,
         stdout,
         stderr,
+        raw,
     })
 }
 
@@ -326,7 +330,7 @@ fn is_ffprobe(cmd: &[String]) -> bool {
 }
 
 /// The time limit of one command: a probe's 120 s (or --timeout when lower), ffmpeg's --timeout.
-fn limit_for(cmd: &[String]) -> Option<f64> {
+pub fn limit_for(cmd: &[String]) -> Option<f64> {
     let t = st().timeout;
     if !is_ffmpeg(cmd) {
         return if t > 0.0 {
@@ -338,7 +342,7 @@ fn limit_for(cmd: &[String]) -> Option<f64> {
     if t > 0.0 { Some(t) } else { None }
 }
 
-fn timed_out(cmd: &[String], seconds: f64) -> ! {
+pub fn timed_out(cmd: &[String], seconds: f64) -> ! {
     cleanup_partial_output(cmd);
     let advice = if is_ffmpeg(cmd) || seconds < PROBE_TIMEOUT {
         "Raise --timeout (or FFMPEG_SKILL_TIMEOUT) if the job is genuinely that long, or check the input for a stall".to_string()
@@ -607,7 +611,7 @@ fn refuse_playlist(value: &str) {
     }
 }
 
-fn refuse_url_media(cmd: &[String]) {
+pub fn refuse_url_media(cmd: &[String]) {
     let ffprobe = is_ffprobe(cmd);
     if !is_ffmpeg(cmd) && !ffprobe {
         return;
@@ -772,7 +776,7 @@ fn guard_input_protocols(cmd: Vec<String>) -> Vec<String> {
     out
 }
 
-fn guard_input_names(cmd: Vec<String>) -> Vec<String> {
+pub fn guard_input_names(cmd: Vec<String>) -> Vec<String> {
     let mut cmd = cmd;
     if is_ffprobe(&cmd) {
         let last = cmd.len() - 1;
@@ -998,7 +1002,7 @@ fn check_no_overwrite_input(cmd: &[String]) {
     }
 }
 
-fn check_output_path(cmd: &[String]) {
+pub fn check_output_path(cmd: &[String]) {
     let output = cmd.last().unwrap();
     if output == "-" || output.starts_with("pipe:") {
         return;
@@ -1678,7 +1682,7 @@ pub fn file_identity(p: &str) -> Option<Value> {
     Some(json!({"size": m.len(), "mtime_ns": mtime_ns(&m) as i64}))
 }
 
-fn check_existing_output(cmd: &[String]) {
+pub fn check_existing_output(cmd: &[String]) {
     let output = cmd.last().unwrap().clone();
     if output == "-" || output.starts_with("pipe:") || output.starts_with('-') {
         return;
@@ -2047,6 +2051,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
             code: 0,
             stdout: String::new(),
             stderr: String::new(),
+            raw: vec![],
         };
     }
     let output = cmd.last().unwrap().clone();

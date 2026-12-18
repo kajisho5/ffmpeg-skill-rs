@@ -378,6 +378,11 @@ pub fn record_fallback(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value
     record("fallbacks", msg, code, data, "")
 }
 
+/// A step that was asked for, or would normally run, did not (`diagnostics.skipped`).
+pub fn record_skip(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value {
+    record("skipped", msg, code, data, "")
+}
+
 /// A line on stderr; under --dry-run a "wrote ..." line says what would be written.
 pub fn info(msg: &str) {
     let dry = st().dry_run;
