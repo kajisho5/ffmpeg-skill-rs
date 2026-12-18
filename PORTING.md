@@ -1,0 +1,83 @@
+# Porting plan
+
+The goal is every ffmpeg-skill tool in Rust, each one giving the same result as the Python version
+on the same input. This file is where the work stands; update it in the PR that moves a row.
+
+## Method
+
+1. **The Python version is the reference.** A behaviour counts as ported when `tests/compare.py`
+   runs both versions on the same inputs and they agree: the exit code and stdout byte for byte
+   for a read-only tool (`probe`), and for a tool that writes, the outcome, the error kind, the
+   written packets or decoded frames, the measured length and the result fields.
+2. **One tool, or one mode of a tool, per PR**, with its cases in `tests/compare.py`. A difference
+   is a defect in one of the two versions: find which before changing either.
+3. **Shared code goes in `src/lib.rs`** (and modules under it), ported from `scripts/_common/` the
+   first time a tool needs it, not ahead of time.
+4. **What is not ported is refused, not ignored**: an option a port does not handle yet exits 2
+   with "not ported to Rust yet", so a caller never gets a result that silently skipped it.
+5. **A behaviour the Python version decided** (`docs/design-decisions.md` there) is matched, even
+   where it looks odd; a change to it is made in the Python version first.
+
+## Order
+
+1. The shared core, through the small encoding tools that use only it (`deinterlace`, `denoise`,
+   `proxy`, `reverse`, `pad`): the shared flags, the output guards, the run and its lock, the
+   encode settings (`video_args`: codec, colour line, HDR, hardware), and the result document
+   (`emit`: the probe of the output, its checks, notes and warnings).
+2. The analysis and checking tools (`check`, `verify`, `report`, `cropdetect`, `scenes`, `look`).
+3. The editing tools, smallest first, `cut`'s other modes among them.
+4. `render` and `batch`, which run the others.
+5. The MCP server, `contract --json`, and the npm and plugin packages.
+
+## Size
+
+`scripts/` in ffmpeg-skill is about 47,000 lines: 25,000 in the 41 tools (`crop` is an alias of
+`fit`), 18,000 in `scripts/_common/` (`runner` 4,400, `decision` 2,600, `probe` 1,700, `emit` 1,400
+and the rest), and 4,000 in the contract, the MCP server and the review page.
+
+## Tools
+
+| Tool | Python lines | State |
+|---|---|---|
+| `crop` | 60 | not started |
+| `proxy` | 87 | not started |
+| `deinterlace` | 90 | not started |
+| `denoise` | 92 | not started |
+| `reverse` | 114 | not started |
+| `straighten` | 119 | not started |
+| `pad` | 121 | not started |
+| `sphere` | 135 | not started |
+| `background` | 136 | not started |
+| `insert` | 136 | not started |
+| `stabilize` | 141 | not started |
+| `probe` | 146 | ported (all but --analyze, --keyframes-near): 35 cases |
+| `redact` | 166 | not started |
+| `speedramp` | 190 | not started |
+| `freeze` | 197 | not started |
+| `cropdetect` | 216 | not started |
+| `grid` | 236 | not started |
+| `sequence` | 279 | not started |
+| `broll` | 282 | not started |
+| `report` | 354 | not started |
+| `loop` | 397 | not started |
+| `multicam` | 409 | not started |
+| `verify` | 413 | not started |
+| `loudness` | 417 | not started |
+| `metadata` | 420 | not started |
+| `scenes` | 464 | not started |
+| `look` | 478 | not started |
+| `waveform` | 503 | not started |
+| `sync` | 508 | not started |
+| `color` | 698 | not started |
+| `overlay` | 774 | not started |
+| `graphics` | 932 | not started |
+| `check` | 982 | not started |
+| `fit` | 1001 | not started |
+| `silence` | 1004 | not started |
+| `join` | 1094 | not started |
+| `export` | 1119 | not started |
+| `audio` | 1233 | not started |
+| `batch` | 1416 | not started |
+| `cut` | 2227 | partial (one-span stream copy): 21 cases |
+| `caption` | 2239 | not started |
+| `render` | 2878 | not started |
