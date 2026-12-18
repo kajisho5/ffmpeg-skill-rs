@@ -1,6 +1,6 @@
 # ffmpeg-skill-rs
 
-A Rust port of [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill)'s tools, one tool at a time.
+A Rust port of [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill)'s tools, one tool at a time. `PORTING.md` has the plan and where every tool stands.
 
 The Python version is the reference. `tests/compare.py` runs both versions on the same inputs and
 a tool counts as ported only when every case agrees: whether the call succeeds, the error's kind
