@@ -7,7 +7,7 @@
 //! --timeout. run_keeping_subtitles() keeps a source's subtitle and data streams where the
 //! container takes them.
 
-use crate::py::{cmdline, g, repr};
+use crate::py::{cmdline, g, repr, round_int};
 use crate::state::{
     DieOpts, PROBE_TIMEOUT, die, die_with, info, not_ported, record_fallback, refuse, st,
 };
@@ -1888,11 +1888,98 @@ fn fold_matrix(cmd: Vec<String>) -> Vec<String> {
     let Some(conv) = conv else {
         return cmd;
     };
-    if out[..out.len() - 1]
+    if let Some(graph_at) = out[..out.len() - 1]
         .iter()
-        .any(|a| a == "-filter_complex" || a == "-lavfi")
+        .position(|a| a == "-filter_complex" || a == "-lavfi")
     {
-        not_ported("ffmpeg-skill", "a matrix conversion into a -filter_complex");
+        let inputs: Vec<&String> = (0..out.len() - 1)
+            .filter(|k| out[*k] == "-i")
+            .map(|k| &out[k + 1])
+            .collect();
+        let source: Vec<usize> = (0..inputs.len())
+            .filter(|n| inputs[*n] == inputs[0])
+            .collect();
+        // input index -> (its first reference, the labels standing in for it), in first-seen order
+        let mut refs: Vec<(usize, String, Vec<String>)> = vec![];
+        let graph = out[graph_at + 1].clone();
+        let b = graph.as_bytes();
+        let mut new = String::new();
+        let mut i = 0;
+        while i < b.len() {
+            // \[(\d+):[vV](?::0)?\]
+            let hit = (|| {
+                if b[i] != b'[' {
+                    return None;
+                }
+                let mut j = i + 1;
+                let s = j;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j == s || b.get(j) != Some(&b':') || !matches!(b.get(j + 1), Some(b'v' | b'V')) {
+                    return None;
+                }
+                let n: usize = graph[s..j].parse().ok()?;
+                let mut k = j + 2;
+                if b.get(k) == Some(&b':')
+                    && b.get(k + 1) == Some(&b'0')
+                    && b.get(k + 2) == Some(&b']')
+                {
+                    k += 2;
+                }
+                if b.get(k) != Some(&b']') {
+                    return None;
+                }
+                Some((n, k + 1))
+            })();
+            match hit {
+                Some((n, end)) if source.contains(&n) => {
+                    let label = format!(
+                        "[bt709src{}]",
+                        refs.iter().map(|r| r.2.len()).sum::<usize>()
+                    );
+                    match refs.iter_mut().find(|r| r.0 == n) {
+                        Some(r) => r.2.push(label.clone()),
+                        None => refs.push((n, graph[i..end].to_string(), vec![label.clone()])),
+                    }
+                    new.push_str(&label);
+                    i = end;
+                }
+                Some((_, end)) => {
+                    new.push_str(&graph[i..end]);
+                    i = end;
+                }
+                None => {
+                    let ch = graph[i..].chars().next().unwrap();
+                    new.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+        }
+        if refs.is_empty() {
+            die_with(
+                "ffmpeg",
+                "internal: a BT.709 matrix conversion was requested for a -filter_complex that never reads input 0's video as [0:v] or [0:V:0]",
+                DieOpts::default(),
+            );
+        }
+        let mut chains: Vec<String> = refs
+            .iter()
+            .map(|(_, r, labels)| {
+                format!(
+                    "{r}{conv}{}{}",
+                    if labels.len() > 1 {
+                        format!(",split={}", labels.len())
+                    } else {
+                        String::new()
+                    },
+                    labels.concat()
+                )
+            })
+            .collect();
+        chains.push(new);
+        out[graph_at + 1] = chains.join(";");
+        return out;
     }
     if let Some(k) = out[..out.len() - 1].iter().position(|a| a == "-vf") {
         out[k + 1] = format!("{conv},{}", out[k + 1]);
@@ -2054,6 +2141,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
             raw: vec![],
         };
     }
+    flush_pending_files(&cmd);
     let output = cmd.last().unwrap().clone();
     let _lock = Lock::take(&output);
     let staged = Path::new(&output).is_file() && !st().written.contains(&realpath(&output));
@@ -2435,4 +2523,156 @@ pub fn refuse_env(tool: &str) {
             }
         }
     }
+}
+
+// ---- chapters moved onto the output's clock -----------------------------------------------------
+
+/// runner.declare_time_map(how): how a tool that changes the output's length moved its chapters.
+pub fn declare_time_map(how: &str) {
+    st().time_mapped = Some(how.to_string());
+}
+
+fn temp_root() -> String {
+    for var in ["TMPDIR", "TEMP", "TMP"] {
+        if let Ok(v) = std::env::var(var)
+            && !v.is_empty()
+            && Path::new(&v).is_dir()
+        {
+            return v;
+        }
+    }
+    "/tmp".into()
+}
+
+/// _drawtext_tmpdir(create): the run's private directory for the side files a command reads
+/// (mkdtemp, removed when the run ends); under --dry-run only the name it would have.
+fn text_tmpdir(create: bool) -> String {
+    if let Some(d) = st().text_tmpdir.clone()
+        && Path::new(&d).is_dir()
+    {
+        return d;
+    }
+    if !create {
+        return format!("{}/ffmpeg-skill-text-{}", temp_root(), std::process::id());
+    }
+    use std::os::unix::fs::DirBuilderExt;
+    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ ((std::process::id() as u64) << 32);
+    for _ in 0..100 {
+        let name: String = (0..8)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                chars[((seed >> 33) % chars.len() as u64) as usize]
+            })
+            .collect();
+        let path = format!("{}/ffmpeg-skill-text-{name}", temp_root());
+        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
+            st().text_tmpdir = Some(path.clone());
+            return path;
+        }
+    }
+    not_ported("ffmpeg-skill", "a run with no private temp directory")
+}
+
+/// Write the side files this command names (flush_drawtext_textfiles), past the dry-run return.
+fn flush_pending_files(cmd: &[String]) {
+    let pending = st().pending_files.clone();
+    if pending.is_empty() {
+        return;
+    }
+    let joined = cmd.join(" ");
+    for (path, body) in pending {
+        if !joined.contains(&basename(&path)) || Path::new(&path).exists() {
+            continue;
+        }
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(0o400000) // O_NOFOLLOW
+            .open(&path)
+        {
+            let _ = f.write_all(body.as_bytes());
+        }
+    }
+}
+
+/// with_mapped_chapters(cmd, meta, to_output, length): `cmd` (without its output) with the
+/// source's chapters moved onto the output's clock, as an ffmetadata input of their own.
+pub fn with_mapped_chapters(
+    cmd: Vec<String>,
+    meta: &Value,
+    to_output: impl Fn(f64) -> f64,
+    length: Option<f64>,
+) -> Vec<String> {
+    let chapters = meta["chapters"].as_array().cloned().unwrap_or_default();
+    declare_time_map("mapped");
+    if chapters.is_empty() || cmd.iter().any(|a| a == "-map_chapters") {
+        return cmd;
+    }
+    let mut mapped: Vec<(f64, f64, String)> = vec![];
+    for c in &chapters {
+        let t = |k: &str| c[k].as_f64().filter(|x| *x != 0.0).unwrap_or(0.0);
+        let (x, y) = (to_output(t("start")), to_output(t("end")));
+        let (a, b) = if y < x { (y, x) } else { (x, y) };
+        let a = a.max(0.0);
+        let b = match length.filter(|l| *l != 0.0) {
+            Some(l) => b.min(l),
+            None => b,
+        };
+        if b - a >= 0.0005 {
+            let title = c["title"].as_str().unwrap_or("").to_string();
+            mapped.push((a, b, title));
+        }
+    }
+    mapped.sort_by(|p, q| {
+        p.0.partial_cmp(&q.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(p.1.partial_cmp(&q.1).unwrap_or(std::cmp::Ordering::Equal))
+            .then(p.2.cmp(&q.2))
+    });
+    let esc = |v: &str| -> String {
+        v.chars()
+            .map(|ch| {
+                if "=;#\\\n".contains(ch) {
+                    format!("\\{ch}")
+                } else {
+                    ch.to_string()
+                }
+            })
+            .collect()
+    };
+    let mut body = String::from(";FFMETADATA1\n");
+    for (a, b, t) in &mapped {
+        body.push_str(&format!(
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={}\n",
+            round_int(a * 1000.0),
+            round_int(b * 1000.0),
+            esc(t)
+        ));
+    }
+    let dry = st().dry_run;
+    let n_pending = st().pending_files.len();
+    let path = format!(
+        "{}/chapters-{}-{n_pending}.ffmeta",
+        text_tmpdir(!dry),
+        std::process::id()
+    );
+    st().pending_files.push((path.clone(), body));
+    let last = cmd.iter().rposition(|a| a == "-i").unwrap();
+    let n = cmd.iter().filter(|a| *a == "-i").count();
+    let mut out: Vec<String> = cmd[..last + 2].to_vec();
+    out.extend(["-f".into(), "ffmetadata".into(), "-i".into(), path]);
+    out.extend(cmd[last + 2..].iter().cloned());
+    out.extend(["-map_chapters".into(), n.to_string()]);
+    out
 }

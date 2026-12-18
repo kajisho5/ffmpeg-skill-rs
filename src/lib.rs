@@ -9,6 +9,7 @@ use std::process::{Command, exit};
 
 pub mod analysis;
 pub mod args;
+pub mod color;
 pub mod decision;
 pub mod emit;
 pub mod probe;

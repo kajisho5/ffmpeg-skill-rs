@@ -43,11 +43,11 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `proxy` | 87 | ported (`--plan`, `--hw` refused): 98 cases |
 | `deinterlace` | 90 | ported (`--plan`, `--hw` refused): 87 cases |
 | `denoise` | 92 | ported (`--plan`, `--hw` refused): 99 cases |
-| `reverse` | 114 | not started |
-| `straighten` | 119 | not started |
-| `pad` | 121 | not started |
-| `sphere` | 135 | not started |
-| `background` | 136 | not started |
+| `reverse` | 114 | ported (`--plan`, `--hw` refused): 90 cases |
+| `straighten` | 119 | ported (`--plan`, `--hw` refused): 98 cases |
+| `pad` | 121 | ported (`--plan`, `--hw` refused): 107 cases |
+| `sphere` | 135 | ported (`--plan`, `--hw` refused): 94 cases |
+| `background` | 136 | partial (`--transparent`, `--plan`, `--hw` refused): 37 cases |
 | `insert` | 136 | not started |
 | `stabilize` | 141 | not started |
 | `probe` | 146 | ported (all but --analyze, --keyframes-near): 35 cases |

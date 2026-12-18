@@ -12,7 +12,7 @@ use ffskill::analysis::{
     PROBED_VIDEO, decode_gray_frames, decode_pcm_mono, detect_scenes, dry_run_input_pending,
     guard_sidecar, input_length, rms_envelope, seek_args, square_pixels, write_sidecar,
 };
-use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common_plain, opt, parse};
+use ffskill::args::{Opt, Ty, Val, apply_common, choice, common_plain, opt, parse, refuse_unread};
 use ffskill::decision::{is_rgb, truthy};
 use ffskill::emit::{emit_none, print_json};
 use ffskill::probe::{Role, probe};
@@ -154,36 +154,6 @@ fn options() -> Vec<Opt> {
     ];
     o.extend(common_plain());
     o
-}
-
-/// runner.refuse_unread(): an option given away from its default that this call does not read.
-fn refuse_unread(a: &Parsed, opts: &[Opt], reads: &[(&str, bool, &str)]) {
-    for (dest, read, need) in reads {
-        let o = opts.iter().find(|o| o.dest == *dest).unwrap();
-        let differs = match (a.get(dest), &o.default) {
-            (Val::None, Val::None) => false,
-            (Val::Float(x), Val::Float(y)) => x != y,
-            (Val::Int(x), Val::Int(y)) => x != y,
-            (Val::Str(x), Val::Str(y)) => x != y,
-            (Val::Bool(x), Val::Bool(y)) => x != y,
-            _ => true,
-        };
-        if !read && differs {
-            let flag = o.names.iter().find(|n| n.starts_with("--")).unwrap_or(dest);
-            let fix = match need.strip_prefix("with ") {
-                Some(rest) => format!("add {rest}, or leave {flag} out"),
-                None => format!("leave {flag} out"),
-            };
-            die_with(
-                "input",
-                format!("{flag} was given, and it is only read {need}: {fix}"),
-                DieOpts {
-                    hint: Some(fix.clone()),
-                    ..Default::default()
-                },
-            );
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
