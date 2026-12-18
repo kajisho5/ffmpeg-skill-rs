@@ -25,6 +25,8 @@ on the same input. This file is where the work stands; update it in the PR that 
    encode settings (`video_args`: codec, colour line, HDR, hardware), and the result document
    (`emit`: the probe of the output, its checks, notes and warnings).
 2. The analysis and checking tools (`check`, `verify`, `report`, `cropdetect`, `scenes`, `look`).
+   A tool that runs its siblings (`report`, `verify`) runs the ported binaries beside it, and refuses
+   a step whose tool or mode is not ported yet before it writes anything.
 3. The editing tools, smallest first, `cut`'s other modes among them.
 4. `render` and `batch`, which run the others.
 5. The MCP server, `contract --json`, and the npm and plugin packages.
@@ -39,7 +41,7 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 
 | Tool | Python lines | State |
 |---|---|---|
-| `crop` | 60 | not started |
+| `crop` | 60 | ported (`--plan`, `--hw`, a centred box wider or taller than 30 digits refused): 117 cases |
 | `proxy` | 87 | ported (`--plan`, `--hw` refused): 98 cases |
 | `deinterlace` | 90 | ported (`--plan`, `--hw` refused): 87 cases |
 | `denoise` | 92 | ported (`--plan`, `--hw` refused): 99 cases |
@@ -55,17 +57,17 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `speedramp` | 190 | ported (`--plan`, `--hw` refused): 137 cases |
 | `freeze` | 197 | ported (`--plan`, `--hw` refused): 128 cases |
 | `cropdetect` | 216 | ported (`--plan` refused): 47 cases |
-| `grid` | 236 | not started |
+| `grid` | 236 | ported (`--plan`, `--hw`, a cell label outside printable ASCII refused): 76 cases |
 | `sequence` | 279 | not started |
 | `broll` | 282 | not started |
-| `report` | 354 | not started |
+| `report` | 354 | ported (`--plan` refused; loudness measured as `loudness.py --measure-only` answers): 57 cases |
 | `loop` | 397 | not started |
 | `multicam` | 409 | not started |
-| `verify` | 413 | not started |
+| `verify` | 413 | partial (a plan with any step but the copy cut, a copy cut under `--fast`, onto an existing file without `--overwrite` or of a sound codec the cut port does not copy as cut.py does, `--profile`/`--protect-ranges`/`--source`, `--plan` refused): 48 cases |
 | `loudness` | 417 | not started |
 | `metadata` | 420 | not started |
 | `scenes` | 464 | partial (`--beats`, `--find`/`--words`/`--nth`, `--plan` refused): 66 cases |
-| `look` | 478 | not started |
+| `look` | 478 | ported (`--plan` refused): 114 cases |
 | `waveform` | 503 | not started |
 | `sync` | 508 | not started |
 | `color` | 698 | not started |

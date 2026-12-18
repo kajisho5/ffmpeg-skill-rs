@@ -1469,6 +1469,26 @@ pub fn overlay_format(meta: &Value) -> String {
     format!(":format=yuv{sub}p10")
 }
 
+/// matrix_chain(meta, line_meta) for a line that is not BT.2020/HDR (line_meta None or SDR): the
+/// conversion one mixed source's chain starts with ("<filter>,"), or "".
+pub fn matrix_chain(meta: &Value) -> String {
+    if crate::color::keeps_source_tags() {
+        return String::new();
+    }
+    bt709_line_filter(meta).map(|f| f + ",").unwrap_or_default()
+}
+
+/// conform_to_length(length, rate): pad or trim a track to `length` s, to the sample.
+pub fn conform_to_length(length: f64, rate: i64) -> String {
+    conform_filter((length * rate as f64).round_ties_even() as i64, rate)
+        + &format!(",atrim=end={:.6}", length + 0.5 / rate as f64)
+}
+
+/// conform_output_t(length, rate): the output -t beside conform_to_length().
+pub fn conform_output_t(length: f64, rate: i64) -> String {
+    format!("{:.6}", length + 0.5 / rate as f64)
+}
+
 /// hdr_rgb_matrix_filter(meta): an RGB source that probes BT.2020/HDR made YUV with its line's matrix.
 pub fn hdr_rgb_matrix_filter(meta: &Value) -> Option<String> {
     let v = video(meta);

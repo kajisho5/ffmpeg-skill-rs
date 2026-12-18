@@ -453,6 +453,25 @@ fn shown(v: &Value) -> String {
     }
 }
 
+/// emit.UNVERIFIED: what a tool's own checks cannot see in what it wrote (a result's `unverified`).
+const UNVERIFIED: [(&str, &[&str]); 15] = [
+    ("cut", &["picture_content"]),
+    ("join", &["picture_content", "transition_look"]),
+    ("fit", &["subject_framing"]),
+    ("crop", &["subject_framing"]),
+    ("caption", &["rendered_placement", "legibility"]),
+    ("overlay", &["rendered_placement"]),
+    ("graphics", &["rendered_placement"]),
+    ("color", &["grade_look"]),
+    ("export", &["picture_content"]),
+    ("render", &["picture_content", "rendered_placement"]),
+    ("silence", &["removed_span_content"]),
+    ("audio", &["mix_balance"]),
+    ("loudness", &["perceived_loudness"]),
+    ("sync", &["lip_sync"]),
+    ("multicam", &["lip_sync", "shot_choice"]),
+];
+
 /// emit(output, **extra): the result on stdout, the document under --json.
 pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     let dry = st().dry_run;
@@ -531,6 +550,16 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     };
     doc.insert("lossless".into(), json!(lossless));
     doc.insert("verification".into(), Value::Array(steps));
+    if !dry && !extra.iter().any(|(k, _)| k == "unverified") {
+        let tool = std::env::args()
+            .next()
+            .map(|a| crate::runner::basename(&a))
+            .unwrap_or_default();
+        let tool = tool.split('.').next().unwrap_or("").to_string();
+        if let Some((_, list)) = UNVERIFIED.iter().find(|(t, _)| *t == tool) {
+            doc.insert("unverified".into(), json!(list));
+        }
+    }
     encoder_report(&mut doc);
     for (k, v) in extra {
         doc.insert(k, v);
@@ -548,6 +577,29 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
 /// emit(None, **extra): the document of a tool that writes no single output (an analysis tool,
 /// check). Without --json it prints nothing: such a tool printed its own text already.
 pub fn emit_none(extra: Vec<(String, Value)>) {
+    emit_none_with(extra, &[])
+}
+
+/// emit.\_verified_artifact(path): a file this run left, with something in it (a media file
+/// that probes with a picture or a sound).
+fn verified_artifact(path: &str) -> bool {
+    let Some(id) = file_identity(path) else {
+        return false;
+    };
+    if id["size"].as_i64().unwrap_or(0) == 0 {
+        return false;
+    }
+    if !media_ext(path) {
+        return true;
+    }
+    let meta = crate::analysis::probe_soft(path);
+    truthy(&meta["video"]) || truthy(&meta["audio"])
+}
+
+/// emit(None, verification_paths=..., **extra): `extra`'s `verification` steps are the run's own
+/// checks (a failed one attributed "unresolved"), and `verified` is true when every one passed and
+/// every file of `verification_paths` is there with something in it.
+pub fn emit_none_with(mut extra: Vec<(String, Value)>, verification_paths: &[String]) {
     let (as_json, brief_mode, dry, commands) = {
         let s = st();
         (s.json, s.json_brief, s.dry_run, s.commands.clone())
@@ -564,9 +616,42 @@ pub fn emit_none(extra: Vec<(String, Value)>) {
         "verified",
         "lossless",
     ];
-    let extra: Vec<(String, Value)> = extra
+    extra.retain(|(k, _)| !RESULT_FIELDS.contains(&k.as_str()));
+    let own: Vec<Value> = match extra.iter().position(|(k, _)| k == "verification") {
+        Some(i) => match extra.remove(i).1 {
+            Value::Array(a) => a,
+            _ => vec![],
+        },
+        None => vec![],
+    };
+    let mut steps: Vec<Value> = own.into_iter().filter(|s| s["step"] != "probe").collect();
+    if dry {
+        steps.clear();
+    }
+    let passed = !steps.is_empty() && steps.iter().all(|s| s["ok"] == true);
+    let mut evidence = false;
+    if passed && !verification_paths.is_empty() {
+        let mut seen: Vec<&String> = vec![];
+        for p in verification_paths {
+            if !seen.contains(&p) {
+                seen.push(p);
+            }
+        }
+        evidence = seen.iter().all(|p| verified_artifact(p));
+    }
+    let steps: Vec<Value> = steps
         .into_iter()
-        .filter(|(k, _)| !RESULT_FIELDS.contains(&k.as_str()))
+        .map(|mut s| {
+            if s["ok"] == false {
+                let a = if truthy(&s["attribution"]) {
+                    s["attribution"].clone()
+                } else {
+                    json!("unresolved")
+                };
+                s["attribution"] = a;
+            }
+            s
+        })
         .collect();
     let mut doc = Map::new();
     doc.insert("status".into(), json!("completed"));
@@ -578,9 +663,9 @@ pub fn emit_none(extra: Vec<(String, Value)>) {
     doc.insert("output".into(), Value::Null);
     doc.insert("dry_run".into(), json!(dry));
     doc.insert("commands".into(), json!(commands));
-    doc.insert("verified".into(), json!(false));
+    doc.insert("verified".into(), json!(passed && evidence));
     doc.insert("lossless".into(), json!(false));
-    doc.insert("verification".into(), json!([]));
+    doc.insert("verification".into(), Value::Array(steps));
     encoder_report(&mut doc);
     for (k, v) in extra {
         doc.insert(k, v);

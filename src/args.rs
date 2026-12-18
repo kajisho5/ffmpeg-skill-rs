@@ -151,6 +151,8 @@ pub fn common_plain() -> Vec<Opt> {
 
 pub struct Parsed {
     pub input: String,
+    /// every positional of a parser whose positional takes one or more (nargs="+")
+    pub inputs: Vec<String>,
     pub vals: HashMap<&'static str, Val>,
     /// the dests given on the command line
     pub given: Vec<&'static str>,
@@ -292,6 +294,29 @@ pub fn parse(tool: &str, opts: &[Opt]) -> Parsed {
 /// parse() for a parser with or without the positional `input`, and with options it requires
 /// (their dests): argparse's "the following arguments are required" when one is not given.
 pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str]) -> Parsed {
+    parse_inner(
+        tool,
+        opts,
+        if positional { 1 } else { 0 },
+        "input",
+        required,
+    )
+}
+
+/// parse() for a parser whose one positional, `name`, takes one or more (nargs="+"): argparse
+/// takes the first run of positionals for it, and a positional after an option is an
+/// unrecognized argument.
+pub fn parse_many(tool: &str, opts: &[Opt], name: &str, required: &[&str]) -> Parsed {
+    parse_inner(tool, opts, 2, name, required)
+}
+
+fn parse_inner(
+    tool: &str,
+    opts: &[Opt],
+    positional: u8,
+    pos_name: &str,
+    required: &[&str],
+) -> Parsed {
     st().long_aliases = opts
         .iter()
         .map(|o| {
@@ -321,6 +346,9 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
         opts.iter().map(|o| (o.dest, o.default.clone())).collect();
     let mut given: Vec<&'static str> = vec![];
     let mut input: Option<String> = None;
+    let mut inputs: Vec<String> = vec![];
+    // nargs="+": the run of positionals argparse takes, closed by the first option after it
+    let mut run_closed = false;
     let mut unknown: Vec<String> = vec![];
     let longs: Vec<(&str, &Opt)> = opts
         .iter()
@@ -338,13 +366,18 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
         if only_positional || !looks_optional(&a) {
             if a == "--" && !only_positional {
                 only_positional = true;
-            } else if input.is_none() && positional {
+            } else if positional == 2 && !run_closed {
+                inputs.push(a);
+            } else if input.is_none() && positional == 1 {
                 input = Some(a);
             } else {
                 unknown.push(a);
             }
             i += 1;
             continue;
+        }
+        if !inputs.is_empty() {
+            run_closed = true;
         }
         if a == "-h" || a == "--help" {
             println!("usage: {tool} [-h] [options] input");
@@ -452,8 +485,8 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
         i += 1;
     }
     let mut missing: Vec<String> = vec![];
-    if positional && input.is_none() {
-        missing.push("input".into());
+    if (positional == 1 && input.is_none()) || (positional == 2 && inputs.is_empty()) {
+        missing.push(pos_name.into());
     }
     for r in required {
         if !given.contains(r) {
@@ -470,7 +503,6 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
             ),
         );
     }
-    let input = input.unwrap_or_default();
     if !unknown.is_empty() {
         let mut msg = format!("unrecognized arguments: {}", unknown.join(" "));
         for u in unknown.iter().filter(|u| u.starts_with("--")) {
@@ -485,7 +517,16 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
         }
         usage_error(tool, &msg);
     }
-    Parsed { input, vals, given }
+    if positional == 2 {
+        input = inputs.first().cloned();
+    }
+    let input = input.unwrap_or_default();
+    Parsed {
+        input,
+        inputs,
+        vals,
+        given,
+    }
 }
 
 /// The range a help text states: (the text of it, low, high), or "> 0".

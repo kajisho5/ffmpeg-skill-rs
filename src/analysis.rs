@@ -73,9 +73,22 @@ fn num(v: &Value) -> Option<f64> {
 /// decision.picture_seek(meta, at, seconds=...): the input options and the filter head of a
 /// picture decode from `at` on the file's clock, the seek 1 s early (10 s on MPEG-TS/PS).
 pub fn picture_seek(meta: &Value, at: f64, seconds: Option<f64>) -> (Vec<String>, String) {
+    picture_seek_kf(meta, at, 1.0, seconds)
+}
+
+/// picture_seek(meta, at, keyframe_seek, seconds): the seek `keyframe_seek` early on a demuxer
+/// that seeks to keyframes (10 s on MPEG-TS/PS whatever it is).
+pub fn picture_seek_kf(
+    meta: &Value,
+    at: f64,
+    keyframe_seek: f64,
+    seconds: Option<f64>,
+) -> (Vec<String>, String) {
     let fmt = meta["format"].as_str().unwrap_or("");
     let by_timestamp = fmt.split(',').any(|f| f == "mpegts" || f == "mpeg");
-    let m = (if by_timestamp { 10.0 } else { 1.0_f64 }).min(at).max(0.0);
+    let m = (if by_timestamp { 10.0 } else { keyframe_seek })
+        .min(at)
+        .max(0.0);
     let zero = num(&meta["start_time"]).unwrap_or(0.0);
     let trim = if at > 0.0 || seconds.is_some() {
         let end = seconds
@@ -91,6 +104,72 @@ pub fn picture_seek(meta: &Value, at: f64, seconds: Option<f64>) -> (Vec<String>
         pre.push(format!("{:.6}", at - m));
     }
     (pre, format!("setpts=PTS{:+.6}/TB,{trim}", -zero))
+}
+
+/// probe.is_still_input(meta): one picture read by an image demuxer.
+pub fn is_still_input(meta: &Value) -> bool {
+    let fmt = meta["format"].as_str().unwrap_or("");
+    !truthy(&meta["dry_run"]) && (fmt == "image2" || fmt.ends_with("_pipe"))
+}
+
+/// fonts.resolve_font() off Windows: (file, its first family) fc-match resolves `name` to, and
+/// whether that family is not the one asked for; None when nothing resolved.
+pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
+    let exe = crate::runner::which("fc-match")?;
+    let out = std::process::Command::new(exe)
+        .args(["--format=%{file}\n%{family}\n", name])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let lines = py_splitlines(&text);
+    let path = lines.first().map(|l| l.trim()).unwrap_or("").to_string();
+    if path.is_empty() || !Path::new(&path).exists() {
+        return None;
+    }
+    let families: Vec<String> = lines
+        .get(1)
+        .map(|l| {
+            l.split(',')
+                .map(|f| f.trim().to_string())
+                .filter(|f| !f.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let key = |n: &str| -> String {
+        n.to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            .collect()
+    };
+    let wanted = key(name);
+    const GENERIC: [&str; 9] = [
+        "sans",
+        "sansserif",
+        "serif",
+        "mono",
+        "monospace",
+        "cursive",
+        "fantasy",
+        "systemui",
+        "emoji",
+    ];
+    let met = wanted.is_empty()
+        || GENERIC.contains(&wanted.as_str())
+        || families.is_empty()
+        || families.iter().any(|f| {
+            let k = key(f);
+            !k.is_empty() && (wanted.starts_with(&k) || k.starts_with(&wanted))
+        });
+    Some((path, families.first().cloned(), !met))
+}
+
+/// fonts.default_font_file(name) off Windows: the file fc-match resolves the family to.
+pub fn default_font_file(name: &str) -> Option<String> {
+    resolve_font(name).map(|r| r.0)
 }
 
 /// seek_args(path, at, seconds)
@@ -512,4 +591,67 @@ pub fn refuse_still(meta: &Value, path: &str, why: &str) {
         format!("{path} is a still picture (one image, no length of its own): {why}"),
         "make a clip of the still first (insert.py STILL --duration SECONDS), then run this on that clip",
     );
+}
+
+/// runner.normalize_text(): no leading BOM, every line end `\n` (`\r*\n` and a lone `\r`).
+pub fn normalize_text(text: &str) -> String {
+    let t = text.trim_start_matches('\u{feff}');
+    let mut out = String::with_capacity(t.len());
+    let mut pending_cr = 0usize;
+    for c in t.chars() {
+        match c {
+            '\r' => pending_cr += 1,
+            '\n' => {
+                pending_cr = 0;
+                out.push('\n');
+            }
+            c => {
+                for _ in 0..pending_cr {
+                    out.push('\n');
+                }
+                pending_cr = 0;
+                out.push(c);
+            }
+        }
+    }
+    for _ in 0..pending_cr {
+        out.push('\n');
+    }
+    out
+}
+
+/// runner.read_text_or_die(path, flag): a caller's UTF-8 text file, or a `kind: input` refusal
+/// naming the flag.
+pub fn read_text_or_die(path: &str, flag: &str) -> String {
+    let p = Path::new(path);
+    if p.is_dir() {
+        crate::state::die(format!("{flag}: {path} is a directory, not a text file"));
+    }
+    let bytes = match std::fs::read(p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            crate::state::die(format!("{flag}: {path} does not exist"))
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            let strerror = msg.split(" (os error").next().unwrap_or(&msg).to_string();
+            crate::state::die(format!("{flag}: cannot read {path}: {strerror}"))
+        }
+    };
+    match String::from_utf8(bytes) {
+        Ok(t) => normalize_text(&t),
+        Err(e) => {
+            let err = e.utf8_error();
+            let at = err.valid_up_to();
+            let b = e.as_bytes()[at];
+            let reason = match err.error_len() {
+                None => "unexpected end of data",
+                Some(_) if !(0xc2..=0xf4).contains(&b) => "invalid start byte",
+                Some(_) => "invalid continuation byte",
+            };
+            crate::state::die(format!(
+                "{flag}: {path} is not UTF-8 text ({reason} at byte {at}); save it as UTF-8"
+            ))
+        }
+    }
 }
