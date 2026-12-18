@@ -12,6 +12,7 @@ Needs ffmpeg and ffprobe on PATH. The test clip is made here, so no media is com
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,6 +54,70 @@ CASES = [
 ]
 
 
+# probe reads only, so both versions read the same files; each is made here by ffmpeg
+PROBE_FIXTURES = [
+    ("h264_aac.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=3 -f lavfi -i sine=d=3 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
+    ("tagged.mkv", "-i h264_aac.mp4 -c copy -metadata title=Demo -metadata comment=c"),
+    ("stream.ts", "-i h264_aac.mp4 -c copy -f mpegts"),
+    ("still.png", "-f lavfi -i testsrc2=s=320x240:d=1 -frames:v 1"),
+    ("tone.wav", "-f lavfi -i sine=d=2 -c:a pcm_s16le"),
+    ("rotated.mp4", "-display_rotation:v:0 90 -i h264_aac.mp4 -c copy"),
+    ("sar.mp4", "-f lavfi -i testsrc2=s=720x480:r=30000/1001:d=2 -vf setsar=8/9 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("chapters.mp4", "-i h264_aac.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
+    ("subs.mp4", "-i h264_aac.mp4 -i s.srt -map 0 -map 1 -c copy -c:s mov_text -metadata:s:s:0 language=eng"),
+    ("timecode.mov", "-i h264_aac.mp4 -c copy -timecode 10:00:00:00"),
+    ("twoaudio.mp4", "-i h264_aac.mp4 -f lavfi -i sine=f=880:d=3 -map 0:v -map 0:a -map 1:a -c:v copy -c:a aac "
+                     "-metadata:s:a:0 language=jpn -metadata:s:a:1 language=eng -shortest"),
+    ("hdr10.mp4", "-f lavfi -i testsrc2=s=640x360:r=25:d=2 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
+                  "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
+                  "WP(15635,16450)L(10000000,1):max-cll=1000,400:log-level=error"),
+    ("flv.flv", "-i h264_aac.mp4 -c copy"),
+    ("vfr.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -vf \"setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'\" -fps_mode vfr "
+                "-c:v libx264 -preset veryfast"),
+]
+
+PROBE_CASES = [[f] for f, _ in PROBE_FIXTURES] + [
+    ["h264_aac.mp4", "--json"], ["h264_aac.mp4", "tone.wav"], ["h264_aac.mp4", "tone.wav", "still.png", "hdr10.mp4", "sar.mp4", "--compact"],
+    ["stream.ts", "flv.flv", "vfr.mkv", "rotated.mp4", "--compact"],
+    ["h264_aac.mp4", "--field", "video.fps"], ["h264_aac.mp4", "--field", "nope"], ["h264_aac.mp4", "--field", "format"],
+    ["h264_aac.mp4", "--field", "format", "--json"], ["h264_aac.mp4", "--field", "video", "--json"], ["hdr10.mp4", "--field", "video.hdr10_static"],
+    ["empty.mp4"], ["empty.mp4", "--json"], ["adir", "--json"], ["text.mp4", "--json"], ["fake.png", "--json"], ["missing.mp4", "--json"],
+    ["missing.mp4", "--dry-run", "--json"], ["missing.mp4", "--dry-run", "--compact"], ["h264_aac.mp4", "--keyframe-window", "3", "--json"],
+    ["h264_aac.mp4", "--feild", "x"], ["--json"],
+]
+
+
+def compare_probe(py_tool, rs_tool, work):
+    d = work / "probe"
+    d.mkdir()
+    (d / "meta.txt").write_text(";FFMETADATA1\ntitle=Chaptered\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=One\n"
+                                "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=3000\ntitle=Two\n", encoding="utf-8")
+    (d / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
+    for name, args in PROBE_FIXTURES:
+        import shlex
+        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(args), name], cwd=d, check=True)
+    (d / "empty.mp4").write_bytes(b"")
+    (d / "adir").mkdir()
+    (d / "text.mp4").write_text("not media\n")
+    (d / "fake.png").write_text("no\n")
+    failures = 0
+    for argv in PROBE_CASES:
+        got = []
+        for base in ([sys.executable, str(py_tool)], [str(rs_tool)]):
+            proc = subprocess.run(base + argv, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            # ffmpeg's log prefixes carry the address of a context, which differs on every run
+            got.append((proc.returncode, re.sub(r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]", proc.stdout)))
+        same = got[0] == got[1]
+        failures += not same
+        print(f"{'same' if same else 'DIFF'}  probe {' '.join(argv)}")
+        if not same:
+            import difflib
+            print(f"      exit codes: py {got[0][0]}, rs {got[1][0]}")
+            for line in list(difflib.unified_diff(got[0][1].splitlines(), got[1][1].splitlines(), "py", "rs", lineterm=""))[2:40]:
+                print("      " + line)
+    return len(PROBE_CASES), failures
+
+
 def call(cmd, cwd):
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     try:
@@ -81,17 +146,27 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
     ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
-    ap.add_argument("--tool", default="cut")
+    ap.add_argument("--tool", choices=["cut", "probe", "all"], default="all")
     args = ap.parse_args()
-    py_tool = Path(args.py).resolve() / "scripts" / f"{args.tool}.py"
-    rs_tool = Path(args.rs).resolve() / args.tool
-    for p in (py_tool, rs_tool):
-        if not p.exists():
-            sys.exit(f"not found: {p}")
+    tools = ["cut", "probe"] if args.tool == "all" else [args.tool]
+    for t in tools:
+        for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t):
+            if not p.exists():
+                sys.exit(f"not found: {p}")
     work = Path(tempfile.mkdtemp(prefix="ffskill-compare-"))
+    total, failures = 0, 0
+    if "probe" in tools:
+        n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", Path(args.rs).resolve() / "probe", work)
+        total, failures = total + n, failures + f
+    if "cut" not in tools:
+        shutil.rmtree(work, ignore_errors=True)
+        print(f"\n{total - failures} of {total} cases agree")
+        return 1 if failures else 0
+    py_tool = Path(args.py).resolve() / "scripts" / "cut.py"
+    rs_tool = Path(args.rs).resolve() / "cut"
     clip = work / "clip.mp4"
     make_clip(clip)
-    failures = 0
+    total += len(CASES)
     for i, (name, argv) in enumerate(CASES):
         results = {}
         for side, base in (("py", [sys.executable, str(py_tool)]), ("rs", [str(rs_tool)])):
@@ -121,7 +196,7 @@ def main() -> int:
         shown = {k: {kk: (f"{len(vv.splitlines())} packet lines" if kk == "packets" and vv else vv) for kk, vv in v.items()} for k, v in results.items()}
         print(f"{'same' if same else 'DIFF'}  {name}" + ("" if same else f"\n      py: {shown['py']}\n      rs: {shown['rs']}"))
     shutil.rmtree(work, ignore_errors=True)
-    print(f"\n{len(CASES) - failures} of {len(CASES)} cases agree")
+    print(f"\n{total - failures} of {total} cases agree")
     return 1 if failures else 0
 
 
