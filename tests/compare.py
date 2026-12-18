@@ -6,7 +6,8 @@ succeeds, on the error's kind when it fails, and on the written file's packets (
 measured length and its notes when it succeeds. A difference is a defect in one of them.
 For the analysis tools (cropdetect, scenes, check) a case compares the exit code, the whole document
 (or the text printed without --json), every stderr line, and the bytes of every file left.
-For the re-encoding tools (deinterlace, denoise, proxy) a case compares the exit code, the whole
+For the re-encoding tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere,
+background) a case compares the exit code, the whole
 result or failure document (the run's folder, file mtimes, the ffmpeg path and pids masked), what
 the tool says on stderr (wrote/error/hint/warning lines), the decoded output, and the files left in
 the folder.
@@ -185,6 +186,19 @@ WRITE_FIXTURES = [
     ("rotated.mp4", "-display_rotation:v:0 90 -i sdr.mp4 -c copy"),
     ("attach.mkv", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -attach meta.txt -metadata:s:t mimetype=text/plain"),
     ("webm.webm", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v libvpx-vp9 -deadline realtime -cpu-used 8"),
+    ("vfraudio.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i sine=d=2 -vf \"setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'\" "
+                     "-fps_mode vfr -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
+    ("late.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i sine=d=1.5 -af adelay=300:all=1 -c:v libx264 "
+                 "-preset veryfast -pix_fmt yuv420p -c:a aac"),
+    ("longsound.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -f lavfi -i sine=d=1.6 -c:v libx264 -preset veryfast "
+                      "-pix_fmt yuv420p -c:a aac"),
+    ("bt601a.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -f lavfi -i sine=d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                   "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -c:a aac -shortest"),
+    ("odda.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -f lavfi -i sine=d=1 -vf scale=321:241 -c:v libx264 -preset veryfast "
+                 "-pix_fmt yuv444p -c:a aac -shortest"),
+    ("fullrange.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuvj420p"),
+    ("vertical.mp4", "-f lavfi -i testsrc2=s=180x320:r=30:d=1 -f lavfi -i sine=d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                     "-c:a aac -shortest"),
 ]
 
 # what every one of the three tools is asked, then each tool's own options
@@ -327,9 +341,153 @@ TOOL_WRITE_CASES = {
         ("--quality 40 on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--quality", "40", "NONDET"]),
         ("--width shortened to --wid", ["@sdr.mp4", "-o", "OUT.mp4", "--wid", "200"]),
     ],
+    "reverse": [
+        ("--no-audio", ["@sdr.mp4", "-o", "OUT.mp4", "--no-audio"]),
+        ("--no-audio on chapters", ["@chapters.mp4", "-o", "OUT.mp4", "--no-audio"]),
+        ("--no-audio on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--no-audio"]),
+        ("a VFR clip with sound", ["@vfraudio.mp4", "-o", "OUT.mp4"]),
+        ("a late sound", ["@late.mp4", "-o", "OUT.mp4"]),
+        ("a sound longer than the picture", ["@longsound.mp4", "-o", "OUT.mp4"]),
+        ("a 25 fps clip", ["@tc25.mov", "-o", "OUT.mp4"]),
+        ("a BT.601 clip with sound", ["@bt601a.mp4", "-o", "OUT.mp4"]),
+        ("an odd-sized clip with sound", ["@odda.mkv", "-o", "OUT.mkv"]),
+        ("--preset ultrafast", ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "ultrafast"]),
+        ("--no-a shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--no-a"]),
+        ("chapters, a dry run", ["@chapters.mp4", "-o", "OUT.mp4", "--dry-run"]),
+    ],
+    "pad": [
+        ("--start 1 --end 1", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "1"]),
+        ("--end only", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "0", "--end", "1.5"]),
+        ("--end only, subtitles into MP4", ["@subs.mp4", "-o", "OUT.mp4", "--start", "0", "--end", "1"]),
+        ("--end only, chapters", ["@chapters.mp4", "-o", "OUT.mp4", "--start", "0", "--end", "1"]),
+        ("--start 0.23425 (not whole frames)", ["@tc25.mov", "-o", "OUT.mov", "--start", "0.23425"]),
+        ("--start 0.23425 with sound", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "0.23425", "--end", "0.0005"]),
+        ("--start 0:01.5", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "0:01.5"]),
+        ("--start 00:00:01:15@30", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "00:00:01:15@30"]),
+        ("--start 00:00:01:15 (no rate)", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "00:00:01:15"]),
+        ("--start 1:75", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1:75"]),
+        ("--start abc", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "abc"]),
+        ("--start -1", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "-1"]),
+        ("--start nan", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "nan"]),
+        ("--start 0 --end 0", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "0", "--end", "0"]),
+        ("--color red", ["@sdr.mp4", "-o", "OUT.mp4", "--color", "red"]),
+        ("--color 0x101010", ["@sdr.mp4", "-o", "OUT.mp4", "--color", "0x101010"]),
+        ("--color #FF000080", ["@sdr.mp4", "-o", "OUT.mp4", "--color", "#FF000080"]),
+        ("--color red@0.5", ["@noaudio.mp4", "-o", "OUT.mp4", "--color", "red@0.5"]),
+        ("--color blue on a full-range clip", ["@fullrange.mp4", "-o", "OUT.mp4", "--color", "blue"]),
+        ("--color blue on --codec prores", ["@sdr.mp4", "-o", "OUT.mov", "--color", "blue", "--codec", "prores"]),
+        ("--color nosuch", ["@sdr.mp4", "-o", "OUT.mp4", "--color", "nosuch"]),
+        ("--color black,drawtext", ["@sdr.mp4", "-o", "OUT.mp4", "--color", "black,drawtext=text=x"]),
+        ("--color red@2", ["@sdr.mp4", "-o", "OUT.mp4", "--color", "red@2"]),
+        ("--color 0x12345", ["@sdr.mp4", "-o", "OUT.mp4", "--color", "0x12345"]),
+        ("a VFR clip with sound", ["@vfraudio.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "0.5"]),
+        ("a late sound", ["@late.mp4", "-o", "OUT.mp4"]),
+        ("a BT.601 clip with sound", ["@bt601a.mp4", "-o", "OUT.mp4"]),
+        ("an odd-sized clip with sound", ["@odda.mkv", "-o", "OUT.mkv", "--color", "green"]),
+        ("a 48 kHz sound, --end 0.0001", ["@sdr.mp4", "-o", "OUT.mp4", "--end", "0.0001"]),
+    ],
+    "straighten": [
+        ("--degrees -2.5", ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "-2.5"]),
+        ("--angle 10 --fit pad", ["@sdr.mp4", "-o", "OUT.mp4", "--angle", "10", "--fit", "pad"]),
+        ("--fit pad --fill-color red", ["@sdr.mp4", "-o", "OUT.mp4", "--fit", "pad", "--fill-color", "red"]),
+        ("--fit pad --pad-color 0x101010", ["@sdr.mp4", "-o", "OUT.mp4", "--fit", "pad", "--pad-color", "0x101010"]),
+        ("--fill-color without --fit pad", ["@sdr.mp4", "-o", "OUT.mp4", "--fill-color", "red"]),
+        ("--fill-color black without --fit pad", ["@sdr.mp4", "-o", "OUT.mp4", "--fill-color", "black"]),
+        ("--fill-color bogus!", ["@sdr.mp4", "-o", "OUT.mp4", "--fit", "pad", "--fill-color", "bo;gus"]),
+        ("--fit pad on a full-range clip", ["@fullrange.mp4", "-o", "OUT.mp4", "--fit", "pad", "--fill-color", "blue"]),
+        ("--fit pad on non-square pixels", ["@sar.mp4", "-o", "OUT.mp4", "--fit", "pad", "--fill-color", "blue"]),
+        ("--fit pad on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--fit", "pad", "--fill-color", "red"]),
+        ("--fit pad --codec prores", ["@sdr.mp4", "-o", "OUT.mov", "--fit", "pad", "--fill-color", "red", "--codec", "prores"]),
+        ("--degrees 0", ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "0"]),
+        ("--degrees 46", ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "46"]),
+        ("--degrees -45", ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "-45"]),
+        ("--degrees nan", ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "nan"]),
+        ("no --degrees", ["@sdr.mp4", "-o", "OUT.mp4", "NODEG"]),
+        ("--fit bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--fit", "bogus"]),
+        ("--fps 24", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "24"]),
+        ("a vertical clip", ["@vertical.mp4", "-o", "OUT.mp4", "--degrees", "7"]),
+        ("--deg shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--deg", "1"]),
+    ],
+    "sphere": [
+        ("--yaw 90 --pitch 10 --roll 5", ["@sdr.mp4", "-o", "OUT.mp4", "--yaw", "90", "--pitch", "10", "--roll", "5"]),
+        ("--h-fov 100 --v-fov 70", ["@sdr.mp4", "-o", "OUT.mp4", "--h-fov", "100", "--v-fov", "70"]),
+        ("--fov 120 --v-fov 90", ["@sdr.mp4", "-o", "OUT.mp4", "--fov", "120", "--v-fov", "90"]),
+        ("--v-fov square already", ["@sdr.mp4", "-o", "OUT.mp4", "--v-fov", "73.74"]),
+        ("--h-fov 170 --width 160 --height 480", ["@sdr.mp4", "-o", "OUT.mp4", "--h-fov", "170", "--width", "160", "--height", "480"]),
+        ("--h-fov 0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--h-fov", "0.5"]),
+        ("--yaw 181", ["@sdr.mp4", "-o", "OUT.mp4", "--yaw", "181"]),
+        ("--yaw -180", ["@sdr.mp4", "-o", "OUT.mp4", "--yaw", "-180"]),
+        ("--width 321", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "321"]),
+        ("--width 0", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "0"]),
+        ("--height -2", ["@sdr.mp4", "-o", "OUT.mp4", "--height", "-2"]),
+        ("--input-projection fisheye --stereo sbs", ["@sdr.mp4", "-o", "OUT.mp4", "--input-projection", "fisheye", "--stereo", "sbs"]),
+        ("--stereo tb --interp nearest", ["@sdr.mp4", "-o", "OUT.mp4", "--stereo", "tb", "--interp", "nearest"]),
+        ("--interp bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--interp", "bogus"]),
+        ("--fps 24", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "24"]),
+        ("--yaw 12.5 shown with g", ["@sdr.mp4", "-o", "OUT.mp4", "--yaw", "12.5", "--pitch", "-0.25"]),
+    ],
 }
 
-WRITE_TOOLS = ("deinterlace", "denoise", "proxy")
+# what each of these tools needs on top of a common case (pad pads nothing by default, straighten
+# requires --degrees, sphere's default 1920x1080 view is cut down to keep the encodes small)
+TOOL_EXTRA = {
+    "pad": ["--start", "0.5"],
+    "straighten": ["--degrees", "3"],
+    "sphere": ["--width", "320", "--height", "180"],
+}
+
+# background makes its clip from ffmpeg's own sources: no input, its own cases
+BACKGROUND_CASES = [
+    ("a black clip", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240"]),
+    ("--color 0x101010", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--color", "0x101010"]),
+    ("--color red", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--color", "red"]),
+    ("--color red into MOV, prores", ["-o", "OUT.mov", "--duration", "0.5", "--width", "160", "--height", "120", "--color", "red", "--codec", "prores"]),
+    ("--gradient", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--gradient", "0xff6a00:0x0057ff"]),
+    ("--gradient --angle 45", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "180", "--gradient", "0xff6a00:0x0057ff", "--angle", "45"]),
+    ("--gradient --angle 135", ["-o", "OUT.mp4", "--duration", "1", "--width", "180", "--height", "320", "--gradient", "red:blue", "--angle", "135"]),
+    ("--gradient --angle -90", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--gradient", "black:white", "--angle", "-90"]),
+    ("--gradient one colour", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--gradient", "red"]),
+    ("--gradient three colours", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--gradient", "red:green:blue"]),
+    ("--gradient a bad colour", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--gradient", "red:nosuch"]),
+    ("--color and --gradient", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--color", "red", "--gradient", "red:blue"]),
+    ("--angle without --gradient", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--angle", "45"]),
+    ("--fps 30000/1001", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--fps", "30000/1001"]),
+    ("--fps 25 --duration 00:00:01:05", ["-o", "OUT.mp4", "--duration", "00:00:01:05", "--width", "320", "--height", "240", "--fps", "25"]),
+    ("--duration 0:01.5", ["-o", "OUT.mp4", "--duration", "0:01.5", "--width", "160", "--height", "120"]),
+    ("--duration 0", ["-o", "OUT.mp4", "--duration", "0", "--width", "320", "--height", "240"]),
+    ("--duration abc", ["-o", "OUT.mp4", "--duration", "abc", "--width", "320", "--height", "240"]),
+    ("--width 321", ["-o", "OUT.mp4", "--duration", "1", "--width", "321", "--height", "240"]),
+    ("--height 0", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "0"]),
+    ("--fps 0", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--fps", "0"]),
+    ("--alpha-codec without --transparent", ["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--alpha-codec", "png"]),
+    ("--alpha-mode bogus", ["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--alpha-mode", "bogus"]),
+    ("no -o", ["--duration", "1", "--width", "320", "--height", "240"]),
+    ("no --duration", ["-o", "OUT.mp4", "--width", "320", "--height", "240"]),
+    ("an input given", ["sdr.mp4", "-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240"]),
+    ("--codec hevc", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--codec", "hevc", "NONDET"]),
+    ("a dry run", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--dry-run"]),
+    ("an existing output without --overwrite", ["-o", "EXISTS.mp4", "--duration", "1", "--width", "320", "--height", "240", "--no-overwrite"]),
+    ("an existing output replaced", ["-o", "EXISTS.mp4", "--duration", "1", "--width", "320", "--height", "240"]),
+    ("an output no muxer takes", ["-o", "OUT.xyz", "--duration", "1", "--width", "320", "--height", "240"]),
+    ("an audio-only output", ["-o", "OUT.m4a", "--duration", "1", "--width", "320", "--height", "240"]),
+    ("--json-brief", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--json-brief"]),
+    ("without --json", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "NOJSON"]),
+    ("--fast --quality 30", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--fast", "--quality", "30"]),
+    ("--grad shortened", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--grad", "red:blue"]),
+    ("a misspelt flag", ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--colour", "red"]),
+]
+
+# what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
+WRITE_REFUSED = {
+    "background": [["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--transparent"],
+                   ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--hw"]],
+    "reverse": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
+    "pad": [["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--hw"]],
+    "straighten": [["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--hw"]],
+    "sphere": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
+}
+
+WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -354,6 +512,7 @@ def _normalise(value, d: Path):
     if isinstance(value, str):
         value = value.replace(str(d), "<dir>")
         value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
+        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -422,7 +581,7 @@ def run_write_case(base, argv, d: Path, fx: Path):
     cmd = list(base)
     first = None
     for a in argv:
-        if a in ("--no-overwrite", "NOJSON", "NONDET"):
+        if a in ("--no-overwrite", "NOJSON", "NONDET", "NODEG"):
             continue
         if a.startswith("@"):
             shutil.copy(fx / a[1:], d / a[1:])
@@ -460,6 +619,8 @@ def run_write_case(base, argv, d: Path, fx: Path):
     before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and not p.is_symlink()}
     proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
     o, out = write_outcome(proc.returncode, proc.stdout, proc.stderr, d)
+    if proc.returncode == 2:
+        o["not_ported"] = "not ported to Rust yet" in proc.stderr
     if "NONDET" in argv and "doc" in o:
         o["doc"] = _mask_sizes(o["doc"])
     o["decoded"] = decoded(out, "NONDET" in argv)
@@ -471,7 +632,18 @@ def run_write_case(base, argv, d: Path, fx: Path):
 
 
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
-    cases = [c for c in COMMON_WRITE_CASES + TOOL_WRITE_CASES[tool] if only in c[0]]
+    if tool == "background":
+        cases = BACKGROUND_CASES
+    else:
+        extra = TOOL_EXTRA.get(tool, [])
+        cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
+        for n, a in TOOL_WRITE_CASES[tool]:
+            if tool == "straighten" and not {"--degrees", "--angle", "--deg", "NODEG"} & set(a):
+                a = a + extra
+            elif tool == "sphere" and not {"--width", "--height"} & set(a):
+                a = a + extra
+            cases.append((n, a))
+    cases = [c for c in cases if only in c[0]]
     failures = 0
     for i, (name, argv) in enumerate(cases):
         results = {}
@@ -488,7 +660,14 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:300])
-    return len(cases), failures
+    refused_bad = 0
+    if not py_twice and not only:
+        for j, argv in enumerate(WRITE_REFUSED.get(tool, [])):
+            o = run_write_case([str(rs_tool)], argv, work / f"{tool}_refused_{j:02d}", fx)
+            ok = o["exit"] == 2 and o.get("not_ported") and not o.get("json")
+            refused_bad += not ok
+            print(f"{'refused' if ok else 'NOT REFUSED'}  {tool} {' '.join(argv)}")
+    return len(cases), failures + refused_bad
 
 
 # The analysis tools (cropdetect, scenes, check) write no media of their own (scenes' --sheet PNG

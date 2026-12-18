@@ -47,3 +47,23 @@ path = "src/bin/scenes.rs"
 [[bin]]
 name = "check"
 path = "src/bin/check.rs"
+
+[[bin]]
+name = "reverse"
+path = "src/bin/reverse.rs"
+
+[[bin]]
+name = "pad"
+path = "src/bin/pad.rs"
+
+[[bin]]
+name = "straighten"
+path = "src/bin/straighten.rs"
+
+[[bin]]
+name = "sphere"
+path = "src/bin/sphere.rs"
+
+[[bin]]
+name = "background"
+path = "src/bin/background.rs"

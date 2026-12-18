@@ -258,7 +258,7 @@ fn source_carry(output: &str, extra: &[(String, Value)]) -> Option<Value> {
     }
     let od = out["duration"].as_f64().unwrap_or(0.0);
     let sd = src["duration"].as_f64().unwrap_or(0.0);
-    if kept.contains(&"chapters") && (od - sd).abs() > 0.1 {
+    if kept.contains(&"chapters") && st().time_mapped.is_none() && (od - sd).abs() > 0.1 {
         warn(
             &format!(
                 "the output is {od:.2} s against the source's {sd:.2} s, and its chapters were carried at the source's times: the tool moved the picture in time without moving them"
@@ -474,6 +474,7 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     };
     if !as_json {
         println!("{output}");
+        crate::state::remove_temp_dirs();
         return;
     }
     let probed = meta.as_object().is_some_and(|m| !m.is_empty()) && meta["dry_run"] != true;
@@ -541,6 +542,7 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         Value::Object(doc)
     };
     println!("{}", pretty(&out));
+    crate::state::remove_temp_dirs();
 }
 
 /// emit(None, **extra): the document of a tool that writes no single output (an analysis tool,

@@ -65,7 +65,7 @@ pub fn is_rgb(meta: &Value) -> bool {
     .any(|x| p.starts_with(x))
 }
 
-fn sws_out_matrix(cs: &str) -> Option<&'static str> {
+pub fn sws_out_matrix(cs: &str) -> Option<&'static str> {
     Some(match cs {
         "bt2020nc" => "bt2020",
         "bt709" => "bt709",
@@ -102,7 +102,7 @@ pub fn source_transfer(v: &Value) -> String {
     }
 }
 
-fn rgb_to_bt709_filter(pix: &str) -> String {
+pub fn rgb_to_bt709_filter(pix: &str) -> String {
     format!("scale=out_color_matrix=bt709:out_range=tv,format={pix}")
 }
 
@@ -891,4 +891,371 @@ mod tests {
         assert_eq!(tc_label(90000 * 25 / 25, (25, 1), false), "01:00:00:00");
         assert_eq!(tc_label(107892, (30000, 1001), true), "01:00:00;00");
     }
+}
+
+// ---- the time and frame helpers reverse, pad and background use --------------------------------
+
+/// rate_text(fps): a rational --fps exactly (30000/1001), any other rate as `g`.
+pub fn rate_text(fps: Option<&Rate>, default: f64) -> String {
+    match fps {
+        Some(r) => r.text.clone(),
+        None => g(default),
+    }
+}
+
+/// Why parse_time() could not read a time: a SMPTE time with no rate, or anything else.
+pub enum TimeError {
+    MissingFps(String),
+    Bad(String),
+}
+
+/// The plain number one composite field is: \s*(?:\d+(?:\.\d*)?|\.\d+)\s*
+fn plain_field(p: &str) -> bool {
+    let t = p.trim_matches(|c: char| c.is_whitespace());
+    let (a, b) = match t.split_once('.') {
+        Some((a, b)) => (a, Some(b)),
+        None => (t, None),
+    };
+    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
+    match b {
+        None => !a.is_empty() && digits(a),
+        Some(b) => digits(a) && digits(b) && (!a.is_empty() || !b.is_empty()),
+    }
+}
+
+fn ntsc_rate(fps: f64) -> f64 {
+    let whole = round_int(fps * 1.001);
+    if [24, 30, 48, 60, 120].contains(&whole)
+        && (fps - whole as f64 / 1.001).abs() < 0.01
+        && (fps - whole as f64).abs() > 0.01
+    {
+        return whole as f64 * 1000.0 / 1001.0;
+    }
+    fps
+}
+
+/// decision.parse_time(value, fps) with bounded=True.
+pub fn parse_time(value: &str, fps: Option<f64>) -> Result<f64, TimeError> {
+    let bad = |m: String| Err(TimeError::Bad(m));
+    let mut v = value.trim().replace(',', ".");
+    let mut fps = fps;
+    if v.is_empty() {
+        return bad("empty time".into());
+    }
+    if v.contains('@') {
+        let (head, rate) = v.rsplit_once('@').unwrap();
+        let (head, rate) = (head.to_string(), rate.to_string());
+        if head.contains('@') {
+            return bad(format!("'{value}': only one @fps suffix is allowed"));
+        }
+        let Some(f) = crate::state::parse_py_float(&rate) else {
+            return bad(format!(
+                "bad @fps suffix in '{value}' (expected a number such as @29.97)"
+            ));
+        };
+        if !f.is_finite() || f <= 0.0 {
+            return bad(format!(
+                "bad @fps suffix in '{value}': the rate must be a positive, finite number"
+            ));
+        }
+        if head.split(':').count() != 4 {
+            return bad(format!(
+                "'{value}': the @fps suffix belongs to an hh:mm:ss:ff timecode, not to seconds or mm:ss"
+            ));
+        }
+        v = head;
+        fps = Some(f);
+    }
+    let parts: Vec<&str> = v.split(':').collect();
+    if parts.len() > 1 && parts.iter().any(|p| !plain_field(p)) {
+        return bad(format!(
+            "'{value}': not a time (each field is a plain number)"
+        ));
+    }
+    if parts.len() > 1
+        && parts.len() < 5
+        && parts.iter().enumerate().any(|(i, p)| {
+            (1..3).contains(&i) && p.trim().parse::<f64>().map(|x| x >= 60.0).unwrap_or(false)
+        })
+    {
+        return bad(format!(
+            "'{value}': not a time (minutes and seconds are 0-59)"
+        ));
+    }
+    if parts.len() == 4 {
+        let Some(fps) = fps.filter(|f| *f > 0.0) else {
+            return Err(TimeError::MissingFps(format!(
+                "'{value}' looks like an hh:mm:ss:ff SMPTE timecode, but no fps was given to convert its frame count to seconds (append @fps, e.g. {value}@29.97, or use seconds / mm:ss / hh:mm:ss.ms)"
+            )));
+        };
+        let f = parts[3];
+        if f.contains('.') {
+            return bad(format!("bad SMPTE timecode: {value}"));
+        }
+        let int = |s: &str| s.trim().parse::<i128>().unwrap_or(0);
+        let (frame, whole) = (int(f), round_int(fps) as i128);
+        if !(0 <= frame && frame < whole) {
+            return bad(format!(
+                "bad SMPTE timecode '{value}': frame {frame} is out of range for {} fps (0-{})",
+                g(fps),
+                whole - 1
+            ));
+        }
+        let total = (int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])) * whole + frame;
+        return Ok(total as f64 / ntsc_rate(fps));
+    }
+    if parts.len() > 3 {
+        return bad(format!("bad time: {value}"));
+    }
+    let mut total = 0.0;
+    for part in &parts {
+        match crate::state::parse_py_float(part) {
+            Some(x) => total = total * 60.0 + x,
+            None => return bad(format!("'{value}': not a time")),
+        }
+    }
+    if !total.is_finite() {
+        return bad(format!("'{value}': not a time (it is not finite)"));
+    }
+    Ok(total)
+}
+
+/// decision.time_arg(value, flag, fps): parse_time() or a `kind: input` refusal naming the flag.
+/// The SMPTE hint is not kept: it needs a probed source timecode, and the tools that use this
+/// read their times before probing anything.
+pub fn time_arg(value: &str, flag: &str, fps: Option<f64>) -> f64 {
+    match parse_time(value, fps) {
+        Ok(t) => t,
+        Err(TimeError::MissingFps(e)) => {
+            crate::state::die(format!("{flag} {}: {e}", crate::py::repr(value)))
+        }
+        Err(TimeError::Bad(e)) => crate::state::die(format!(
+            "{flag} {}: {e} (use seconds, mm:ss, hh:mm:ss.ms, or hh:mm:ss:ff at the source's fps or with an explicit @fps suffix)",
+            crate::py::repr(value)
+        )),
+    }
+}
+
+/// emit.file_origin(meta): the container's start time, else its earliest stream's.
+pub fn file_origin(meta: &Value) -> f64 {
+    if let Some(s) = meta["start_time"].as_f64() {
+        return s;
+    }
+    ["video", "audio"]
+        .iter()
+        .filter_map(|k| meta[*k]["start_time"].as_f64())
+        .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.min(x))))
+        .unwrap_or(0.0)
+}
+
+/// stream_starts(meta): where the video and the audio start on the graph's clock.
+pub fn stream_starts(meta: &Value) -> (f64, f64) {
+    let origin = file_origin(meta);
+    let f = |k: &str| meta[k]["start_time"].as_f64().map_or(0.0, |s| s - origin);
+    (f("video"), f("audio"))
+}
+
+pub const HELD_FRAMES_WARN_BYTES: i128 = 2 * 1024 * 1024 * 1024;
+
+/// held_frames_bytes(v, frames)
+pub fn held_frames_bytes(v: &Value, frames: f64) -> i128 {
+    let pix = v["pix_fmt"].as_str().unwrap_or("");
+    let mut planes =
+        if pix.contains("444") || ["gbr", "rgb", "bgr"].iter().any(|p| pix.starts_with(p)) {
+            3.0
+        } else if pix.contains("422") {
+            2.0
+        } else {
+            1.5
+        };
+    if ["yuva", "gbra", "rgba", "bgra", "argb", "abgr", "ya"]
+        .iter()
+        .any(|p| pix.starts_with(p))
+    {
+        planes += 1.0;
+    }
+    let depth = if v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8) > 8 {
+        2.0
+    } else {
+        1.0
+    };
+    let w = v["width"].as_i64().unwrap_or(0) as f64;
+    let h = v["height"].as_i64().unwrap_or(0) as f64;
+    (w * h * planes * depth * frames.max(0.0)).trunc() as i128
+}
+
+/// frame_rate(meta): r_frame_rate, else fps; 0.0 when unknown.
+pub fn frame_rate(meta: &Value) -> f64 {
+    let v = video(meta);
+    let r = v["r_frame_rate"].as_str().unwrap_or("");
+    let (num, den) = match r.split_once('/') {
+        Some((n, d)) => (n, d),
+        None => (r, ""),
+    };
+    let parse = |s: &str| crate::state::parse_py_float(s);
+    let rate = match (
+        parse(num),
+        if den.is_empty() {
+            Some(1.0)
+        } else {
+            parse(den)
+        },
+    ) {
+        (Some(n), Some(d)) if d != 0.0 => n / d,
+        _ => 0.0,
+    };
+    if !(rate > 0.0 && rate <= 240.0) {
+        return v["fps"].as_f64().unwrap_or(0.0);
+    }
+    rate
+}
+
+/// Fraction(str(x)) of an "n/d" or integer text, in lowest terms.
+fn text_fraction(s: &str) -> Option<(i128, i128)> {
+    let s = s.trim();
+    let (n, d) = match s.split_once('/') {
+        Some((n, d)) => (
+            n.trim().parse::<i128>().ok()?,
+            d.trim().parse::<i128>().ok()?,
+        ),
+        None => (s.parse::<i128>().ok()?, 1),
+    };
+    if d == 0 {
+        return None;
+    }
+    let f = frac(n, d);
+    Some(f)
+}
+
+/// frame_durations(meta, rate): an fps filter at the video's own rate.
+pub fn frame_durations(meta: &Value, rate: f64) -> String {
+    let q = text_fraction(video(meta)["r_frame_rate"].as_str().unwrap_or(""));
+    if let Some((n, d)) = q
+        && (n as f64 / d as f64 - rate).abs() < 1e-6
+    {
+        return format!("fps={n}/{d}");
+    }
+    format!("fps={rate:.6}")
+}
+
+/// av_trim(start, None): the video and audio filters that cut from `start` to the end.
+pub fn av_trim(start: f64, end: Option<f64>, rate: f64) -> (String, String) {
+    let half = if rate != 0.0 { 0.5 / rate } else { 0.0 };
+    let vend = end
+        .map(|e| format!(":end={:.6}", e - half))
+        .unwrap_or_default();
+    let aend = end.map(|e| format!(":end={e:.6}")).unwrap_or_default();
+    (
+        format!(
+            "trim=start={:.6}{vend},setpts=PTS-{start:.6}/TB",
+            start - half
+        ),
+        format!(
+            "atrim=start={start:.6}{aend},asetpts=PTS-{start:.6}/TB,aresample=async=1:first_pts=0"
+        ),
+    )
+}
+
+/// av_clip_length(meta, fps)
+pub fn av_clip_length(meta: &Value, fps: f64) -> f64 {
+    let v = meta["video"]["duration"].as_f64().filter(|d| *d != 0.0);
+    let Some(v) = v else {
+        let path = meta["file"].as_str().unwrap_or("the input").to_string();
+        return crate::analysis::input_length(meta, &path);
+    };
+    let mut a = meta["audio"]["duration"].as_f64().filter(|d| *d != 0.0);
+    if let Some(x) = a {
+        let (v0, a0) = stream_starts(meta);
+        a = Some(x + a0 - v0);
+    }
+    if let Some(a) = a
+        && a != 0.0
+        && fps != 0.0
+        && a > v + 1.0 / fps
+    {
+        return a;
+    }
+    v
+}
+
+/// cfr_filter(meta, fps) without a seek: the fps filter on cfr_args()'s grid, or "".
+pub fn cfr_filter(meta: &Value, fps: Option<&Rate>) -> String {
+    let args = cfr_args(meta, fps);
+    if args.is_empty() {
+        return String::new();
+    }
+    format!(
+        "fps={}",
+        args[args.iter().position(|a| a == "-r").unwrap() + 1]
+    )
+}
+
+/// delivered_rate(meta): the -r cfr_args(meta) forces, or None.
+pub fn delivered_rate(meta: &Value) -> Option<f64> {
+    let args = cfr_args(meta, None);
+    args.last().and_then(|t| crate::state::parse_py_float(t))
+}
+
+/// silence_filter(rate, lead, tail)
+pub fn silence_filter(rate: Option<i64>, lead: Option<f64>, tail: Option<f64>) -> String {
+    let amounts: Vec<f64> = [lead, tail].into_iter().flatten().collect();
+    if let Some(rate) = rate.filter(|r| *r != 0) {
+        let r = rate as f64;
+        if amounts
+            .iter()
+            .any(|v| round_int(v * r) != round_int(crate::round_to(*v, 3) * r))
+        {
+            let mut parts = vec![format!("aformat=sample_rates={rate}")];
+            if let Some(l) = lead.filter(|l| *l != 0.0) {
+                parts.push(format!("adelay={}S:all=1", round_int(l * r)));
+            }
+            if let Some(t) = tail.filter(|t| *t != 0.0) {
+                parts.push(format!("apad=pad_len={}", round_int(t * r)));
+            }
+            return parts.join(",");
+        }
+    }
+    let mut parts = vec![];
+    if let Some(l) = lead {
+        parts.push(format!("adelay={}:all=1", round_int(l * 1000.0)));
+    }
+    if let Some(t) = tail {
+        parts.push(format!("apad=pad_dur={t:.3}"));
+    }
+    parts.join(",")
+}
+
+/// tpad_length(seconds, meta): how long tpad=start_duration={seconds:.3f} really pads.
+pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
+    let v = video(meta);
+    let rate = frame_rate(meta);
+    if rate == 0.0 || truthy(&v["variable_frame_rate_suspected"]) {
+        return seconds;
+    }
+    let exact = match text_fraction(v["r_frame_rate"].as_str().unwrap_or("")) {
+        Some((n, d)) if (n as f64 / d as f64 - rate).abs() <= 1e-6 => (n, d),
+        _ => limit_denominator(frac_of_f64(rate), 1001),
+    };
+    // Fraction(f"{seconds:.3f}"): thousandths, exactly
+    let text = format!("{seconds:.3}");
+    let neg = text.starts_with('-');
+    let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+    let Ok(m) = digits.parse::<i128>() else {
+        crate::state::not_ported("ffmpeg-skill", "a padding too long to count in frames");
+    };
+    let m = if neg { -m } else { m };
+    // floor(m/1000 * n/d + 1/2)
+    let (num, den) = (
+        m.checked_mul(exact.0)
+            .and_then(|x| x.checked_mul(2))
+            .and_then(|x| x.checked_add(1000 * exact.1))
+            .unwrap_or_else(|| {
+                crate::state::not_ported("ffmpeg-skill", "a padding too long to count in frames")
+            }),
+        2000 * exact.1,
+    );
+    let frames = num.div_euclid(den);
+    // float(Fraction(frames) / exact), correctly rounded
+    let q = frac(frames * exact.1, exact.0);
+    q.0 as f64 / q.1 as f64
 }

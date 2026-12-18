@@ -276,6 +276,23 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
 
 /// Parse argv as the tool's argparse would; `opts` is every option in the parser's order.
 pub fn parse(tool: &str, opts: &[Opt]) -> Parsed {
+    parse_opts(tool, opts, true, &[])
+}
+
+/// parse() for a parser with or without the positional `input`, and with options it requires
+/// (their dests): argparse's "the following arguments are required" when one is not given.
+pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str]) -> Parsed {
+    st().long_aliases = opts
+        .iter()
+        .map(|o| {
+            o.names
+                .iter()
+                .filter(|n| n.starts_with("--"))
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+        })
+        .filter(|l| l.len() > 1)
+        .collect();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // emit.neutralize() rewrites such an argument wherever a message quotes it
     let unsafe_char = |c: char| {
@@ -311,7 +328,7 @@ pub fn parse(tool: &str, opts: &[Opt]) -> Parsed {
         if only_positional || !looks_optional(&a) {
             if a == "--" && !only_positional {
                 only_positional = true;
-            } else if input.is_none() {
+            } else if input.is_none() && positional {
                 input = Some(a);
             } else {
                 unknown.push(a);
@@ -416,9 +433,26 @@ pub fn parse(tool: &str, opts: &[Opt]) -> Parsed {
         given.push(o.dest);
         i += 1;
     }
-    let Some(input) = input else {
-        usage_error(tool, "the following arguments are required: input")
-    };
+    let mut missing: Vec<String> = vec![];
+    if positional && input.is_none() {
+        missing.push("input".into());
+    }
+    for r in required {
+        if !given.contains(r) {
+            let o = opts.iter().find(|o| o.dest == *r).unwrap();
+            missing.push(display(o));
+        }
+    }
+    if !missing.is_empty() {
+        usage_error(
+            tool,
+            &format!(
+                "the following arguments are required: {}",
+                missing.join(", ")
+            ),
+        );
+    }
+    let input = input.unwrap_or_default();
     if !unknown.is_empty() {
         let mut msg = format!("unrecognized arguments: {}", unknown.join(" "));
         for u in unknown.iter().filter(|u| u.starts_with("--")) {
@@ -640,6 +674,36 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
                     );
                 }
             }
+        }
+    }
+}
+
+/// runner.refuse_unread(): an option given away from its default that this call does not read.
+pub fn refuse_unread(a: &Parsed, opts: &[Opt], reads: &[(&str, bool, &str)]) {
+    for (dest, read, need) in reads {
+        let o = opts.iter().find(|o| o.dest == *dest).unwrap();
+        let differs = match (a.get(dest), &o.default) {
+            (Val::None, Val::None) => false,
+            (Val::Float(x), Val::Float(y)) => x != y,
+            (Val::Int(x), Val::Int(y)) => x != y,
+            (Val::Str(x), Val::Str(y)) => x != y,
+            (Val::Bool(x), Val::Bool(y)) => x != y,
+            _ => true,
+        };
+        if !read && differs {
+            let flag = o.names.iter().find(|n| n.starts_with("--")).unwrap_or(dest);
+            let fix = match need.strip_prefix("with ") {
+                Some(rest) => format!("add {rest}, or leave {flag} out"),
+                None => format!("leave {flag} out"),
+            };
+            die_with(
+                "input",
+                format!("{flag} was given, and it is only read {need}: {fix}"),
+                DieOpts {
+                    hint: Some(fix.clone()),
+                    ..Default::default()
+                },
+            );
         }
     }
 }

@@ -14,11 +14,16 @@ it against ffmpeg-skill's `main` on every pull request.
 | `deinterlace` | everything but `--plan` and `--hw` (refused as not ported); the result or failure document, stderr's wrote/error/hint/warning lines, the decoded output and the files left compared | 87 of 87 |
 | `denoise` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 99 of 99 |
 | `proxy` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 98 of 98 |
+| `reverse` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 90 of 90 |
+| `pad` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 107 of 107 |
+| `straighten` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 98 of 98 |
+| `sphere` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 94 of 94 |
+| `background` | solid and gradient clips; `--transparent` (the alpha line), `--plan` and `--hw` refused as not ported; compared as `deinterlace` | 37 of 37 |
 | `cropdetect` | everything but `--plan` (refused as not ported); the result document (or the JSON printed without --json), every stderr line and the files left compared | 47 of 47 |
 | `scenes` | everything but `--beats`, `--find`/`--words`/`--nth` and `--plan` (refused as not ported): cuts, highlights and `--edl`, `--shots`, `--audio-peaks`, `--speech`, `--sheet`; compared as `cropdetect`, the sheet and EDL byte for byte | 66 of 66 |
 | `check` | the delivery rows on every platform, loudness, a silent track, `--expect-identity`, the text table; `--content`, `--levels`, `--compare`, `--expect-changed`/`--expect-audio-changed`/`--expect-removed`, `--change-grid`/`--change-floor` and `--plan` refused as not ported; compared as `cropdetect` | 68 of 68 |
 
-The three re-encoding tools share a core in the library, ported from ffmpeg-skill's `_common`:
+The re-encoding tools share a core in the library, ported from ffmpeg-skill's `_common`:
 `state` (the run's flags, commands and collector; die/refuse and the failure document), `args`
 (argparse's reading of the command line and apply_common()'s checks: shared flags spelled in full,
 --timeout's range, every number inside the range its help states, --quality, --codec prores's
@@ -32,7 +37,15 @@ document of a tool with no single output). The analysis tools add `analysis` (ru
 measurement under --timeout, recorded only when asked; picture_seek() on the file's clock; the
 squared frame of a non-square-pixel picture; mono PCM and its RMS envelope; small grey frames;
 scdet's scene cuts; the dry-run skip of a pending input; the guards of a side file a tool writes
-itself).
+itself). The small encoding tools (`reverse`, `pad`, `straighten`, `sphere`, `background`) add
+`color` (a `--color` token checked before it reaches a graph, whether a colour has chroma, and
+drawn_chain()/rgb_island(): a drawn colour landing in the BT.709 the output is tagged with), the
+time grammar (parse_time/time_arg, without the SMPTE hint, which needs a probed source timecode),
+the frame and sound helpers (stream_starts, av_trim, av_clip_length, frame_durations, tpad_length,
+silence_filter, cfr_filter, delivered_rate), with_mapped_chapters()/declare_time_map() (chapters
+moved onto the output's clock through an ffmetadata side file written when the command runs),
+the BT.709 conversion folded into a -filter_complex, and typed_spellings() (a failure names an
+option the way the caller typed it).
 
 Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw`, the variables
 `FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_STAGE`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,

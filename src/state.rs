@@ -54,6 +54,14 @@ pub struct State {
     pub stream_copy_outputs: HashSet<String>,
     pub encoded_media: bool,
     pub locks: Vec<String>,
+    /// how a tool that changed the output's length moved its chapters (declare_time_map)
+    pub time_mapped: Option<String>,
+    /// (path, body) of a side file a command reads, written when that command runs
+    pub pending_files: Vec<(String, String)>,
+    /// the private directory those files go in, removed when the run ends
+    pub text_tmpdir: Option<String>,
+    /// the long spellings of each parser option that has several (typed_spellings)
+    pub long_aliases: Vec<Vec<String>>,
 }
 
 impl Default for State {
@@ -88,6 +96,10 @@ impl Default for State {
             stream_copy_outputs: HashSet::new(),
             encoded_media: false,
             locks: vec![],
+            time_mapped: None,
+            pending_files: vec![],
+            text_tmpdir: None,
+            long_aliases: vec![],
         }
     }
 }
@@ -257,8 +269,9 @@ pub fn merge_collector(doc: &mut Map<String, Value>) {
 
 /// End the run (emit.die): "error: ..." and "hint: ..." on stderr, under --json the failure
 /// document on stdout, exit code 1 unless `opts.code` says otherwise.
-pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
-    let msg = msg.into();
+pub fn die_with(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> ! {
+    let msg = typed_spellings(&msg.into());
+    opts.hint = opts.hint.map(|h| typed_spellings(&h));
     let code = opts.code.unwrap_or(1);
     eprintln!("error: {msg}");
     if let Some(h) = &opts.hint {
@@ -299,6 +312,8 @@ pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
         merge_collector(&mut doc);
         println!("{}", pretty(&Value::Object(doc)));
     }
+    remove_temp_dirs();
+    crate::runner::release_locks();
     std::process::exit(code)
 }
 
@@ -395,9 +410,67 @@ pub fn info(msg: &str) {
     }
 }
 
+/// Remove the run's private temp directory (Python removes it at exit).
+pub fn remove_temp_dirs() {
+    let dir = st().text_tmpdir.take();
+    if let Some(d) = dir {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
 /// A behaviour this port does not have yet: refused (exit 2), never ignored.
 pub fn not_ported(tool: &str, what: &str) -> ! {
+    remove_temp_dirs();
     eprintln!("usage: {tool} [options] input");
     eprintln!("{tool}: error: {what} is not ported to Rust yet");
     std::process::exit(2)
+}
+
+fn is_word_or_dash(c: Option<char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-')
+}
+
+/// emit.typed_spellings(): an option with several long spellings is named, in a message, the way
+/// the caller typed it (every other spelling of it, as a whole word, replaced by the typed one).
+pub fn typed_spellings(text: &str) -> String {
+    let aliases = st().long_aliases.clone();
+    let argv: Vec<String> = std::env::args()
+        .skip(1)
+        .map(|x| x.split('=').next().unwrap_or("").to_string())
+        .collect();
+    let mut text = text.to_string();
+    for longs in aliases {
+        let Some(typed) = longs.iter().find(|o| argv.contains(o)) else {
+            continue;
+        };
+        let others: Vec<&String> = longs.iter().filter(|o| *o != typed).collect();
+        let mut out = String::new();
+        let mut i = 0;
+        let mut prev: Option<char> = None;
+        while i < text.len() {
+            let rest = &text[i..];
+            let hit = if is_word_or_dash(prev) {
+                None
+            } else {
+                others.iter().find(|o| {
+                    rest.starts_with(o.as_str()) && !is_word_or_dash(rest[o.len()..].chars().next())
+                })
+            };
+            match hit {
+                Some(o) => {
+                    out.push_str(typed);
+                    i += o.len();
+                    prev = o.chars().last();
+                }
+                None => {
+                    let c = rest.chars().next().unwrap();
+                    out.push(c);
+                    i += c.len_utf8();
+                    prev = Some(c);
+                }
+            }
+        }
+        text = out;
+    }
+    text
 }
