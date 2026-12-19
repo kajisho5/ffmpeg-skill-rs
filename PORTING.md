@@ -71,8 +71,8 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `waveform` | 503 | not started |
 | `sync` | 508 | not started |
 | `color` | 698 | not started |
-| `overlay` | 774 | not started |
-| `graphics` | 932 | not started |
+| `overlay` | 774 | ported (`--plan`, `--hw`, `--keep-alpha`, `--text` with a character outside printable ASCII, multi-line `--text` on FFmpeg 8.0/8.0.1/8.1.0, a pixel `--position` past 15 digits refused): 204 cases |
+| `graphics` | 932 | ported (`--plan`, `--hw`, `--keep-alpha`, the libass route (`--text-render ass`, and an auto run's multi-line text on FFmpeg 8.0/8.0.1/8.1.0), template text with a character outside printable ASCII, a Vietnamese `--lang` without a font file refused): 187 cases |
 | `check` | 982 | partial (`--content`, `--levels`, `--compare`, `--expect-changed`, `--expect-audio-changed`, `--expect-removed`, `--change-grid`, `--change-floor`, `--plan` refused): 68 cases |
 | `fit` | 1001 | not started |
 | `silence` | 1004 | not started |

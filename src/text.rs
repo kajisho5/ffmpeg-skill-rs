@@ -1,0 +1,784 @@
+//! What graphics and overlay share for the text they draw (ffmpeg-skill's _common.wrap,
+//! _common.fonts and _common.drawtext), for text in printable ASCII: the per-character advance
+//! table, the phrase/measured line breaker, the font choice a result reports, the font-file and
+//! language checks, and the FFmpeg releases whose drawtext draws a box at each line break.
+//!
+//! The per-script tables (CJK, Thai, Indic, Arabic), the emoji clusters and the font-by-script
+//! lookup are not ported: a tool refuses text outside printable ASCII before it reaches here.
+
+use crate::py::{repr, text_width_em_ascii};
+use crate::state::{DieOpts, die_with, record_fallback, st};
+use serde_json::{Value, json};
+
+/// Every character printable ASCII (what this port measures and wraps).
+pub fn is_printable_ascii(text: &str) -> bool {
+    text.chars().all(|c| (' '..='~').contains(&c))
+}
+
+/// text_width_em(text) for printable ASCII (and the line breaks a wrap put in, which are never
+/// measured: callers split on them first).
+pub fn width_em(text: &str) -> f64 {
+    text_width_em_ascii(text).unwrap_or_else(|| {
+        crate::state::not_ported("ffmpeg-skill", "measuring text outside printable ASCII")
+    })
+}
+
+pub const SAFE_WIDTH_FRACTION: f64 = 0.9;
+const ORPHAN_MIN_EM: f64 = 1.1;
+const PENALTY_FORBIDDEN: f64 = 1.0;
+const PENALTY_FUNCTION_WORD: f64 = 0.8;
+const PENALTY_NEUTRAL: f64 = 0.5;
+const PENALTY_FUNCTION_WORD_START: f64 = 0.2;
+
+const FW_EN: &[&str] = &[
+    "a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "by", "from", "and", "or", "as",
+    "is", "it", "its", "this", "that", "into", "than", "but", "so",
+];
+const FW_ES: &[&str] = &[
+    "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al", "en", "con", "por",
+    "para", "y", "o", "que", "su", "sus", "lo", "se", "es",
+];
+const FW_PT: &[&str] = &[
+    "o", "a", "os", "as", "um", "uma", "de", "do", "da", "dos", "das", "em", "no", "na", "nos",
+    "nas", "com", "por", "para", "e", "que", "se", "ao", "aos",
+];
+const FW_FR: &[&str] = &[
+    "le", "la", "les", "un", "une", "de", "du", "des", "à", "au", "aux", "en", "dans", "et", "ou",
+    "que", "qui", "ce", "ces", "son", "sa", "ses", "par", "pour", "avec", "sur",
+];
+const FW_DE: &[&str] = &[
+    "der", "die", "das", "ein", "eine", "einen", "einem", "einer", "den", "dem", "des", "zu", "in",
+    "im", "auf", "mit", "und", "oder", "von", "vom", "für", "aus", "an",
+];
+const FW_IT: &[&str] = &[
+    "il", "lo", "la", "i", "gli", "le", "un", "una", "uno", "di", "del", "della", "da", "in",
+    "nel", "con", "per", "e", "che", "su", "al", "ai",
+];
+
+fn function_word(word: &str, lang: Option<&str>) -> bool {
+    let key = lang.unwrap_or("").trim().to_lowercase().replace('_', "-");
+    let key = key.split('-').next().unwrap_or("");
+    let sets: Vec<&[&str]> = match key {
+        "en" => vec![FW_EN],
+        "es" => vec![FW_ES],
+        "pt" => vec![FW_PT],
+        "fr" => vec![FW_FR],
+        "de" => vec![FW_DE],
+        "it" => vec![FW_IT],
+        _ => vec![FW_EN, FW_ES, FW_PT, FW_FR, FW_DE, FW_IT],
+    };
+    sets.iter().any(|s| s.contains(&word))
+}
+
+type Atom = (String, bool);
+
+/// _atoms(line) for ASCII: one atom per whitespace-delimited word, with whether a space stood
+/// before it.
+fn atoms(line: &str) -> Vec<Atom> {
+    let mut out = vec![];
+    let mut word = String::new();
+    let (mut spaced, mut pending) = (false, false);
+    for ch in line.chars() {
+        if ch.is_ascii_whitespace() {
+            if !word.is_empty() {
+                out.push((std::mem::take(&mut word), spaced));
+            }
+            pending = true;
+        } else {
+            if word.is_empty() {
+                spaced = pending;
+                pending = false;
+            }
+            word.push(ch);
+        }
+    }
+    if !word.is_empty() {
+        out.push((word, spaced));
+    }
+    out
+}
+
+fn split_hyphens(atoms: Vec<Atom>) -> Vec<Atom> {
+    let mut out = vec![];
+    for (atom, spaced) in atoms {
+        let chars: Vec<char> = atom.chars().collect();
+        if chars.len() < 3 || !chars[1..chars.len() - 1].contains(&'-') {
+            out.push((atom, spaced));
+            continue;
+        }
+        let mut piece = String::new();
+        let mut first = true;
+        for (i, ch) in chars.iter().enumerate() {
+            piece.push(*ch);
+            if *ch == '-' && 0 < i && i < chars.len() - 1 {
+                out.push((
+                    std::mem::take(&mut piece),
+                    if first { spaced } else { false },
+                ));
+                first = false;
+            }
+        }
+        if !piece.is_empty() {
+            out.push((piece, if first { spaced } else { false }));
+        }
+    }
+    out
+}
+
+fn slice_atom(atom: &str, max_em: f64) -> Vec<String> {
+    let mut pieces: Vec<String> = vec![];
+    let mut rest: Vec<char> = atom.chars().collect();
+    loop {
+        let mut cut = 0;
+        let mut all_fit = true;
+        for end in 1..=rest.len() {
+            let prefix: String = rest[..end].iter().collect();
+            if width_em(&prefix) > max_em {
+                all_fit = false;
+                break;
+            }
+            if 1 < end && end < rest.len() && rest[end - 1] == '-' {
+                cut = end;
+            }
+        }
+        if all_fit {
+            pieces.push(rest.iter().collect());
+            return pieces;
+        }
+        if cut == 0 {
+            break;
+        }
+        pieces.push(rest[..cut].iter().collect());
+        rest = rest[cut..].to_vec();
+    }
+    let mut cur = String::new();
+    for ch in rest {
+        let mut candidate = cur.clone();
+        candidate.push(ch);
+        if !cur.is_empty() && width_em(&candidate) > max_em {
+            pieces.push(std::mem::take(&mut cur));
+            cur = ch.to_string();
+        } else {
+            cur = candidate;
+        }
+    }
+    if !cur.is_empty() {
+        pieces.push(cur);
+    }
+    if pieces.is_empty() {
+        vec![atom.to_string()]
+    } else {
+        pieces
+    }
+}
+
+fn join(left: &str, atom: &str, spaced: bool) -> String {
+    if left.is_empty() {
+        return atom.to_string();
+    }
+    format!("{left}{}{atom}", if spaced { " " } else { "" })
+}
+
+fn joined(atoms: &[Atom]) -> String {
+    let mut s = String::new();
+    for (a, sp) in atoms {
+        s = join(&s, a, *sp);
+    }
+    s
+}
+
+fn is_weak_line(line: &str) -> bool {
+    let stripped = line.trim_matches(|c: char| c.is_ascii_whitespace());
+    if stripped.is_empty() {
+        return true;
+    }
+    let n = stripped.chars().count();
+    if n == 1 && width_em(stripped) < ORPHAN_MIN_EM {
+        return true;
+    }
+    // unicodedata.category(c)[0] in "NPS": in printable ASCII, a digit or any non-letter
+    if n <= 2 && stripped.chars().all(|c| !c.is_ascii_alphabetic()) {
+        return true;
+    }
+    false
+}
+
+fn bare_word(atom: &str) -> String {
+    let s: String = atom
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic() || *c == '\'')
+        .collect();
+    s.trim_matches('\'').to_lowercase()
+}
+
+fn cut_penalty(atoms: &[Atom], cut: usize, lang: Option<&str>) -> f64 {
+    let prev = &atoms[cut - 1].0;
+    let next = &atoms[cut].0;
+    if prev.is_empty() || next.is_empty() {
+        return PENALTY_NEUTRAL;
+    }
+    if atoms[cut].1 {
+        if next.chars().all(|c| !c.is_ascii_alphanumeric()) {
+            return PENALTY_FORBIDDEN;
+        }
+        if function_word(&bare_word(prev), lang) {
+            return PENALTY_FUNCTION_WORD;
+        }
+        if function_word(&bare_word(next), lang) {
+            return PENALTY_FUNCTION_WORD_START;
+        }
+        return PENALTY_NEUTRAL;
+    }
+    // a hyphen, or two Latin characters: break_penalty() has nothing to say about either
+    PENALTY_NEUTRAL
+}
+
+fn best_break(atoms: &[Atom], max_em: f64, lang: Option<&str>) -> Option<usize> {
+    let mut best: Option<((f64, f64, f64), usize)> = None;
+    for cut in 1..atoms.len() {
+        let a = joined(&atoms[..cut]);
+        let b = joined(&atoms[cut..]);
+        let (wa, wb) = (width_em(&a), width_em(&b));
+        if wa.max(wb) > max_em {
+            continue;
+        }
+        if is_weak_line(&a) || is_weak_line(&b) {
+            continue;
+        }
+        let key = (cut_penalty(atoms, cut, lang), wa.max(wb), (wa - wb).abs());
+        let better = match &best {
+            None => true,
+            Some((k, _)) => key.partial_cmp(k) == Some(std::cmp::Ordering::Less),
+        };
+        if better {
+            best = Some((key, cut));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+fn fix_orphans(lines: &[String], max_em: f64, gaps: &mut [bool]) -> Vec<String> {
+    let mut lines = lines.to_vec();
+    for _ in 0..lines.len() {
+        if lines.len() < 2 {
+            break;
+        }
+        let n = lines.len();
+        let tail = atoms(&lines[n - 1]);
+        if tail.len() != 1 || width_em(&lines[n - 1]) >= ORPHAN_MIN_EM {
+            break;
+        }
+        let prev = atoms(&lines[n - 2]);
+        if prev.len() < 2 {
+            break;
+        }
+        let (moved, spaced) = prev[prev.len() - 1].clone();
+        let new_prev = joined(&prev[..prev.len() - 1]);
+        let new_last = join(&moved, &tail[0].0, gaps[gaps.len() - 1]);
+        if width_em(&new_last) > max_em || width_em(&new_prev) < ORPHAN_MIN_EM {
+            break;
+        }
+        lines[n - 2] = new_prev;
+        lines[n - 1] = new_last;
+        let k = gaps.len() - 1;
+        gaps[k] = spaced;
+    }
+    lines
+}
+
+fn fix_weak_lines(lines: &[String], max_em: f64, gaps: &mut [bool]) -> Vec<String> {
+    let mut lines = lines.to_vec();
+    for i in (1..lines.len()).rev() {
+        for _ in 0..lines.len() {
+            if !is_weak_line(&lines[i]) {
+                break;
+            }
+            let prev = atoms(&lines[i - 1]);
+            if prev.len() < 2 {
+                break;
+            }
+            let (moved, spaced) = prev[prev.len() - 1].clone();
+            let new_prev = joined(&prev[..prev.len() - 1]);
+            let new_last = join(&moved, &lines[i], gaps[i - 1]);
+            if width_em(&new_last) > max_em
+                || is_weak_line(&new_prev)
+                || width_em(&new_prev) < ORPHAN_MIN_EM
+            {
+                break;
+            }
+            lines[i - 1] = new_prev;
+            lines[i] = new_last;
+            gaps[i - 1] = spaced;
+        }
+    }
+    lines
+}
+
+fn rebalance(lines: &[String], max_em: f64, gaps: &mut [bool]) -> Vec<String> {
+    if lines.len() < 2 {
+        return lines.to_vec();
+    }
+    let mut out = lines.to_vec();
+    for i in 0..out.len() - 1 {
+        let (first, second) = (out[i].clone(), out[i + 1].clone());
+        let mut tail = atoms(&second);
+        if !tail.is_empty() {
+            tail[0].1 = gaps[i];
+        }
+        let mut all = atoms(&first);
+        all.extend(tail);
+        if all.is_empty() {
+            continue;
+        }
+        let mut best: Option<((f64, f64), String, String, bool)> = None;
+        for cut in 1..all.len() {
+            if !all[cut].1 {
+                continue;
+            }
+            if all[cut].0.chars().all(|c| !c.is_ascii_alphanumeric()) {
+                continue;
+            }
+            let a = joined(&all[..cut]);
+            let b = joined(&all[cut..]);
+            let (wa, wb) = (width_em(&a), width_em(&b));
+            if wa.max(wb) > max_em {
+                continue;
+            }
+            let key = (wa.max(wb), (wa - wb).abs());
+            let better = match &best {
+                None => true,
+                Some((k, ..)) => key.partial_cmp(k) == Some(std::cmp::Ordering::Less),
+            };
+            if better {
+                best = Some((key, a, b, all[cut].1));
+            }
+        }
+        if let Some((_, a, b, sp)) = best {
+            out[i] = a;
+            out[i + 1] = b;
+            gaps[i] = sp;
+        }
+    }
+    out
+}
+
+fn rebalance_phrase(
+    lines: &[String],
+    max_em: f64,
+    lang: Option<&str>,
+    gaps: &mut [bool],
+) -> Vec<String> {
+    if lines.len() < 2 {
+        return lines.to_vec();
+    }
+    let mut out = lines.to_vec();
+    for i in 0..out.len() - 1 {
+        let (first, second) = (out[i].clone(), out[i + 1].clone());
+        let mut tail = atoms(&second);
+        if !tail.is_empty() {
+            tail[0].1 = gaps[i];
+        }
+        let mut all = atoms(&first);
+        all.extend(tail);
+        let all = split_hyphens(all);
+        if all.len() < 2 {
+            continue;
+        }
+        let Some(cut) = best_break(&all, max_em, lang) else {
+            continue;
+        };
+        out[i] = joined(&all[..cut]);
+        out[i + 1] = joined(&all[cut..]);
+        gaps[i] = all[cut].1;
+    }
+    out
+}
+
+fn greedy_chunks(
+    raw: &str,
+    max_em: f64,
+    slice_overlong: bool,
+    sliced: &mut Vec<usize>,
+    gaps: &mut Vec<bool>,
+) -> Vec<String> {
+    let mut chunk: Vec<String> = vec![];
+    let mut breaks: Vec<bool> = vec![];
+    let emit = |chunk: &mut Vec<String>, breaks: &mut Vec<bool>, line: String, gap: bool| {
+        if !chunk.is_empty() {
+            breaks.push(gap);
+        }
+        chunk.push(line);
+    };
+    let mut start_line = |chunk: &mut Vec<String>,
+                          breaks: &mut Vec<bool>,
+                          atom: &str,
+                          spaced: bool|
+     -> (String, bool) {
+        if slice_overlong && width_em(atom) > max_em {
+            let pieces = slice_atom(atom, max_em);
+            if pieces.len() > 1 {
+                sliced.push(pieces.len() - 1);
+                emit(chunk, breaks, pieces[0].clone(), spaced);
+                for p in &pieces[1..pieces.len() - 1] {
+                    emit(chunk, breaks, p.clone(), false);
+                }
+                return (pieces[pieces.len() - 1].clone(), false);
+            }
+        }
+        (atom.to_string(), spaced)
+    };
+    let mut current = String::new();
+    let mut current_gap = false;
+    for (atom, spaced) in atoms(raw) {
+        if current.is_empty() {
+            (current, current_gap) = start_line(&mut chunk, &mut breaks, &atom, spaced);
+            continue;
+        }
+        let candidate = join(&current, &atom, spaced);
+        if width_em(&candidate) > max_em {
+            let line = std::mem::take(&mut current);
+            emit(&mut chunk, &mut breaks, line, current_gap);
+            (current, current_gap) = start_line(&mut chunk, &mut breaks, &atom, spaced);
+        } else {
+            current = candidate;
+        }
+    }
+    if !current.is_empty() {
+        emit(&mut chunk, &mut breaks, current, current_gap);
+    }
+    *gaps = breaks;
+    chunk
+}
+
+fn balance(
+    chunk: Vec<String>,
+    max_em: f64,
+    mode: &str,
+    lang: Option<&str>,
+    gaps: &[bool],
+) -> Vec<String> {
+    if chunk.len() < 2 {
+        return chunk;
+    }
+    let mut gaps = gaps.to_vec();
+    let (fixed, rebalanced) = if mode == "measured" {
+        let fixed = fix_orphans(&chunk, max_em, &mut gaps);
+        let mut copy = gaps.clone();
+        let rebalanced = rebalance(&fixed, max_em, &mut copy);
+        (fixed, rebalanced)
+    } else {
+        let fixed = fix_orphans(&chunk, max_em, &mut gaps);
+        let fixed = fix_weak_lines(&fixed, max_em, &mut gaps);
+        let mut later = gaps.clone();
+        let rebalanced = rebalance_phrase(&fixed, max_em, lang, &mut later);
+        let rebalanced = fix_weak_lines(&rebalanced, max_em, &mut later);
+        (fixed, rebalanced)
+    };
+    if rebalanced.len() == chunk.len() {
+        return rebalanced;
+    }
+    if fixed.len() == chunk.len() {
+        fixed
+    } else {
+        chunk
+    }
+}
+
+/// wrap_text(text, max_em, mode=, lang=, slice_overlong=, sliced=) for printable ASCII text.
+pub fn wrap_text(
+    text: &str,
+    max_em: f64,
+    mode: &str,
+    lang: Option<&str>,
+    slice_overlong: bool,
+    sliced: &mut Vec<usize>,
+) -> Vec<String> {
+    let mut lines = vec![];
+    for raw in text.split('\n') {
+        if raw
+            .trim_matches(|c: char| c.is_ascii_whitespace())
+            .is_empty()
+        {
+            continue;
+        }
+        let mut gaps = vec![];
+        let chunk = greedy_chunks(raw, max_em, slice_overlong, sliced, &mut gaps);
+        lines.extend(balance(chunk, max_em, mode, lang, &gaps));
+    }
+    if lines.is_empty() {
+        vec![text.to_string()]
+    } else {
+        lines
+    }
+}
+
+/// str.strip() is empty: the text is nothing but whitespace.
+pub fn is_blank(text: &str) -> bool {
+    text.chars().all(char::is_whitespace)
+}
+
+// ---- fonts -----------------------------------------------------------------------------------
+
+/// fonts.font_choice(asked, font_file=) for Latin text (no font picked by script).
+pub fn font_choice(asked: &str, font_file: Option<&str>) -> Value {
+    if let Some(f) = font_file {
+        return json!({"asked": f, "file": f, "family": null, "how": "font_file", "substituted": false});
+    }
+    match crate::analysis::resolve_font(asked) {
+        None => {
+            json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
+        }
+        Some((file, family, substituted)) => json!({"asked": asked, "file": file,
+            "family": family, "how": "resolved", "substituted": substituted, "via": "fc-match"}),
+    }
+}
+
+/// fonts.record_font_choice(choice): a substituted font recorded as a fallback.
+pub fn record_font_choice(choice: &Value) {
+    if choice["substituted"] == true {
+        record_fallback(
+            &format!(
+                "font: '{}' is not installed here; drawing with {} ({}) instead",
+                crate::py::py_str(&choice["asked"]),
+                choice["family"]
+                    .as_str()
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or("?"),
+                crate::py::py_str(&choice["file"])
+            ),
+            "font_substituted",
+            vec![
+                ("asked", choice["asked"].clone()),
+                ("file", choice["file"].clone()),
+                ("family", choice["family"].clone()),
+                ("via", choice["via"].clone()),
+            ],
+        );
+    }
+}
+
+/// drawtext_fontfile(path) off Windows.
+pub fn drawtext_fontfile(path: &str) -> String {
+    format!("fontfile={}", crate::decision::escape_filter_path(path))
+}
+
+/// repr() of a bytes value, as Python prints b'...'.
+pub fn bytes_repr(b: &[u8]) -> String {
+    let q = if b.contains(&b'\'') && !b.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut s = format!("b{q}");
+    for &c in b {
+        match c {
+            b'\\' => s.push_str("\\\\"),
+            b'\t' => s.push_str("\\t"),
+            b'\n' => s.push_str("\\n"),
+            b'\r' => s.push_str("\\r"),
+            c if c as char == q => {
+                s.push('\\');
+                s.push(q);
+            }
+            0x20..=0x7e => s.push(c as char),
+            c => s.push_str(&format!("\\x{c:02x}")),
+        }
+    }
+    s.push(q);
+    s
+}
+
+const FONT_MAGIC: [&[u8]; 12] = [
+    b"\x00\x01\x00\x00",
+    b"OTTO",
+    b"true",
+    b"typ1",
+    b"ttcf",
+    b"wOFF",
+    b"wOF2",
+    b"%!PS-AdobeFont",
+    b"%!FontType1",
+    b"\x80\x01",
+    b"STARTFONT",
+    b"\x01fcp",
+];
+
+/// fonts.require_font_file(path, label): a font file that is there and starts like a font.
+pub fn require_font_file(path: &str, label: &str) {
+    let input = |msg: String, hint: Option<String>| -> ! {
+        die_with(
+            "input",
+            msg,
+            DieOpts {
+                hint,
+                ..Default::default()
+            },
+        )
+    };
+    if !std::path::Path::new(path).is_file() {
+        input(format!("{label} {path}: no such file"), None);
+    }
+    let head: Vec<u8> = match std::fs::File::open(path) {
+        Ok(f) => {
+            use std::io::Read;
+            let mut buf = vec![];
+            let _ = f.take(16).read_to_end(&mut buf);
+            buf
+        }
+        Err(e) => {
+            let text = e.to_string();
+            let msg = text.split(" (os error").next().unwrap_or(&text).to_string();
+            input(format!("{label} {path} cannot be read: {msg}"), None)
+        }
+    };
+    let lower = path.to_lowercase();
+    if FONT_MAGIC.iter().any(|m| head.starts_with(m))
+        || lower.ends_with(".dfont")
+        || (lower.ends_with(".pcf.gz") && head.starts_with(b"\x1f\x8b"))
+    {
+        return;
+    }
+    input(
+        format!(
+            "{label} {path} is not a font file (it starts with {}, which no TrueType, OpenType, WOFF, Type 1, BDF or PCF font does): drawing with it would fall back to another face without a word",
+            bytes_repr(&head[..head.len().min(8)])
+        ),
+        Some(
+            "name a .ttf, .otf or .ttc file (fc-list lists the installed ones), or --font FAMILY"
+                .into(),
+        ),
+    );
+}
+
+/// runner.refuse_bad_lang(value, flag): a font/line-break language hint (LANG_HINT_RE).
+pub fn refuse_bad_lang(value: Option<&str>, flag: &str) {
+    let Some(v) = value.filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let ok = (|| {
+        let b = v.as_bytes();
+        let head = b.iter().take_while(|c| c.is_ascii_alphabetic()).count();
+        if !(2..=3).contains(&head) {
+            return false;
+        }
+        let mut i = head;
+        while i < b.len() {
+            if b[i] != b'-' && b[i] != b'_' {
+                return false;
+            }
+            let n = b[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .count();
+            if !(2..=8).contains(&n) {
+                // a longer run is fine only when it splits into groups: it cannot, no separator
+                return false;
+            }
+            i += 1 + n;
+        }
+        true
+    })();
+    if !ok {
+        die_with(
+            "input",
+            format!(
+                "{flag}: '{v}' is not a language code (two or three letters, optionally with a region, e.g. en, ja, pt-BR, ja_JP)"
+            ),
+            DieOpts::default(),
+        );
+    }
+}
+
+/// The language tag a font pick reads Vietnamese from (fonts.script_font_for_text's `tag`).
+pub fn lang_is_vietnamese(lang: Option<&str>) -> bool {
+    let tag = lang.unwrap_or("").trim().to_lowercase().replace('_', "-");
+    let tag = tag.split('-').next().unwrap_or("");
+    tag == "vi" || tag == "vie"
+}
+
+/// ffmpeg_release(): (major, minor, patch) of a tagged release, None for a git/vendor build.
+pub fn ffmpeg_release() -> Option<(i64, i64, i64)> {
+    let exe = crate::runner::which("ffprobe")?;
+    let out = crate::runner::capture_plain(
+        &[exe, "-version".into()],
+        Some(crate::runner::probe_limit()),
+        false,
+    )?;
+    let i = out.stdout.find("ffprobe version")?;
+    let rest = out.stdout[i + "ffprobe version".len()..].trim_start_matches([' ', '\t']);
+    if rest.len() == out.stdout[i + "ffprobe version".len()..].len() {
+        return None; // \s+ needs one
+    }
+    let rest = rest.strip_prefix('n').unwrap_or(rest);
+    let num = |s: &str| -> Option<(i64, usize)> {
+        let d: String = s.chars().take_while(char::is_ascii_digit).collect();
+        Some((d.parse().ok()?, d.len()))
+    };
+    let (major, n1) = num(rest)?;
+    let rest = rest[n1..].strip_prefix('.')?;
+    let (minor, n2) = num(rest)?;
+    let rest = &rest[n2..];
+    let patch = rest
+        .strip_prefix('.')
+        .and_then(num)
+        .map(|p| p.0)
+        .unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+/// drawtext_draws_newline_glyph(): 8.0, 8.0.1 and 8.1.0 draw a box at each line break.
+pub fn drawtext_draws_newline_glyph() -> bool {
+    matches!(ffmpeg_release(), Some((8, 0, 0) | (8, 0, 1) | (8, 1, 0)))
+}
+
+/// is_multiline(text): draws as more than one line.
+pub fn is_multiline(text: &str) -> bool {
+    let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
+    cleaned.trim_end_matches('\n').contains('\n')
+}
+
+/// Any drawtext textfile this run registered holds more than one line (_DRAWTEXT_PENDING).
+pub fn pending_multiline() -> bool {
+    st().pending_files
+        .iter()
+        .any(|(_, body)| is_multiline(body))
+}
+
+pub const EMOJI_ASSET_HINT: &str = "point --emoji-assets at a directory of PNGs named by code point (1f389.png): twemoji/assets/72x72 (Twemoji, CC-BY 4.0) or noto-emoji/png/128 (Noto Emoji, OFL/Apache-2.0) are the two people already have. The skill has no network at runtime, so the assets must already exist on this machine -- nothing is ever downloaded";
+
+/// emoji.resolve_emoji_assets(flag, None, brand): the first directory named, refused when it is
+/// not one.
+pub fn resolve_emoji_assets(flag: Option<&str>, brand: Option<&Value>) -> Option<String> {
+    let b = brand.cloned().unwrap_or(Value::Null);
+    let styles = &b["styles"]["caption"];
+    let env = std::env::var("FFMPEG_SKILL_EMOJI_ASSETS").ok();
+    let candidates: Vec<(Value, &str)> = vec![
+        (json!(flag), "--emoji-assets"),
+        (
+            styles["emoji_assets"].clone(),
+            "brand.json styles.caption.emoji_assets",
+        ),
+        (b["emoji_assets"].clone(), "brand.json emoji_assets"),
+        (json!(env), "FFMPEG_SKILL_EMOJI_ASSETS"),
+    ];
+    for (value, wher) in candidates {
+        if !crate::decision::truthy(&value) {
+            continue;
+        }
+        let text = crate::py::py_str(&value);
+        if !std::path::Path::new(&text).is_dir() {
+            die_with(
+                "input",
+                format!("{wher}: {text} is not a readable directory -- {EMOJI_ASSET_HINT}"),
+                DieOpts::default(),
+            );
+        }
+        return Some(text);
+    }
+    None
+}
+
+/// repr() for a message (kept here so the tools need not import py for it).
+pub fn quoted(s: &str) -> String {
+    repr(s)
+}
