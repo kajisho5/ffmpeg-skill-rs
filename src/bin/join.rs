@@ -25,8 +25,8 @@ use ffskill::decision::{
 };
 use ffskill::emit::emit;
 use ffskill::mixing::{
-    fraction_of, is_audio_output, measured_level_dbfs, path_denied, place_output_move, round_frac,
-    sibling_temp, signatures_match, stream_signature,
+    fraction_of, is_audio_output, measured_level_dbfs, path_denied, round_frac, signatures_match,
+    stream_signature,
 };
 use ffskill::probe::{Role, probe};
 use ffskill::py::{g, py_str, repr, round_int};
@@ -36,6 +36,7 @@ use ffskill::runner::{
     refuse_output_is_input, refuse_unwritten_output, remove_temp_dir, require_tool, run_ffmpeg,
     run_quiet,
 };
+use ffskill::runner::{place_output_move, sibling_temp};
 use ffskill::state::{DieOpts, die, die_with, info, note, refuse, st, warn};
 use serde_json::{Map, Value, json};
 

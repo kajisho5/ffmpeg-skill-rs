@@ -9,11 +9,15 @@ use std::process::{Command, exit};
 
 pub mod analysis;
 pub mod args;
+pub mod brand;
+pub mod captions;
 pub mod color;
+pub mod cutting;
 pub mod decision;
 pub mod emit;
 pub mod eq;
 pub mod fitting;
+pub mod layers;
 pub mod levels;
 pub mod mixing;
 pub mod platforms;
@@ -22,6 +26,7 @@ pub mod py;
 pub mod runner;
 pub mod silence_plan;
 pub mod state;
+pub mod text;
 pub mod xcorr;
 
 /// A refusal or failure, as ffmpeg-skill's die()/refuse() report it: "error: ..." and "hint: ..."

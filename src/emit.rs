@@ -683,6 +683,15 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
             if (tool == "export" || tool == "render") && (has("picture") || has("stage_pictures")) {
                 list.push("subject_framing");
             }
+            // #547: a measured box of what was drawn takes rendered_placement off the list
+            let measured = extra
+                .iter()
+                .any(|(k, v)| k == "placement" && truthy(&v["measured"]));
+            let list: Vec<&str> = list
+                .iter()
+                .copied()
+                .filter(|p| !(measured && *p == "rendered_placement"))
+                .collect();
             doc.insert("unverified".into(), json!(list));
         }
     }

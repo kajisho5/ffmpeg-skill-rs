@@ -73,8 +73,8 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `waveform` | 503 | partial (`--title`, `--srt`, `--text` (the graphics.py and caption.py stages), `--brand`, `--plan`, `--hw` refused): 159 cases |
 | `sync` | 508 | ported (`--plan`, `--hw` refused): 82 cases |
 | `color` | 698 | partial (`--keep-alpha`, a source with an alpha plane on a re-encode outside `--dry-run`, a `LUT_3D_SIZE` of more than twelve digits, `--plan`, `--hw` refused): 163 cases |
-| `overlay` | 774 | not started |
-| `graphics` | 932 | not started |
+| `overlay` | 774 | ported (`--plan`, `--hw`, `--keep-alpha`, `--text` with a character outside printable ASCII, a pixel `--position` past 15 digits refused): 199 cases |
+| `graphics` | 932 | ported (`--plan`, `--hw`, `--keep-alpha`, template text with a character outside printable ASCII, a Vietnamese `--lang` without a font file refused): 202 cases |
 | `check` | 982 | partial (`--content`, `--levels`, `--compare`, `--expect-changed`, `--expect-audio-changed`, `--expect-removed`, `--change-grid`, `--change-floor`, `--plan` refused): 68 cases |
 | `fit` | 1001 | ported (`--plan`, `--hw`, a `--crop-path` file that is not valid JSON or cannot be read for a reason but permission, a `--crop-path` number past 9e15, an aspect side or a centred `--rect` box of more than 30 digits refused): 255 cases |
 | `silence` | 1004 | partial (`--filler` and the sentence flags with word timings to read, `--transcribe`, the pacing profiles `--profile`/`--protect-ranges`/`--extract-profile`/`--references`, `--plan`, `--hw` refused): 229 cases |
@@ -82,6 +82,6 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `export` | 1119 | ported (`--plan`, `--hw`, a VideoToolbox line in place of a missing libx264/libx265 refused): 210 cases |
 | `audio` | 1233 | ported (`--plan`, an `--eq-file` or `--gain-envelope` file that cannot be read or is not JSON serde reads refused): 276 cases |
 | `batch` | 1416 | not started |
-| `cut` | 2227 | partial (one-span stream copy): 21 cases |
-| `caption` | 2239 | not started |
+| `cut` | 2227 | partial (`--smart`, `--snap beats`, `--words`/`--word-segments`, `--audition`, `--plan`, `--hw` refused): 223 cases |
+| `caption` | 2239 | ported (`--transcribe`, `--plan`, `--hw`, a burned cue with a character outside printable ASCII, a Vietnamese `--language` on drawn text, a cue time past 1e35 s refused): 259 cases |
 | `render` | 2878 | not started |

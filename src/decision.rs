@@ -556,6 +556,27 @@ pub fn video_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     line
 }
 
+/// decision.source_codec_video_args(meta, crf, preset, keep_hevc): video_args(), except that with
+/// `keep_hevc` an SDR HEVC source re-encodes to HEVC (cut.py --keep-hevc, the default since 3.0.0).
+pub fn source_codec_video_args(
+    meta: &Value,
+    crf: i64,
+    preset: &str,
+    keep_hevc: bool,
+) -> Vec<String> {
+    let v = video(meta);
+    if keep_hevc
+        && st().codec.is_none()
+        && v["codec"].as_str() == Some("hevc")
+        && !truthy(&v["bt2020_or_hdr"])
+    {
+        let mut a = encoder_args("hevc", crf, preset, meta);
+        a.extend(bt709_matrix_args(meta));
+        return a;
+    }
+    video_args(meta, crf, preset)
+}
+
 pub fn aac_args() -> Vec<String> {
     ["-c:a", "aac", "-b:a", "192k"].map(String::from).to_vec()
 }
@@ -829,6 +850,50 @@ pub fn output_timecode_args_at(
         );
         let frames = (2 * pos.0 + pos.1).div_euclid(2 * pos.1);
         label = tc_label(frames.rem_euclid(day), out, drop);
+    }
+    st().expected_timecode = Some(label.clone());
+    vec![
+        "-metadata:s:v:0".into(),
+        format!("timecode={label}"),
+        "-metadata".into(),
+        format!("timecode={label}"),
+    ]
+}
+
+/// timeline.output_timecode_args(meta, first_frame, rate): the start label of the source frame an
+/// output starts on, `first_frame` seconds after the source picture's first (None: no label at
+/// all, a join), counted at `rate` when the output is delivered at another rate.
+pub fn timecode_args(meta: &Value, first_frame: Option<f64>, rate: Option<f64>) -> Vec<String> {
+    let tc = &meta["timecode"];
+    let Some(fps) = video(meta)["fps"].as_f64().filter(|f| *f != 0.0) else {
+        return vec![];
+    };
+    if !truthy(&tc["value"]) {
+        return vec![];
+    }
+    let mut label = String::new();
+    if let Some(ff) = first_frame {
+        let src = exact_rate(fps);
+        let out = match rate.filter(|r| *r != 0.0) {
+            Some(r) => exact_rate(r),
+            None => src,
+        };
+        let drop = drop_frame(tc["drop_frame"].as_bool().unwrap_or(false), out);
+        let nominal = round_int(out.0 as f64 / out.1 as f64) as i128;
+        if nominal >= 1 {
+            let day = if drop {
+                (nominal * 600 - (nominal / 15) * 9) * 144
+            } else {
+                nominal * 86400
+            };
+            let f = limit_denominator(frac_of_f64(ff), 1_000_000);
+            let start = start_tc_frames(tc, src);
+            // (start / src + f) * out, rounded half up
+            let num = (start * src.1 * f.1 + f.0 * src.0) * out.0;
+            let den = src.0 * f.1 * out.1;
+            let frames = (2 * num + den).div_euclid(2 * den);
+            label = tc_label(frames.rem_euclid(day), out, drop);
+        }
     }
     st().expected_timecode = Some(label.clone());
     vec![

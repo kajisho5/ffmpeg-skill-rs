@@ -7,8 +7,7 @@
 
 use crate::analysis::run_analysis;
 use crate::decision::{audio_codec_of, frac_of_f64};
-use crate::runner::{abspath, basename, dirname, ext_of, readable, realpath, require_tool};
-use crate::state::st;
+use crate::runner::{ext_of, readable, require_tool};
 use serde_json::{Map, Value};
 
 /// runner.path_denied(path): a path that cannot be looked at or read for lack of permission.
@@ -272,65 +271,6 @@ pub fn signatures_match(a: &[Map<String, Value>], b: &[Map<String, Value>], ext:
         }
     }
     true
-}
-
-/// runner.sibling_temp(dst, tag): a hidden path next to `dst`, with its extension.
-pub fn sibling_temp(dst: &str, tag: &str) -> String {
-    let (d, base) = (dirname(dst), basename(dst));
-    let ext = ext_of(&base);
-    let stem = &base[..base.len() - ext.len()];
-    let pid = std::process::id();
-    let at = |name: String| {
-        if d.is_empty() {
-            name
-        } else {
-            format!("{d}/{name}")
-        }
-    };
-    let mut path = at(format!(".{stem}.ffskill-{tag}-{pid}{ext}"));
-    let mut n = 1;
-    while std::fs::symlink_metadata(&path).is_ok() {
-        n += 1;
-        path = at(format!(".{stem}.ffskill-{tag}-{pid}-{n}{ext}"));
-    }
-    path
-}
-
-/// runner.place_output(src, dst, move=True): `src`, written beside `dst`, renamed into place
-/// under the output's checks and its lock; a stream copy stays one.
-pub fn place_output_move(src: &str, dst: &str) {
-    let cmd = vec!["ffmpeg".to_string(), dst.to_string()];
-    crate::runner::check_output_path(&cmd);
-    crate::runner::check_existing_output(&cmd);
-    let abs = abspath(dst);
-    let lock = format!("{}/.{}.ffskill-lock", dirname(&abs), basename(&abs));
-    let took = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)
-        .is_ok();
-    if took {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&lock) {
-            let _ = write!(f, "{}", std::process::id());
-        }
-        st().locks.push(lock.clone());
-    }
-    let copied = st().stream_copy_outputs.contains(&realpath(src));
-    let moved = std::fs::rename(src, dst).is_ok() || {
-        std::fs::copy(src, dst).is_ok() && std::fs::remove_file(src).is_ok()
-    };
-    if moved {
-        let mut s = st();
-        s.written.insert(realpath(dst));
-        if copied {
-            s.stream_copy_outputs.insert(realpath(dst));
-        }
-    }
-    if took {
-        let _ = std::fs::remove_file(&lock);
-        st().locks.retain(|x| x != &lock);
-    }
 }
 
 /// format(x, ".{prec}g"): `prec` significant digits, trailing zeros dropped.
