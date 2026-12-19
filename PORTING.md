@@ -9,6 +9,8 @@ on the same input. This file is where the work stands; update it in the PR that 
    runs both versions on the same inputs and they agree: the exit code and stdout byte for byte
    for a read-only tool (`probe`), and for a tool that writes, the outcome, the error kind, the
    written packets or decoded frames, the measured length and the result fields.
+   The reference is a fixed release of ffmpeg-skill (`ref:` in `.github/workflows/ci.yml`), not
+   its main: a fix merged there is ported in a PR of its own, which moves that tag.
 2. **One tool, or one mode of a tool, per PR**, with its cases in `tests/compare.py`. A difference
    is a defect in one of the two versions: find which before changing either.
 3. **Shared code goes in `src/lib.rs`** (and modules under it), ported from `scripts/_common/` the
