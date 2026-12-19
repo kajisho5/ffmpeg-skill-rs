@@ -9,8 +9,9 @@
 //! variables listed in runner::refuse_env.
 
 use ffskill::analysis::{
-    PROBED_VIDEO, decode_gray_frames, decode_pcm_mono, detect_scenes, dry_run_input_pending,
-    guard_sidecar, input_length, rms_envelope, seek_args, square_pixels, write_sidecar,
+    PROBED_VIDEO, decode_gray_frames, decode_pcm_mono, default_font_file, detect_scenes,
+    dry_run_input_pending, guard_sidecar, input_length, rms_envelope, seek_args, square_pixels,
+    write_sidecar,
 };
 use ffskill::args::{Opt, Ty, Val, apply_common, choice, common_plain, opt, parse, refuse_unread};
 use ffskill::decision::{escape_filter_path, is_rgb, truthy};
@@ -18,7 +19,7 @@ use ffskill::emit::{emit_none, print_json};
 use ffskill::probe::{Role, probe};
 use ffskill::py::g;
 use ffskill::round_to;
-use ffskill::runner::{ffmpeg_base, ffmpeg_filters, refuse_env, run_ffmpeg, which};
+use ffskill::runner::{ffmpeg_base, ffmpeg_filters, refuse_env, run_ffmpeg};
 use ffskill::state::{DieOpts, die, die_with, info, not_ported, note, record_fallback, st};
 use serde_json::{Value, json};
 
@@ -369,22 +370,6 @@ fn sheet_graph(starts: &[f64], src: &str, thumb: &str, tile: &str) -> String {
         (0..k).map(|j| format!("[t{j}]")).collect::<String>()
     ));
     parts.join(";")
-}
-
-/// fonts.default_font_file() off Windows: the file fc-match resolves the family to.
-fn default_font_file(name: &str) -> Option<String> {
-    let exe = which("fc-match")?;
-    let out = std::process::Command::new(exe)
-        .args(["--format=%{file}\n%{family}\n", name])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let path = text.lines().next().unwrap_or("").trim().to_string();
-    (!path.is_empty() && std::path::Path::new(&path).exists()).then_some(path)
 }
 
 fn bt709_label_filter(meta: &Value) -> Option<String> {

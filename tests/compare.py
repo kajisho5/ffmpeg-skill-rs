@@ -4,10 +4,11 @@
 The Python version is the reference: a case passes when both versions agree on whether the call
 succeeds, on the error's kind when it fails, and on the written file's packets (their hashes), its
 measured length and its notes when it succeeds. A difference is a defect in one of them.
-For the analysis tools (cropdetect, scenes, check) a case compares the exit code, the whole document
-(or the text printed without --json), every stderr line, and the bytes of every file left.
+For the analysis tools (cropdetect, scenes, check, look, report, verify) a case compares the exit
+code, the whole document (or the text printed without --json), every stderr line, and the bytes of
+every file left (a report's own folder, and verify's step times, masked).
 For the re-encoding tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere,
-background, speedramp, freeze, redact, stabilize, insert) a case compares the exit code, the whole
+background, speedramp, freeze, redact, stabilize, insert, crop, grid) a case compares the exit code, the whole
 result or failure document (the run's folder, file mtimes, the ffmpeg path and pids masked), what
 the tool says on stderr (wrote/error/hint/warning lines), the decoded output, and the files left in
 the folder.
@@ -206,6 +207,7 @@ WRITE_FIXTURES = [
     ("rgba.png", "-f lavfi -i testsrc2=s=160x120:d=1 -vf format=rgba -frames:v 1"),
     ("gray.png", "-f lavfi -i testsrc2=s=160x120:d=1 -vf format=gray -frames:v 1"),
     ("pct%d.png", "-f lavfi -i testsrc2=s=160x120:d=1 -frames:v 1 -update 1"),
+    ("ラベル.mp4", "-i noaudio.mp4 -c copy"),
 ]
 
 # what every one of the three tools is asked, then each tool's own options
@@ -602,6 +604,47 @@ TOOL_WRITE_CASES = {
         ("a still", ["@still.png", "-o", "OUT.png", "--rect", "10:10:40:40"]),
         ("--blur shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "10:10:40:40", "--blur", "5"]),
     ],
+    "crop": [
+        ("--x --y --width --height", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "10", "--y", "20", "--width", "100", "--height", "80"]),
+        ("an odd corner", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "11", "--y", "13", "--width", "100", "--height", "80"]),
+        ("--rect W:H:X:Y", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "120:80:10:10"]),
+        ("--rect W:H (centred)", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "120:80"]),
+        ("--rect W:H:X", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "120:80:10"]),
+        ("--rect with commas", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "120,80"]),
+        ("--rect and --x", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "120:80", "--x", "1"]),
+        ("--rect negative", ["@sdr.mp4", "-o", "OUT.mp4", "--rect=-120:80"]),
+        ("--rect of 40 digits", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "9" * 40 + "8:2:0:0"]),
+        ("--rect 0:0", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:0"]),
+        ("--rect with leading zeros", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0120:080:010:00"]),
+        ("--center", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "100", "--height", "80", "--center"]),
+        ("--center with --x", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "100", "--height", "80", "--x", "0", "--y", "0", "--center"]),
+        ("--x without --y", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "100", "--height", "80", "--x", "0"]),
+        ("no box", ["@sdr.mp4", "-o", "OUT.mp4", "NORECT"]),
+        ("--width only", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "100"]),
+        ("--x -1", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "-1", "--y", "0", "--width", "100", "--height", "80"]),
+        ("--width 0", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "0", "--height", "80"]),
+        ("--width -2", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "-2", "--height", "80"]),
+        ("--width 101", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "101", "--height", "80"]),
+        ("--width 1e7", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "1e7", "--height", "80"]),
+        ("--width 999998", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "999998", "--height", "80"]),
+        ("--width 99999999", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "99999999", "--height", "80"]),
+        ("--width nan", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "nan", "--height", "80"]),
+        ("past the frame", ["@sdr.mp4", "-o", "OUT.mp4", "--x", "300", "--y", "0", "--width", "100", "--height", "80"]),
+        ("the whole frame", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "320:240:0:0"]),
+        ("wider than the frame, centred", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "400:80"]),
+        ("a rotated clip, the displayed frame", ["@rotated.mp4", "-o", "OUT.mp4", "--rect", "200:300:0:0"]),
+        ("a rotated clip, past the displayed frame", ["@rotated.mp4", "-o", "OUT.mp4", "--rect", "300:200:0:0"]),
+        ("non-square pixels", ["@sar.mp4", "-o", "OUT.mp4", "--rect", "300:200"]),
+        ("an odd-sized clip", ["@odd.mkv", "-o", "OUT.mkv", "--rect", "200:200:1:1"]),
+        ("a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--rect", "200:200"]),
+        ("--fps 24", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "200:200", "--fps", "24"]),
+        ("--fps 0", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "200:200", "--fps", "0"]),
+        ("--preset ultrafast", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "200:200", "--preset", "ultrafast"]),
+        ("a still", ["@still.png", "-o", "OUT.png", "--rect", "100:100"]),
+        ("a still into MP4", ["@still.png", "-o", "OUT.mp4", "--rect", "100:100"]),
+        ("--wid shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--wid", "100", "--hei", "80"]),
+        ("--c ambiguous", ["@sdr.mp4", "-o", "OUT.mp4", "--width", "100", "--height", "80", "--c"]),
+    ],
     "stabilize": [
         ("--shakiness 8 --smoothing 20 --zoom 5", ["@sdr.mp4", "-o", "OUT.mp4", "--shakiness", "8", "--smoothing", "20", "--zoom", "5"]),
         ("--tripod --crop black", ["@sdr.mp4", "-o", "OUT.mp4", "--tripod", "--crop", "black"]),
@@ -642,6 +685,7 @@ TOOL_EXTRA = {
     "speedramp": ["--speed", "2", "--start", "0.2", "--end", "0.6"],
     "freeze": ["--hold", "0.5"],
     "redact": ["--rect", "20:20:40:40"],
+    "crop": ["--width", "100", "--height", "80"],
 }
 
 # background makes its clip from ffmpeg's own sources: no input, its own cases
@@ -763,6 +807,87 @@ INSERT_CASES = [
     ("no input", ["-o", "OUT.mp4", "--duration", "0.5"]),
 ]
 
+# grid takes several inputs: its own cases (small cells keep the encodes short)
+_C = ["--cell-width", "160", "--cell-height", "90"]
+GRID_CASES = [
+    ("two clips", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("two clips, default cells", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"]),
+    ("2x2", ["@sdr.mp4", "@noaudio.mp4", "@vertical.mp4", "@bt601.mp4", "--cols", "2", "--rows", "2", "-o", "OUT.mp4"] + _C),
+    ("1x3", ["@sdr.mp4", "@noaudio.mp4", "@vertical.mp4", "--cols", "1", "--rows", "3", "-o", "OUT.mp4"] + _C),
+    ("--pad", ["@sdr.mp4", "@vertical.mp4", "--cols", "2", "--rows", "1", "--pad", "-o", "OUT.mp4"] + _C),
+    ("--audio-from 0", ["@sdr.mp4", "@vertical.mp4", "--cols", "2", "--rows", "1", "--audio-from", "0", "-o", "OUT.mp4"] + _C),
+    ("--audio 1 --pad", ["@sdr.mp4", "@vertical.mp4", "--cols", "2", "--rows", "1", "--audio", "1", "--pad", "-o", "OUT.mp4"] + _C),
+    ("--audio-from a sound longer than its picture", ["@longsound.mp4", "@sdr.mp4", "--cols", "2", "--rows", "1", "--audio-from", "0", "-o", "OUT.mp4"] + _C),
+    ("--audio-from 2", ["@sdr.mp4", "@vertical.mp4", "--cols", "2", "--rows", "1", "--audio-from", "2", "-o", "OUT.mp4"] + _C),
+    ("--audio-from -1", ["@sdr.mp4", "@vertical.mp4", "--cols", "2", "--rows", "1", "--audio-from", "-1", "-o", "OUT.mp4"] + _C),
+    ("--audio-from a clip with no audio", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--audio-from", "1", "-o", "OUT.mp4"] + _C),
+    ("--label none", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--label", "none", "-o", "OUT.mp4"] + _C),
+    ("--label none, a non-ASCII name", ["@sdr.mp4", "@ラベル.mp4", "--cols", "2", "--rows", "1", "--label", "none", "-o", "OUT.mp4"] + _C),
+    ("--label bogus", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--label", "bogus", "-o", "OUT.mp4"] + _C),
+    ("a long label shortened", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font-size", "40", "-o", "OUT.mp4"] + _C),
+    ("--font-size 1000", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font-size", "1000", "-o", "OUT.mp4"] + _C),
+    ("--font-size 0", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font-size", "0", "-o", "OUT.mp4"] + _C),
+    ("--font-size -3", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font-size", "-3", "-o", "OUT.mp4"] + _C),
+    ("--font-color red", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font-color", "red", "-o", "OUT.mp4"] + _C),
+    ("--font-color bogus", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font-color", "no;pe", "-o", "OUT.mp4"] + _C),
+    ("--font a family not installed", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font", "No Such Font Family", "-o", "OUT.mp4"] + _C),
+    ("--font Sans", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--font", "Sans", "-o", "OUT.mp4"] + _C),
+    ("--background red --gap 4", ["@sdr.mp4", "@vertical.mp4", "--cols", "2", "--rows", "1", "--background", "red", "--gap", "4", "-o", "OUT.mp4"] + _C),
+    ("--pad-color 0x202020 --gap 2", ["@sdr.mp4", "@vertical.mp4", "@noaudio.mp4", "@sdr.mp4", "--cols", "2", "--rows", "2", "--pad-color", "0x202020", "--gap", "2", "-o", "OUT.mp4"] + _C),
+    ("--background nosuch", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--background", "nosuch", "-o", "OUT.mp4"] + _C),
+    ("--gap 3", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--gap", "3", "-o", "OUT.mp4"] + _C),
+    ("--gap -2", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--gap", "-2", "-o", "OUT.mp4"] + _C),
+    ("--gap 1e7", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--gap", "1e7", "-o", "OUT.mp4"] + _C),
+    ("--cell-width 161", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--cell-width", "161", "--cell-height", "90", "-o", "OUT.mp4"]),
+    ("--cell-width 0", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--cell-width", "0", "--cell-height", "90", "-o", "OUT.mp4"]),
+    ("--cell-height -2", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--cell-width", "160", "--cell-height", "-2", "-o", "OUT.mp4"]),
+    ("--cell-width 99999999", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--cell-width", "99999999", "--cell-height", "90", "-o", "OUT.mp4"]),
+    ("--cell-width nan", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--cell-width", "nan", "-o", "OUT.mp4"]),
+    ("--cols 0", ["@sdr.mp4", "@noaudio.mp4", "--cols", "0", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("--cols -2 --rows -1", ["@sdr.mp4", "@noaudio.mp4", "--cols", "-2", "--rows", "-1", "-o", "OUT.mp4"] + _C),
+    ("--cols 1 --rows 1", ["@sdr.mp4", "--cols", "1", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("too few inputs", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "2", "-o", "OUT.mp4"] + _C),
+    ("too many inputs", ["@sdr.mp4", "@noaudio.mp4", "@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("--cols 99999999999", ["@sdr.mp4", "@noaudio.mp4", "--cols", "99999999999", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("no --cols", ["@sdr.mp4", "@noaudio.mp4", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("an input after an option", ["@sdr.mp4", "--cols", "2", "@noaudio.mp4", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("inputs after the options", ["--cols", "2", "--rows", "1", "@sdr.mp4", "@noaudio.mp4", "-o", "OUT.mp4"] + _C),
+    ("--fps 24", ["@sdr.mp4", "@vfr.mp4", "--cols", "2", "--rows", "1", "--fps", "24", "-o", "OUT.mp4"] + _C),
+    ("--fps 30000/1001", ["@sdr.mp4", "@tc25.mov", "--cols", "2", "--rows", "1", "--fps", "30000/1001", "-o", "OUT.mp4"] + _C),
+    ("--fps 0", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--fps", "0", "-o", "OUT.mp4"] + _C),
+    ("--fps -1", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--fps", "-1", "-o", "OUT.mp4"] + _C),
+    ("--fps nan", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--fps", "nan", "-o", "OUT.mp4"] + _C),
+    ("--fps 1e7", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--fps", "1e7", "-o", "OUT.mp4"] + _C),
+    ("a still and a clip", ["@still.png", "@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("a still first, default name", ["@still.png", "@sdr.mp4", "--cols", "2", "--rows", "1"] + _C),
+    ("only stills", ["@still.png", "@still.jpg", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("an HDR clip", ["@hdr.mp4", "@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("non-square pixels", ["@sar.mp4", "@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("a full-range clip, red background", ["@fullrange.mp4", "@sdr.mp4", "--cols", "2", "--rows", "1", "--background", "red", "-o", "OUT.mp4"] + _C),
+    ("an RGB clip", ["@rgb.mov", "@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("an odd-sized clip", ["@odd.mkv", "@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mkv"] + _C),
+    ("a rotated clip", ["@rotated.mp4", "@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("the default output name", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1"] + _C),
+    ("--codec hevc", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--codec", "hevc", "-o", "OUT.mp4", "NONDET"] + _C),
+    ("--codec prores", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--codec", "prores", "-o", "OUT.mov"] + _C),
+    ("--quality 30 --preset ultrafast", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--quality", "30", "--preset", "ultrafast", "-o", "OUT.mp4"] + _C),
+    ("--fast", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--fast", "-o", "OUT.mp4"] + _C),
+    ("a missing input", ["@sdr.mp4", "MISSING.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("a dry run of a missing input", ["@sdr.mp4", "MISSING.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--dry-run"] + _C),
+    ("a folder as input", ["@sdr.mp4", "ADIR", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("a text file as input", ["@sdr.mp4", "TEXT.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"] + _C),
+    ("a dry run", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--dry-run"] + _C),
+    ("a dry run --audio-from", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--audio-from", "0", "--dry-run"] + _C),
+    ("an existing output without --overwrite", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "EXISTS.mp4", "--no-overwrite"] + _C),
+    ("the output is an input", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "sdr.mp4"] + _C),
+    ("--json-brief", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--json-brief"] + _C),
+    ("without --json", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "NOJSON"] + _C),
+    ("--cel ambiguous", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--cel", "100", "-o", "OUT.mp4"]),
+    ("--co ambiguous", ["@sdr.mp4", "@noaudio.mp4", "--co", "2", "--rows", "1", "-o", "OUT.mp4"]),
+    ("a misspelt flag", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "--colums", "2", "-o", "OUT.mp4"]),
+    ("no input", ["--cols", "2", "--rows", "1", "-o", "OUT.mp4"]),
+]
+
 # what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
 WRITE_REFUSED = {
     "background": [["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--transparent"],
@@ -776,12 +901,17 @@ WRITE_REFUSED = {
     "redact": [["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:0:20:20", "--plan", "OUT.json"],
                ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "0:0:20:20", "--hw"]],
     "stabilize": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
+    "grid": [["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--plan", "OUT.json"],
+             ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--hw"],
+             ["@sdr.mp4", "@ラベル.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"]],
+    "crop": [["@sdr.mp4", "-o", "OUT.mp4", "--rect", "100:80", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "100:80", "--hw"],
+             ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "9" * 40 + "8:80"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
 }
 
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
-               "speedramp", "freeze", "redact", "stabilize", "insert")
+               "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -808,6 +938,7 @@ def _normalise(value, d: Path):
         value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
         value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
+        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -934,6 +1065,8 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
         cases = BACKGROUND_CASES
     elif tool == "insert":
         cases = INSERT_CASES
+    elif tool == "grid":
+        cases = GRID_CASES
     else:
         extra = TOOL_EXTRA.get(tool, [])
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
@@ -944,8 +1077,8 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
                 a = a + extra
             elif tool == "freeze" and not {"--hold", "--duration", "--ho", "NOHOLD"} & set(a):
                 a = a + extra
-            elif tool == "redact" and not {"--rect", "--x", "--y", "--width", "--height", "NORECT"} & set(a) \
-                    and not any(x.startswith("--rect=") for x in a):
+            elif tool in ("redact", "crop") and not {"--rect", "--x", "--y", "--width", "--height", "NORECT"} & set(a) \
+                    and not any(x.startswith(("--rect=", "--wid", "--hei")) for x in a):
                 a = a + extra
             cases.append((n, a))
     cases = [c for c in cases if only in c[0]]
@@ -1017,6 +1150,13 @@ ANALYSIS_FIXTURES = [
     ("surround.m4a", "-f lavfi -i sine=d=2 -af pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0 -c:a aac"),
     ("stream.ts", "-i lb.mp4 -c copy -f mpegts"),
     ("rgb.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v qtrle -pix_fmt rgb24"),
+    ("still.png", "-f lavfi -i testsrc2=s=320x240:d=1 -frames:v 1"),
+    ("onefr.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=0.034 -c:v libx264 -preset veryfast -pix_fmt yuv420p -frames:v 1"),
+    ("bt2020sdr.mkv", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p10le "
+                      "-color_primaries bt2020 -color_trc bt709 -colorspace bt2020nc"),
+    ("square.mp4", "-f lavfi -i testsrc2=s=240x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("tone.flac", "-f lavfi -i sine=f=330:d=2 -c:a flac"),
+    ("u8.wav", "-f lavfi -i sine=d=1 -ar 8000 -c:a pcm_u8"),
 ]
 
 ANALYSIS_COMMON = [
@@ -1185,18 +1325,243 @@ ANALYSIS_CASES = {
     ],
 }
 
+_PACK = ("| platform | file | size | duration | check |\n|---|:--:|---|---|---|\n"
+         "| tiktok | a_tiktok.mp4 | 1.2 MB | 0:10 | PASS |\n| x | a \\| b.mp4 | 2 MB | 0:10 | FAIL: loudness |\n")
+ANALYSIS_CASES["report"] = [
+    ("--after", ["--after", "@full.mp4"]),
+    ("--after without --json", ["--after", "@full.mp4", "NOJSON"]),
+    ("--after --before", ["--after", "@full.mp4", "--before", "lb.mp4", "COPY:lb.mp4"]),
+    ("--before missing", ["--after", "@full.mp4", "--before", "missing.mp4"]),
+    ("--after missing", ["--after", "missing.mp4"]),
+    ("--after a folder", ["--after", "ADIR"]),
+    ("--platform youtube", ["--after", "@full.mp4", "--platform", "youtube", "--no-sheets"]),
+    ("--platform tiktok, vertical", ["--after", "@vertical.mp4", "--platform", "tiktok"]),
+    ("--platform youtube, a silent track", ["--after", "@silent.mp4", "--platform", "youtube", "--no-sheets"]),
+    ("--platform bogus", ["--after", "@full.mp4", "--platform", "bogus", "--no-sheets"]),
+    ("--platform podcast, a tone", ["--after", "@tone.wav", "--platform", "podcast"]),
+    ("--no-sheets", ["--after", "@full.mp4", "--no-sheets"]),
+    ("a silent track", ["--after", "@silent.mp4", "--no-sheets"]),
+    ("shorter than a loudness block", ["--after", "@short.mp4"]),
+    ("audio only", ["--after", "@tone.wav"]),
+    ("no audio", ["--after", "@noaudio.mp4"]),
+    ("an HDR clip", ["--after", "@hdr.mp4", "--no-sheets"]),
+    ("a still", ["--after", "@still.png"]),
+    ("non-square pixels before a rotated clip", ["--after", "@rotated.mp4", "--before", "sar.mp4", "COPY:sar.mp4", "--no-sheets"]),
+    ("5.1", ["--after", "@surround.m4a"]),
+    ("a dry run", ["--after", "@full.mp4", "--dry-run"]),
+    ("a dry run, --before, text", ["--after", "@full.mp4", "--before", "lb.mp4", "COPY:lb.mp4", "--dry-run", "NOJSON"]),
+    ("-o OUT.html", ["--after", "@full.mp4", "-o", "OUT.html", "--no-sheets"]),
+    ("-o in a missing folder", ["--after", "@full.mp4", "-o", "nodir/x.html", "--no-sheets"]),
+    ("-o an existing file without --overwrite", ["--after", "@full.mp4", "-o", "EXISTS.mp4", "--no-overwrite"]),
+    ("-o the input", ["--after", "@full.mp4", "-o", "full.mp4"]),
+    ("-o the --notes file", ["--after", "@full.mp4", "--notes", "n.md", "WRITE:n.md=hi", "-o", "n.md"]),
+    ("--title", ["--after", "@full.mp4", "--title", "Ep <12> & 'cut' \"x\"", "--no-sheets"]),
+    ("--commands --notes", ["--after", "@full.mp4", "--commands", "c.txt", "WRITE:c.txt=ffmpeg -i a b\r\nfit.py x\n\n",
+                            "--notes", "n.md", "WRITE:n.md=\ufeff# Notes\r<b>bold</b>\n", "--no-sheets"]),
+    ("--commands empty", ["--after", "@full.mp4", "--commands", "c.txt", "WRITE:c.txt=", "--no-sheets"]),
+    ("--commands missing", ["--after", "@full.mp4", "--commands", "nope.txt", "--no-sheets"]),
+    ("--commands a folder", ["--after", "@full.mp4", "--commands", "ADIR", "--no-sheets"]),
+    ("--notes not UTF-8", ["--after", "@full.mp4", "--notes", "n.bin", "WRITE:n.bin=ok\\xff\\xfe", "--no-sheets"]),
+    ("--notes cut UTF-8", ["--after", "@full.mp4", "--notes", "n.bin", "WRITE:n.bin=ok\\xe3\\x81", "--no-sheets"]),
+    ("no --after", []),
+    ("--pack", ["--pack", "talk_pack.md", "WRITE:talk_pack.md=" + _PACK]),
+    ("--pack without --json", ["--pack", "talk_pack.md", "WRITE:talk_pack.md=" + _PACK, "NOJSON"]),
+    ("--pack --title -o", ["--pack", "talk_pack.md", "WRITE:talk_pack.md=" + _PACK, "--title", "Pack & co", "-o", "OUT.html"]),
+    ("--pack a dry run", ["--pack", "talk_pack.md", "WRITE:talk_pack.md=" + _PACK, "--dry-run"]),
+    ("--pack after text, then a second table", ["--pack", "p.md", "WRITE:p.md=# Pack\n\n" + _PACK + "\nmore\n| a | b |\n"]),
+    ("--pack other columns", ["--pack", "p.md", "WRITE:p.md=| a | b |\n|---|---|\n| 1 | 2 |\n"]),
+    ("--pack no delimiter", ["--pack", "p.md", "WRITE:p.md=| platform | file | size | duration | check |\n| x | y | z | w | PASS |\n"]),
+    ("--pack a short row", ["--pack", "p.md", "WRITE:p.md=| platform | file | size | duration | check |\n|---|---|---|---|---|\n| x | y |\n"]),
+    ("--pack header only", ["--pack", "p.md", "WRITE:p.md=| platform | file | size | duration | check |\n|---|---|---|---|---|\n"]),
+    ("--pack no table", ["--pack", "p.md", "WRITE:p.md=just text\n"]),
+    ("--pack missing", ["--pack", "nope.md"]),
+    ("--pack is the output", ["--pack", "p.md", "WRITE:p.md=" + _PACK, "-o", "p.md"]),
+    ("--pack and --after", ["--pack", "talk_pack.md", "WRITE:talk_pack.md=" + _PACK, "--after", "@full.mp4"]),
+    ("--aft shortened", ["--aft", "@full.mp4", "--no-sheets"]),
+    ("--no ambiguous", ["--after", "@full.mp4", "--no"]),
+    ("a misspelt flag", ["--after", "@full.mp4", "--platfrom", "x"]),
+    ("a positional", ["@full.mp4"]),
+    ("--json-brief", ["--after", "@full.mp4", "--json-brief", "--no-sheets"]),
+    ("--timeout -1", ["--after", "@full.mp4", "--timeout", "-1"]),
+    ("--timeout 60, forwarded", ["--after", "@full.mp4", "--timeout", "60", "--platform", "x"]),
+    ("--fast, forwarded", ["--after", "@full.mp4", "--fast"]),
+    ("--dry shortened", ["--after", "@full.mp4", "--dry"]),
+]
+
+ANALYSIS_CASES["verify"] = [
+    ("a sound file, --quick", ["@tone.wav", "--quick"]),
+    ("a sound file, --quick, text", ["@tone.wav", "--quick", "NOJSON"]),
+    ("--report", ["@tone.wav", "--quick", "--report", "OUT.md"]),
+    ("--report, text", ["@tone.wav", "--quick", "--report", "OUT.md", "NOJSON"]),
+    ("--out", ["@tone.wav", "--quick", "--out", "outdir"]),
+    ("--out nested, --report inside it", ["@tone.wav", "--quick", "--out", "o/p", "--report", "o/p/r.md"]),
+    ("--out ., --keep", ["@tone.wav", "--quick", "--out", ".", "--keep"]),
+    ("--keep without --out", ["@tone.wav", "--quick", "--keep"]),
+    ("an .m4a, --quick", ["@episode.m4a", "--quick"]),
+    ("a FLAC file, --quick, --seconds 1", ["@tone.flac", "--quick", "--seconds", "1"]),
+    ("5.1, --quick", ["@surround.m4a", "--quick"]),
+    ("two files", ["@tone.wav", "@episode.m4a", "--quick"]),
+    ("the same stem twice, folders", ["a", "b", "--quick", "COPYTO:tone.wav:a/clip.wav", "COPYTO:tone22.wav:b/clip.wav",
+                                      "COPYTO:episode.m4a:b/Clip.m4a", "COPYTO:tone.wav:b/clip_1.wav", "COPYTO:still.png:b/x.png"]),
+    ("a folder of stills", ["f", "--quick", "COPYTO:still.png:f/a.png", "COPYTO:still.png:f/b.jpg"]),
+    ("a folder and a file", ["f", "@tone22.wav", "--quick", "COPYTO:tone.wav:f/sub/z.wav", "COPYTO:tone.wav:f/a-b.wav"]),
+    ("an empty input", ["EMPTY.mp4"]),
+    ("a text file", ["TEXT.mp4", "--quick"]),
+    ("a text file, text", ["TEXT.mp4", "NOJSON"]),
+    ("a playlist", ["LIST.m3u8"]),
+    ("an empty input and a sound file", ["EMPTY.mp4", "@tone.wav", "--quick"]),
+    ("an empty folder", ["ADIR"]),
+    ("a missing input", ["MISSING.mp4"]),
+    ("a missing input after a good one", ["@tone.wav", "MISSING.mp4", "--quick"]),
+    ("--seconds 0", ["@tone.wav", "--quick", "--seconds", "0"]),
+    ("--seconds -1", ["@tone.wav", "--quick", "--seconds", "-1"]),
+    ("--seconds nan", ["@tone.wav", "--quick", "--seconds", "nan"]),
+    ("--seconds 1e308", ["@tone.wav", "--quick", "--seconds", "1e308"]),
+    ("--duration 0.5", ["@tone.wav", "--quick", "--duration", "0.5"]),
+    ("--timeout -1", ["@tone.wav", "--quick", "--timeout", "-1"]),
+    ("--timeout 0", ["@tone.wav", "--quick", "--timeout", "0"]),
+    ("--timeout 1e9", ["@tone.wav", "--quick", "--timeout", "1e9"]),
+    ("--dry-run (ignored)", ["@tone.wav", "--quick", "--dry-run"]),
+    ("--dry-run (ignored), a failure", ["EMPTY.mp4", "--dry-run"]),
+    ("--json-brief", ["@tone.wav", "--quick", "--json-brief"]),
+    ("without --overwrite", ["@tone.wav", "--quick", "--no-overwrite"]),
+    ("a rerun into the same --out", ["@tone.wav", "--quick", "--out", ".", "COPYTO:tone.wav:tone_cut.mp4"]),
+    ("--report an existing file without --overwrite", ["@tone.wav", "--quick", "--report", "EXISTS.mp4", "--no-overwrite"]),
+    ("--report the input", ["@tone.wav", "--quick", "--report", "tone.wav"]),
+    ("--report a file in the folder walked", ["f", "--quick", "--report", "f/a.wav", "COPYTO:tone.wav:f/a.wav"]),
+    ("--report a step's output", ["@tone.wav", "--quick", "--out", "o", "--report", "o/tone_cut.mp4"]),
+    ("--report in a missing folder", ["@tone.wav", "--quick", "--report", "nodir/r.md"]),
+    ("a step output that is an input", ["x.wav", "x_cut.mp4", "--quick", "--out", ".", "COPYTO:tone.wav:x.wav",
+                                        "COPYTO:episode.m4a:x_cut.mp4"]),
+    ("--qu shortened", ["@tone.wav", "--qu"]),
+    ("--s ambiguous", ["@tone.wav", "--quick", "--s", "1"]),
+    ("a misspelt flag", ["@tone.wav", "--quik"]),
+    ("a path after an option", ["@tone.wav", "--quick", "tone22.wav", "COPY:tone22.wav"]),
+    ("no input", ["--quick"]),
+    ("--codec (not an option here)", ["@tone.wav", "--quick", "--codec", "h264"]),
+]
+
+ANALYSIS_CASES["look"] = [
+    ("a contact sheet", ["@full.mp4"]),
+    ("a contact sheet without --json", ["@full.mp4", "NOJSON"]),
+    ("a contact sheet -o OUT.png", ["@full.mp4", "-o", "OUT.png"]),
+    ("a contact sheet -o OUT (a stem)", ["@full.mp4", "-o", "OUT"]),
+    ("a contact sheet -o OUT.jpg", ["@full.mp4", "-o", "OUT.jpg"]),
+    ("--tiles 2x2 --width 640", ["@full.mp4", "--tiles", "2x2", "--width", "640"]),
+    ("--tiles 3X1", ["@full.mp4", "--tiles", "3X1"]),
+    ("--tiles 0x3", ["@full.mp4", "--tiles", "0x3"]),
+    ("--tiles -1x3", ["@full.mp4", "--tiles", "-1x3"]),
+    ("--tiles 4", ["@full.mp4", "--tiles", "4"]),
+    ("--tiles axb", ["@full.mp4", "--tiles", "axb"]),
+    ("--tiles 4x3x2", ["@full.mp4", "--tiles", "4x3x2"]),
+    ("--tiles 100x100 (more than frames)", ["@full.mp4", "--tiles", "100x100"]),
+    ("--tiles of 40 digits", ["@full.mp4", "--tiles", "9" * 40 + "x2"]),
+    ("--tiles 1_0x1", ["@full.mp4", "--tiles", "1_0x1"]),
+    ("--width 0", ["@full.mp4", "--width", "0"]),
+    ("--width -5", ["@full.mp4", "--width", "-5"]),
+    ("--width 1", ["@full.mp4", "--width", "1"]),
+    ("--width 2", ["@full.mp4", "--width", "2", "--tiles", "1x1"]),
+    ("--width 16385", ["@full.mp4", "--width", "16385"]),
+    ("--width 1e3", ["@full.mp4", "--width", "1e3"]),
+    ("--width nan", ["@full.mp4", "--width", "nan"]),
+    ("a one-frame clip", ["@onefr.mp4"]),
+    ("a still", ["@still.png"]),
+    ("a still --at 0", ["@still.png", "--at", "0"]),
+    ("a still --at 1", ["@still.png", "--at", "1"]),
+    ("--at 1", ["@full.mp4", "--at", "1"]),
+    ("--at 1 without --json", ["@full.mp4", "--at", "1", "NOJSON"]),
+    ("--at 0.5 --at 1.5", ["@full.mp4", "--at", "0.5", "--at", "1.5"]),
+    ("--at twice without --json", ["@full.mp4", "--at", "0.5", "--at", "1.5", "NOJSON"]),
+    ("--at 1 -o OUT.png", ["@full.mp4", "--at", "1", "-o", "OUT.png"]),
+    ("--at 1 -o OUT.PNG", ["@full.mp4", "--at", "1", "-o", "OUT.PNG"]),
+    ("--at twice -o OUT.png", ["@full.mp4", "--at", "0.5", "--at", "1", "-o", "OUT.png"]),
+    ("--at 1 -o OUT (a stem)", ["@full.mp4", "--at", "1", "-o", "OUT"]),
+    ("--at 0:01.5", ["@full.mp4", "--at", "0:01.5"]),
+    ("--at 00:00:01:15", ["@full.mp4", "--at", "00:00:01:15"]),
+    ("--at -1", ["@full.mp4", "--at=-1"]),
+    ("--at 3 (past the end)", ["@full.mp4", "--at", "3"]),
+    ("--at nan", ["@full.mp4", "--at", "nan"]),
+    ("--at 1e308", ["@full.mp4", "--at", "1e308"]),
+    ("--at abc", ["@full.mp4", "--at", "abc"]),
+    ("--at 0", ["@full.mp4", "--at", "0"]),
+    ("--at 1 --width 100", ["@full.mp4", "--at", "1", "--width", "100"]),
+    ("--at 1 --no-timecode", ["@full.mp4", "--at", "1", "--no-timecode"]),
+    ("--no-timecode sheet", ["@full.mp4", "--no-timecode"]),
+    ("--compare", ["@full.mp4", "--at", "1", "--compare", "lb.mp4", "COPY:lb.mp4"]),
+    ("--compare -o OUT.png", ["@full.mp4", "--at", "1", "--compare", "lb.mp4", "-o", "OUT.png", "COPY:lb.mp4"]),
+    ("--compare --compare-at", ["@full.mp4", "--at", "1", "--compare", "lb.mp4", "--compare-at", "2", "COPY:lb.mp4"]),
+    ("--compare twice", ["@full.mp4", "--at", "0.5", "--at", "1", "--compare", "lb.mp4", "COPY:lb.mp4"]),
+    ("--compare a vertical clip", ["@full.mp4", "--at", "0.5", "--compare", "vertical.mp4", "COPY:vertical.mp4"]),
+    ("--compare a still", ["@full.mp4", "--at", "0", "--compare", "still.png", "COPY:still.png"]),
+    ("--compare a still --at 1", ["@full.mp4", "--at", "1", "--compare", "still.png", "COPY:still.png"]),
+    ("--compare past its end", ["@lb.mp4", "--at", "3", "--compare", "full.mp4", "COPY:full.mp4"]),
+    ("--compare an HDR clip", ["@full.mp4", "--at", "0.5", "--compare", "hdr.mp4", "COPY:hdr.mp4"]),
+    ("--compare no video", ["@full.mp4", "--at", "0.5", "--compare", "tone.wav", "COPY:tone.wav"]),
+    ("--compare missing", ["@full.mp4", "--at", "0.5", "--compare", "missing.mp4"]),
+    ("--compare without --at", ["@full.mp4", "--compare", "lb.mp4", "COPY:lb.mp4"]),
+    ("--compare-at without --compare", ["@full.mp4", "--at", "1", "--compare-at", "1"]),
+    ("--compare-at count", ["@full.mp4", "--at", "1", "--at", "1.5", "--compare", "lb.mp4", "--compare-at", "1", "COPY:lb.mp4"]),
+    ("--compare --width 3", ["@full.mp4", "--at", "1", "--compare", "lb.mp4", "--width", "3", "COPY:lb.mp4"]),
+    ("--compare --guides 4:3 on a square clip", ["@full.mp4", "--at", "1", "--compare", "square.mp4", "--guides", "title", "COPY:square.mp4"]),
+    ("--safe tiktok", ["@vertical.mp4", "--at", "0.5", "--safe", "tiktok"]),
+    ("--safe reels on a wide clip", ["@full.mp4", "--safe", "ig"]),
+    ("--safe yt", ["@full.mp4", "--safe", "yt", "--at", "1"]),
+    ("--safe podcast", ["@full.mp4", "--safe", "podcast"]),
+    ("--safe custom", ["@full.mp4", "--safe", "custom"]),
+    ("--safe shorts sheet", ["@vertical.mp4", "--safe", "shorts", "--tiles", "2x1"]),
+    ("--safe bogus", ["@full.mp4", "--safe", "bogus"]),
+    ("--guides action,title", ["@full.mp4", "--guides", "action,title", "--at", "1"]),
+    ("--guides 4:3", ["@lb.mp4", "--guides", "4:3", "--at", "1"]),
+    ("--guides 4:3 on a 4:3 clip", ["@full.mp4", "--guides", "4:3"]),
+    ("--guides title,title, ", ["@full.mp4", "--guides", "title,title, "]),
+    ("--guides bogus", ["@full.mp4", "--guides", "action,bogus"]),
+    ("--guides ,", ["@full.mp4", "--guides", ","]),
+    ("--guides 4:3 --compare", ["@lb.mp4", "--guides", "4:3", "--at", "1", "--compare", "square.mp4", "COPY:square.mp4"]),
+    ("--ink sheet", ["@full.mp4", "--ink", "--tiles", "2x2", "--width", "320"]),
+    ("--ink --at", ["@full.mp4", "--ink", "--at", "1", "--width", "200"]),
+    ("--ink --at twice", ["@lb.mp4", "--ink", "--at", "1", "--at", "2", "--width", "160"]),
+    ("--ink --compare", ["@full.mp4", "--ink", "--at", "1", "--compare", "lb.mp4", "--width", "320", "COPY:lb.mp4"]),
+    ("--ink a dry run", ["@full.mp4", "--ink", "--dry-run"]),
+    ("an HDR clip", ["@hdr.mp4"]),
+    ("an HDR clip --at", ["@hdr.mp4", "--at", "0.5"]),
+    ("a BT.2020 SDR clip", ["@bt2020sdr.mkv", "--at", "0.5"]),
+    ("non-square pixels", ["@sar.mp4"]),
+    ("non-square pixels --at", ["@sar.mp4", "--at", "1"]),
+    ("a rotated clip", ["@rotated.mp4", "--tiles", "2x1"]),
+    ("MPEG-TS", ["@stream.ts"]),
+    ("MPEG-TS --at", ["@stream.ts", "--at", "2"]),
+    ("VFR", ["@vfr.mp4"]),
+    ("a BT.601 clip", ["@bt601.mp4", "--at", "0.5"]),
+    ("an RGB clip", ["@rgb.mov"]),
+    ("a 10-bit clip", ["@tenbit.mkv"]),
+    ("no video", ["@tone.wav"]),
+    ("an existing output without --overwrite", ["@full.mp4", "-o", "EXISTS.mp4", "--no-overwrite"]),
+    ("--at, an existing output without --overwrite", ["@full.mp4", "--at", "1", "-o", "OUT.png", "PRE:out.png", "--no-overwrite"]),
+    ("the output is the input", ["@still.png", "--at", "0", "-o", "still.png"]),
+    ("a dry run", ["@full.mp4", "--dry-run"]),
+    ("a dry run --at", ["@full.mp4", "--dry-run", "--at", "1"]),
+    ("--tile shortened", ["@full.mp4", "--tile", "2x1"]),
+    ("--comp ambiguous", ["@full.mp4", "--at", "1", "--comp", "lb.mp4"]),
+]
+
 # what the port refuses (exit 2, "not ported to Rust yet"): checked on the Rust side only
 ANALYSIS_REFUSED = {
     "cropdetect": [["@lb.mp4", "--plan", "OUT.json"]],
     "scenes": [["@cuts.mp4", "--beats"], ["@cuts.mp4", "--find", "x", "--words", "w.json"], ["@cuts.mp4", "--nth", "1"],
                ["@cuts.mp4", "--plan", "OUT.json"]],
+    "look": [["@full.mp4", "--plan", "OUT.json"]],
+    "report": [["--after", "@full.mp4", "--plan", "OUT.json"]],
+    "verify": [["@full.mp4"], ["@full.mp4", "--quick"], ["@tone.wav"], ["@noaudio.mp4", "--quick"],
+               ["@tone.wav", "--quick", "--profile", "sns-short"], ["@tone.wav", "--quick", "--source", "tone.wav"],
+               ["@tone.wav", "--quick", "--plan", "OUT.json"], ["@tone.wav", "--quick", "--fast"], ["@u8.wav", "--quick"],
+               ["@tone.wav", "--quick", "--out", ".", "--no-overwrite", "COPYTO:tone.wav:tone_cut.mp4"]],
     "check": [["@full.mp4", "--content"], ["@full.mp4", "--levels", "bt709"], ["@full.mp4", "--compare", "full.mp4"],
               ["@full.mp4", "--compare", "full.mp4", "--expect-changed", "0-1"], ["@full.mp4", "--expect-removed", "0-1"],
               ["@full.mp4", "--expect-audio-changed", "none"], ["@full.mp4", "--change-grid", "64"],
               ["@full.mp4", "--change-floor", "30"], ["@full.mp4", "--plan", "OUT.json"]],
 }
 
-ANALYSIS_TOOLS = ("cropdetect", "scenes", "check")
+ANALYSIS_TOOLS = ("cropdetect", "scenes", "check", "look", "report", "verify")
 _FFMPEG_ECHO = re.compile(r"^((?:\[dry-run\] )?\$ )\S*/ffmpeg ")
 
 
@@ -1210,12 +1575,42 @@ def make_analysis_fixtures(fx: Path) -> None:
         subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
 
 
-def run_analysis_case(base, argv, d: Path, fx: Path):
+def _mask_times(value):
+    """verify's step times: how long a step ran differs between two correct runs."""
+    if isinstance(value, dict):
+        return {k: ("<s>" if k == "seconds" and isinstance(v, float) and "step" in value else _mask_times(v))
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_times(v) for v in value]
+    if isinstance(value, str):
+        value = re.sub(r"ffskill_verify_[A-Za-z0-9_]+", "ffskill_verify_<tmp>", value)
+        value = re.sub(r"^(  (?:PASS|FAIL)  .{16}) +[0-9.]+s", r"\1 <t>s", value, flags=re.M)
+        return re.sub(r"\| [0-9]+\.[0-9]s \|", "| <t>s |", value)
+    return value
+
+
+def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
     d.mkdir()
     cmd = list(base)
     first = None
     for a in argv:
         if a in ("--no-overwrite", "NOJSON"):
+            continue
+        if a.startswith("COPY:"):
+            shutil.copy2(fx / a[5:], d / a[5:])
+            continue
+        if a.startswith("PRE:"):
+            (d / a[4:]).write_bytes(b"x")
+            continue
+        if a.startswith("COPYTO:"):
+            src, _, dst = a[7:].partition(":")
+            (d / dst).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fx / src, d / dst)
+            continue
+        if a.startswith("WRITE:"):
+            name, _, body = a[6:].partition("=")
+            (d / name).write_bytes(body.encode("utf-8").decode("unicode_escape").encode("latin-1")
+                                   if name.endswith(".bin") else body.encode("utf-8"))
             continue
         if a.startswith("@"):
             shutil.copy2(fx / a[1:], d / a[1:])
@@ -1268,22 +1663,31 @@ def run_analysis_case(base, argv, d: Path, fx: Path):
             o["stdout"] = _normalise(proc.stdout, d)
         o["said"] = [_FFMPEG_ECHO.sub(r"\1ffmpeg ", _normalise(ln, d)) for ln in proc.stderr.splitlines()]
     import hashlib
-    o["files"] = {p.name: (hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir")
-                  for p in sorted(d.iterdir())}
+    def digest(p):
+        data = p.read_bytes()
+        if p.suffix in (".html", ".md"):
+            # a report names the folder it was made in (the --after's absolute path)
+            data = data.replace(str(d).encode("utf-8"), b"<dir>")
+            if mask:
+                data = mask(data.decode("utf-8")).encode("utf-8")
+        return hashlib.sha256(data).hexdigest()
+    o["files"] = {p.name: (digest(p) if p.is_file() else "dir") for p in sorted(d.iterdir())}
     o["inputs_unchanged"] = all((d / n).is_file() and (d / n).read_bytes() == b for n, b in before.items()
                                 if n not in ("exists.mp4",))
-    return o
+    return mask(o) if mask else o
 
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
-    cases = [c for c in ANALYSIS_COMMON + ANALYSIS_CASES[tool] if only in c[0]]
+    common = [] if tool in ("report", "verify") else ANALYSIS_COMMON  # their own cases
+    cases = [c for c in common + ANALYSIS_CASES[tool] if only in c[0]]
     failures = 0
     for i, (name, argv) in enumerate(cases):
         results = {}
         sides = (("py", [sys.executable, str(py_tool)]),
                  ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)]))
         for side, base in sides:
-            results[side] = run_analysis_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx)
+            results[side] = run_analysis_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx,
+                                              _mask_times if tool == "verify" else None)
         same = results["py"] == results["rs"]
         failures += not same
         print(f"{'same' if same else 'DIFF'}  {tool} {name}")

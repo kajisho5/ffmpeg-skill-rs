@@ -193,7 +193,8 @@ pub fn limited_range_filter(meta: &Value) -> Option<String> {
     ))
 }
 
-fn as_limited(meta: &Value) -> Value {
+/// as_limited(meta): the probe as it reads after limited_range_filter().
+pub fn as_limited(meta: &Value) -> Value {
     if limited_range_filter(meta).is_none() {
         return meta.clone();
     }
@@ -284,7 +285,19 @@ pub fn drawn_chain(
     colours: &[&str],
     neutral_chain: &str,
 ) -> String {
-    let line = meta;
+    drawn_chain_full(colour_chain, meta, colours, neutral_chain, meta, "d", false)
+}
+
+/// drawn_chain(colour_chain, meta, colours, neutral_chain, line_meta, tag, labelled).
+pub fn drawn_chain_full(
+    colour_chain: &str,
+    meta: &Value,
+    colours: &[&str],
+    neutral_chain: &str,
+    line: &Value,
+    tag: &str,
+    labelled: bool,
+) -> String {
     let mut pre = String::new();
     if ffmpeg_version() < (7, 1)
         && !video(meta)["pix_fmt"]
@@ -298,14 +311,45 @@ pub fn drawn_chain(
         return pre + colour_chain;
     }
     if ffmpeg_version() >= (7, 1) {
-        return label_chain(meta, line) + colour_chain;
+        let label = if labelled {
+            String::new()
+        } else {
+            label_chain(meta, line)
+        };
+        return label + colour_chain;
     }
     let (pix_fmt, full) = drawn_stream_format(&if pre.is_empty() {
         meta.clone()
     } else {
         as_limited(meta)
     });
-    pre + &rgb_island(colour_chain, neutral_chain, &pix_fmt, full, "d")
+    pre + &rgb_island(colour_chain, neutral_chain, &pix_fmt, full, tag)
+}
+
+/// mix_color_chains(metas, None, draws_colour): each mixed input's matrix and range chain.
+pub fn mix_color_chains(metas: &[Value], draws_colour: bool) -> Vec<String> {
+    let mut matrices: Vec<String> = metas.iter().map(crate::decision::matrix_chain).collect();
+    if draws_colour
+        || matrices.iter().any(|m| !m.is_empty())
+        || metas.iter().any(|m| video(m)["color_space"] == "bt709")
+    {
+        matrices = matrices
+            .into_iter()
+            .zip(metas)
+            .map(|(c, m)| {
+                if c.is_empty() {
+                    label_chain(m, &Value::Null)
+                } else {
+                    c
+                }
+            })
+            .collect();
+    }
+    matrices
+        .into_iter()
+        .zip(metas)
+        .map(|(c, m)| c + &range_chain(m, &Value::Null))
+        .collect()
 }
 
 /// rgb_chain_to_bt709(line_meta, pix_fmt), on a line with no alpha (not ported).
@@ -339,4 +383,66 @@ mod tests {
         assert!(!is_neutral_color("0xff0000"));
         assert!(is_neutral_color("#FFFFFF@0.5"));
     }
+}
+
+/// is_bt2020_sdr(v): BT.2020 primaries on a non-HDR transfer and no Dolby Vision.
+pub fn is_bt2020_sdr(v: &Value) -> bool {
+    let trc = v["color_transfer"].as_str().unwrap_or("");
+    truthy(&v["bt2020_or_hdr"])
+        && !truthy(&v["hdr_signal"])
+        && !truthy(&v["dolby_vision"])
+        && trc != "smpte2084"
+        && trc != "arib-std-b67"
+}
+
+fn tag<'a>(v: &'a Value, key: &str, default: &'a str) -> &'a str {
+    v[key].as_str().filter(|s| !s.is_empty()).unwrap_or(default)
+}
+
+/// hdr_to_sdr_chain(meta, tonemap, peak=1000, desat=0): PQ / HLG to BT.709 SDR.
+pub fn hdr_to_sdr_chain(v: &Value, tonemap: &str, peak: f64, desat: f64) -> String {
+    let trc = tag(v, "color_transfer", "smpte2084");
+    let prim = tag(v, "color_primaries", "bt2020");
+    let space = tag(v, "color_space", "bt2020nc");
+    let source_peak = if trc == "arib-std-b67" { 1000.0 } else { peak };
+    let missing = !(truthy(&v["color_transfer"])
+        && truthy(&v["color_primaries"])
+        && truthy(&v["color_space"]));
+    let mut chain: Vec<String> = vec![];
+    if missing {
+        chain.push(format!(
+            "setparams=color_primaries={prim}:color_trc={trc}:colorspace={space}"
+        ));
+    }
+    chain.push(format!(
+        "zscale=tin={trc}:pin={prim}:min={space}:rin={}:t=linear:npl=100",
+        tag(v, "color_range", "tv")
+    ));
+    chain.push("format=gbrpf32le".into());
+    chain.push("zscale=p=bt709".into());
+    chain.push(format!(
+        "tonemap=tonemap={tonemap}:desat={}:peak={}",
+        crate::py::g(desat),
+        crate::py::g(source_peak / 100.0)
+    ));
+    chain.push("zscale=t=bt709:m=bt709:r=tv".into());
+    chain.push("format=yuv420p".into());
+    chain.join(",")
+}
+
+/// bt2020_sdr_to_bt709_chain(meta): the gamut conversion only.
+pub fn bt2020_sdr_to_bt709_chain(v: &Value) -> String {
+    [
+        format!(
+            "zscale=tin={}:pin=bt2020:min={}:rin={}:t=linear",
+            tag(v, "color_transfer", "bt709"),
+            tag(v, "color_space", "bt2020nc"),
+            tag(v, "color_range", "tv")
+        ),
+        "format=gbrpf32le".into(),
+        "zscale=p=bt709".into(),
+        "zscale=t=bt709:m=bt709:r=tv".into(),
+        "format=yuv420p".into(),
+    ]
+    .join(",")
 }

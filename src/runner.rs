@@ -2580,6 +2580,20 @@ fn text_tmpdir(create: bool) -> String {
     not_ported("ffmpeg-skill", "a run with no private temp directory")
 }
 
+/// drawtext_text_opts(text): `textfile=<path>:expansion=none`, the text in a file of the run's
+/// private directory, written by run_ffmpeg() only if the command names it.
+pub fn drawtext_text_opts(text: &str) -> String {
+    let cleaned = crate::py::drawtext_clean(text);
+    let name = format!("t_{}.txt", &crate::py::sha256_hex(cleaned.as_bytes())[..16]);
+    let dry = st().dry_run;
+    let path = format!("{}/{name}", text_tmpdir(!dry));
+    st().pending_files.push((path.clone(), cleaned));
+    format!(
+        "textfile={}:expansion=none",
+        crate::decision::escape_filter_path(&path)
+    )
+}
+
 /// Write the side files this command names (flush_drawtext_textfiles), past the dry-run return.
 fn flush_pending_files(cmd: &[String]) {
     let pending = st().pending_files.clone();
@@ -2761,4 +2775,84 @@ pub fn still_input_args(path: &str) -> Vec<String> {
             .to_vec();
     }
     vec![]
+}
+
+// ---- running a sibling tool (report, verify) ----------------------------------------------------
+
+/// child_args(): the shared flags a tool that runs its siblings forwards to them.
+pub fn child_args() -> Vec<String> {
+    let s = st();
+    let mut a: Vec<String> = vec![];
+    if s.fast {
+        a.push("--fast".into());
+    }
+    if s.dry_run {
+        a.push("--dry-run".into());
+    }
+    if s.overwrite {
+        a.push("--overwrite".into());
+    }
+    a.push("--timeout".into());
+    a.push(crate::py::g(s.timeout));
+    a
+}
+
+/// child_limit(): the wall-clock ceiling of one sibling run, 4x the per-call --timeout plus 60 s.
+pub fn child_limit() -> Option<f64> {
+    let t = st().timeout;
+    if t == 0.0 || t.is_nan() || t > crate::state::MAX_TIMEOUT {
+        return None;
+    }
+    Some(t * 4.0 + 60.0)
+}
+
+/// The path of the sibling tool `name`: the ported binary beside this one.
+pub fn sibling_tool(name: &str) -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(name)))
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// run_tool([script, *args]): a sibling tool run to its end under child_limit(), its stdin its
+/// own; (exit code, stdout, stderr). Its argparse lines name it as the Python script does
+/// (`check.py: error: ...`). Past the ceiling it is stopped and its stdout is a timeout failure
+/// document, exit 124, as the reference builds one.
+pub fn run_tool(name: &str, args: &[String]) -> (i32, String, String) {
+    let limit = child_limit();
+    match run_sibling(name, args, limit) {
+        Some(r) => r,
+        None => {
+            let msg = format!(
+                "{name}.py did not finish within {} s (4x the per-ffmpeg --timeout plus 60 s) and was stopped",
+                crate::py::g(limit.unwrap_or(0.0))
+            );
+            let doc = serde_json::json!({"status": "failed", "exit_code": 124,
+                "error": {"kind": "timeout", "message": msg, "code": "TIMEOUT", "retryable": false},
+                "commands": []});
+            (124, crate::compact(&doc), format!("\nerror: {msg}\n"))
+        }
+    }
+}
+
+/// The sibling tool `name` run to its end, or None when it was stopped at `limit` seconds.
+pub fn run_sibling(
+    name: &str,
+    args: &[String],
+    limit: Option<f64>,
+) -> Option<(i32, String, String)> {
+    let mut cmd = vec![sibling_tool(name)];
+    cmd.extend(args.iter().cloned());
+    let out = capture_plain(&cmd, limit, false)?;
+    let prefix = format!("{name}: error: ");
+    let err: String = out
+        .stderr
+        .split_inclusive('\n')
+        .map(|l| match l.strip_prefix(&prefix) {
+            Some(rest) => format!("{name}.py: error: {rest}"),
+            None => l.to_string(),
+        })
+        .collect();
+    Some((out.code, out.stdout, err))
 }

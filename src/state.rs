@@ -60,6 +60,8 @@ pub struct State {
     pub pending_files: Vec<(String, String)>,
     /// the private directory those files go in, removed when the run ends
     pub text_tmpdir: Option<String>,
+    /// folders this run made that are removed at exit if they are still empty (verify's new --out)
+    pub rmdirs: Vec<String>,
     /// the long spellings of each parser option that has several (typed_spellings)
     pub long_aliases: Vec<Vec<String>>,
     /// temp directories a tool made for itself (tempfile.TemporaryDirectory), removed at the end
@@ -105,6 +107,7 @@ impl Default for State {
             time_mapped: None,
             pending_files: vec![],
             text_tmpdir: None,
+            rmdirs: vec![],
             long_aliases: vec![],
             temp_dirs: vec![],
             source_timecode: None,
@@ -432,6 +435,10 @@ pub fn remove_temp_dirs() {
     let dirs = std::mem::take(&mut st().temp_dirs);
     for d in dirs {
         let _ = std::fs::remove_dir_all(d);
+    }
+    let made = std::mem::take(&mut st().rmdirs);
+    for d in made {
+        let _ = std::fs::remove_dir(d);
     }
 }
 
