@@ -857,7 +857,11 @@ GRAPHICS_CASES = [
     ("title --primary --text-color", _G + ["--template", "title", "--title", "Hi", "--subtitle", "there", "--primary", "#00ff00",
                                             "--text-color", "0xff0000"]),
     ("title --primary yellow", _G + ["--template", "title", "--title", "Hi", "--primary", "yellow"]),
-    ("title --font a family that is not installed", _G + ["--template", "title", "--title", "Hi", "--font", "Nonexistent Family"]),
+    # NONDET: fontconfig answers a family that is not installed with whatever face it has (Noto Sans
+    # CJK, a .ttc, on the machine the ports were compared on), and drawtext drew that face's glyphs a
+    # little differently from one run of the reference to the next (three sizes in three runs)
+    ("title --font a family that is not installed", _G + ["--template", "title", "--title", "Hi", "--font", "Nonexistent Family",
+                                                         "NONDET"]),
     ("title --font-file", _G + ["--template", "title", "--title", "Hi", "COPY:font.ttf", "--font-file", "font.ttf"]),
     ("title --font-file missing", _G + ["--template", "title", "--title", "Hi", "--font-file", "nofont.ttf"]),
     ("title --font-file not a font", _G + ["--template", "title", "--title", "Hi", "WRITE:fake.ttf=hello", "--font-file", "fake.ttf"]),
@@ -980,7 +984,9 @@ OVERLAY_CASES = [
     ("--text, quotes and percent", _O + ["--text", "it's 100% done: [a,b];c\\d"]),
     ("--text blank", _O + ["--text", "   "]),
     ("--text with --scale", _O + ["--text", "Hi", "--scale", "100"]),
-    ("--text --font not installed", _O + ["--text", "Hi", "--font", "Nonexistent Family"]),
+    # NONDET: the face fontconfig substitutes, as graphics' case of the same family (its drawn glyphs
+    # varied between runs of the reference)
+    ("--text --font not installed", _O + ["--text", "Hi", "--font", "Nonexistent Family", "NONDET"]),
     ("--text --font-file", _O + ["--text", "Hi", "COPY:font.ttf", "--font-file", "font.ttf"]),
     ("--text --font-file not a font", _O + ["--text", "Hi", "WRITE:fake.ttf=hello", "--font-file", "fake.ttf"]),
     ("--text --emoji none", _O + ["--text", "Hi", "--emoji", "none"]),
