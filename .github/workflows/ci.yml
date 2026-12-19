@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kajisho5/ffmpeg-skill
+          # The reference is a fixed release, not main: a fix merged there changes what the ports
+          # must match, and is brought in by the PR that ports it, which also moves this tag.
+          ref: v4.40.40
           path: reference
       # The reference's argparse wording changes between Python versions (the quoting of choices,
       # which strings count as a negative number), so the Python side runs on the version the
