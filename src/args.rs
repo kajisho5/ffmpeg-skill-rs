@@ -303,6 +303,11 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
     )
 }
 
+/// parse() for a parser whose positional `input` may be left out (nargs="?"): "" when it was.
+pub fn parse_optional_input(tool: &str, opts: &[Opt]) -> Parsed {
+    parse_inner(tool, opts, 4, "input", &[])
+}
+
 /// parse() for a parser whose one positional, `name`, takes one or more (nargs="+"): argparse
 /// takes the first run of positionals for it, and a positional after an option is an
 /// unrecognized argument.
@@ -370,7 +375,8 @@ fn parse_inner(
         .collect();
     let mut i = 0;
     let mut only_positional = false;
-    // positional == 3: the runs of positionals, each closed by the option after it
+    // positional == 3: the runs of positionals, each closed by the option after it; 4: an
+    // optional `input` (nargs="?")
     let mut chunks: Vec<Vec<String>> = vec![];
     let mut chunk_open = false;
     while i < argv.len() {
@@ -387,7 +393,7 @@ fn parse_inner(
                 chunks.last_mut().unwrap().push(a);
             } else if positional == 2 && !run_closed {
                 inputs.push(a);
-            } else if input.is_none() && positional == 1 {
+            } else if input.is_none() && (positional == 1 || positional == 4) {
                 input = Some(a);
             } else {
                 unknown.push(a);
@@ -562,7 +568,7 @@ fn parse_inner(
         }
         usage_error(tool, &msg);
     }
-    if positional >= 2 {
+    if positional == 2 || positional == 3 {
         input = inputs.first().cloned();
     }
     let input = input.unwrap_or_default();

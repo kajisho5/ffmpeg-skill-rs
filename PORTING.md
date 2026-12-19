@@ -74,10 +74,10 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `overlay` | 774 | not started |
 | `graphics` | 932 | not started |
 | `check` | 982 | partial (`--content`, `--levels`, `--compare`, `--expect-changed`, `--expect-audio-changed`, `--expect-removed`, `--change-grid`, `--change-floor`, `--plan` refused): 68 cases |
-| `fit` | 1001 | not started |
+| `fit` | 1001 | ported (`--plan`, `--hw`, a `--crop-path` file that is not valid JSON or cannot be read for a reason but permission, a `--crop-path` number past 9e15, an aspect side or a centred `--rect` box of more than 30 digits refused): 255 cases |
 | `silence` | 1004 | not started |
 | `join` | 1094 | not started |
-| `export` | 1119 | not started |
+| `export` | 1119 | ported (`--plan`, `--hw`, a VideoToolbox line in place of a missing libx264/libx265 refused): 210 cases |
 | `audio` | 1233 | not started |
 | `batch` | 1416 | not started |
 | `cut` | 2227 | partial (one-span stream copy): 21 cases |
