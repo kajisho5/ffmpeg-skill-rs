@@ -15,6 +15,8 @@ pub enum Role {
     Input,
     /// a file this run wrote: a read failure is an output-verification failure
     Output,
+    /// an input read without recording it (role="inspect": no source-carry inventory)
+    Inspect,
 }
 
 pub const STILL_EXT: [&str; 10] = [
@@ -538,6 +540,11 @@ fn refuse_not_media(path: &str, se: &str) -> ! {
 
 /// _common.probe.probe(path, role): the description every tool reads, or the run's end.
 pub fn probe(path: &str, role: Role) -> Value {
+    probe_stream(path, role, 0)
+}
+
+/// probe(path, role, audio_stream=N): `audio` is the Nth audio stream (None past the last).
+pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
     let p = Path::new(path);
     let dry = st().dry_run;
     if !p.exists() || (role == Role::Output && dry) {
@@ -617,7 +624,9 @@ pub fn probe(path: &str, role: Role) -> Value {
         .iter()
         .filter(|s| s["codec_type"] == "audio")
         .collect();
-    let audio = audios.first().copied();
+    let audio = usize::try_from(audio_stream)
+        .ok()
+        .and_then(|i| audios.get(i).copied());
     let subs: Vec<&Value> = streams
         .iter()
         .filter(|s| s["codec_type"] == "subtitle")
@@ -869,6 +878,8 @@ pub fn probe(path: &str, role: Role) -> Value {
         "duration": out["duration"],
         "chapter_times": chapter_times,
     });
-    st().carry.insert(real, carry);
+    if role != Role::Inspect {
+        st().carry.insert(real, carry);
+    }
     out
 }

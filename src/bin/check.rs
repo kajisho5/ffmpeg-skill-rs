@@ -414,43 +414,8 @@ fn measure_loudness(path: &str) -> Option<(f64, f64)> {
     Some((lufs, tp))
 }
 
-/// probe.measured_level_dbfs(path, seconds=None): volumedetect's peak, None if unreadable.
 fn measured_peak_dbfs(path: &str) -> Option<f64> {
-    let ffmpeg = require_tool("ffmpeg");
-    let cmd: Vec<String> = [
-        ffmpeg.as_str(),
-        "-hide_banner",
-        "-nostdin",
-        "-i",
-        path,
-        "-map",
-        "0:a:0",
-        "-vn",
-        "-af",
-        "volumedetect",
-        "-f",
-        "null",
-        "-",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    let out = run_analysis(cmd, false, false);
-    let read = |key: &str| -> Option<f64> {
-        let i = out.stderr.find(key)?;
-        let rest = out.stderr[i + key.len()..].trim_start();
-        let n = rest
-            .char_indices()
-            .take_while(|(j, c)| c.is_ascii_digit() || *c == '.' || (*j == 0 && *c == '-'))
-            .count();
-        let (num, tail) = rest.split_at(n);
-        if num.is_empty() || num == "-" || !tail.starts_with(" dB") {
-            return None;
-        }
-        parse_py_float(num)
-    };
-    read("mean_volume:")?;
-    read("max_volume:")
+    ffskill::analysis::measured_peak_dbfs(path, 0)
 }
 
 struct Rows {

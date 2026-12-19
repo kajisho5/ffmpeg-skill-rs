@@ -12,6 +12,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   compare:
+    # The tools are split over four jobs: one job running every case took about 35 minutes with
+    # 33 tools and grows with each port.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -30,4 +36,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
       - run: cargo build --release
-      - run: python3 tests/compare.py --py reference --rs target/release
+      - name: compare this shard's tools
+        run: |
+          tools=$(python3 -c "import sys; sys.path.insert(0, 'tests'); import compare as c; ts = ['cut', 'probe', *c.WRITE_TOOLS, *c.ANALYSIS_TOOLS]; print(' '.join(ts[${{ matrix.shard }}::4]))")
+          echo "tools: $tools"
+          fail=0
+          for t in $tools; do python3 tests/compare.py --py reference --rs target/release --tool "$t" || fail=1; done
+          exit $fail
