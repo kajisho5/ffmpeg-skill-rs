@@ -107,3 +107,11 @@ pub fn frame_and_safe(name: &str) -> Option<(Option<(i64, i64)>, Safe)> {
         _ => return None,
     })
 }
+
+/// PLATFORMS[name]["fps"]: the frame rate a delivery is conformed to (None = left alone).
+pub fn platform_fps(name: &str) -> Option<f64> {
+    match name {
+        "tiktok" | "reels" | "shorts" | "x" | "linkedin" | "facebook" => Some(30.0),
+        _ => None,
+    }
+}

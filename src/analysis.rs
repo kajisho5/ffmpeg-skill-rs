@@ -821,3 +821,44 @@ pub fn detect_silences(path: &str, threshold: f64, min_silence: f64) -> Vec<(f64
     }
     silences
 }
+
+/// probe.measured_level_dbfs(path, seconds=None, audio_stream=N): volumedetect's peak, None if
+/// unreadable.
+pub fn measured_peak_dbfs(path: &str, audio_stream: i64) -> Option<f64> {
+    let ffmpeg = require_tool("ffmpeg");
+    let map = format!("0:a:{audio_stream}");
+    let cmd: Vec<String> = [
+        ffmpeg.as_str(),
+        "-hide_banner",
+        "-nostdin",
+        "-i",
+        path,
+        "-map",
+        &map,
+        "-vn",
+        "-af",
+        "volumedetect",
+        "-f",
+        "null",
+        "-",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let out = run_analysis(cmd, false, false);
+    let read = |key: &str| -> Option<f64> {
+        let i = out.stderr.find(key)?;
+        let rest = out.stderr[i + key.len()..].trim_start();
+        let n = rest
+            .char_indices()
+            .take_while(|(j, c)| c.is_ascii_digit() || *c == '.' || (*j == 0 && *c == '-'))
+            .count();
+        let (num, tail) = rest.split_at(n);
+        if num.is_empty() || num == "-" || !tail.starts_with(" dB") {
+            return None;
+        }
+        parse_py_float(num)
+    };
+    read("mean_volume:")?;
+    read("max_volume:")
+}

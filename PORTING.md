@@ -62,15 +62,15 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `broll` | 282 | ported (`--plan`, `--hw` refused): 137 cases |
 | `report` | 354 | ported (`--plan` refused; loudness measured as `loudness.py --measure-only` answers): 57 cases |
 | `loop` | 397 | ported (`--plan`, `--hw`, a loop of more than 100000 repeats refused): 132 cases |
-| `multicam` | 409 | not started |
+| `multicam` | 409 | ported (`--plan`, `--hw` refused): 73 cases |
 | `verify` | 413 | partial (a plan with any step but the copy cut, a copy cut under `--fast`, onto an existing file without `--overwrite` or of a sound codec the cut port does not copy as cut.py does, `--profile`/`--protect-ranges`/`--source`, `--plan` refused): 48 cases |
 | `loudness` | 417 | partial (`--bands`, `--stereo-width`, `--plan` refused): 151 cases |
 | `metadata` | 420 | ported (`--plan`, a `.wma` output refused): 163 cases |
 | `scenes` | 464 | partial (`--beats`, `--find`/`--words`/`--nth`, `--plan` refused): 66 cases |
 | `look` | 478 | ported (`--plan` refused): 114 cases |
-| `waveform` | 503 | not started |
-| `sync` | 508 | not started |
-| `color` | 698 | not started |
+| `waveform` | 503 | partial (`--title`, `--srt`, `--text` (the graphics.py and caption.py stages), `--brand`, `--plan`, `--hw` refused): 159 cases |
+| `sync` | 508 | ported (`--plan`, `--hw` refused): 82 cases |
+| `color` | 698 | partial (`--keep-alpha`, a source with an alpha plane on a re-encode outside `--dry-run`, a `LUT_3D_SIZE` of more than twelve digits, `--plan`, `--hw` refused): 163 cases |
 | `overlay` | 774 | not started |
 | `graphics` | 932 | not started |
 | `check` | 982 | partial (`--content`, `--levels`, `--compare`, `--expect-changed`, `--expect-audio-changed`, `--expect-removed`, `--change-grid`, `--change-floor`, `--plan` refused): 68 cases |

@@ -8,11 +8,11 @@ For the analysis tools (cropdetect, scenes, check, look, report, verify) a case 
 code, the whole document (or the text printed without --json), every stderr line, and the bytes of
 every file left (a report's own folder, and verify's step times, masked).
 For the writing tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere, background,
-speedramp, freeze, redact, stabilize, insert, crop, grid, sequence, loudness, metadata, loop, broll)
-a case compares the exit code, the whole result or failure document (the run's folder, file
-mtimes, the ffmpeg path, pids and temporary names masked), what the tool says on stderr
-(wrote/error/hint/warning lines), the decoded output (each of `outputs` too), and the files left
-in the folder.
+speedramp, freeze, redact, stabilize, insert, crop, grid, sequence, loudness, metadata, loop, broll,
+sync, multicam, waveform, color) a case compares the exit code, the whole result or failure
+document (the run's folder, file mtimes, the ffmpeg path, pids and temporary names masked), what
+the tool says on stderr (wrote/error/hint/warning lines), the decoded output (each of `outputs`
+too), the files left in the folder and the text of an .edl/.json side file the run wrote.
 
     python3 tests/compare.py --py ../ffmpeg-skill --rs target/release
 
@@ -219,6 +219,21 @@ WRITE_FIXTURES = [
                  "-map [v] -map [a] -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac"),
     ("noise.wav", "-f lavfi -i anoisesrc=d=2:a=0.9:seed=1 -c:a pcm_s16le"),
     ("ラベル.mp4", "-i noaudio.mp4 -c copy"),
+    # sync.py / multicam.py: one recording of noise bursts, cut at different starts
+    ("evt.wav", "-f lavfi -i anoisesrc=d=8:a=0.5:seed=3 -af \"volume='if(lt(mod(t,1.3),0.4),1,0.05)':eval=frame\" "
+                "-c:a pcm_s16le"),
+    ("camA.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=4 -ss 0.5 -i evt.wav -t 4 -c:v libx264 -preset veryfast "
+                 "-pix_fmt yuv420p -c:a aac -shortest"),
+    ("camB.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=3.5 -ss 1.0 -i evt.wav -t 3.5 -vf hue=h=90 -c:v libx264 "
+                 "-preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
+    ("camV.mp4", "-f lavfi -i testsrc2=s=180x320:r=30:d=3 -i evt.wav -t 3 -c:v libx264 -preset veryfast "
+                 "-pix_fmt yuv420p -c:a aac -shortest"),
+    ("mic.wav", "-ss 0.2 -i evt.wav -t 4 -c:a pcm_s16le"),
+    ("tcA.mov", "-ss 0.5 -i evt.wav -f lavfi -i testsrc2=s=320x240:r=30:d=4 -t 4 -map 1:v -map 0:a -c:v libx264 "
+                "-preset veryfast -pix_fmt yuv420p -c:a aac -shortest -timecode 01:00:00:00"),
+    ("long.wav", "-f lavfi -i anoisesrc=d=24:a=0.5:seed=7 -af \"volume='if(lt(mod(t*t,2.1),0.5),1,0.05)':eval=frame\" "
+                 "-c:a pcm_s16le"),
+    ("longdrift.wav", "-ss 0.3 -i long.wav -af asetrate=48048,aresample=48000 -c:a pcm_s16le"),
 ]
 
 # what every one of the three tools is asked, then each tool's own options
@@ -700,6 +715,8 @@ TOOL_EXTRA = {
     "metadata": ["--title", "T"],
     "loop": ["--times", "2"],
     "broll": ["--insert", "@noaudio.mp4", "--at", "0.5", "--duration", "0.4"],
+    "waveform": ["--width", "320", "--height", "240"],
+    "color": ["--correct", "--exposure", "0.2"],
 }
 
 # background makes its clip from ffmpeg's own sources: no input, its own cases
@@ -1268,6 +1285,359 @@ BROLL_CASES = [
     ("--ins shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--ins", "@vertical.mp4", "--at", "0.5"]),
 ]
 
+_S = ["@camA.mp4", "@camB.mp4"]
+SYNC_CASES = [
+    ("two cameras, measured", _S),
+    ("two cameras, measured, without --json", _S + ["NOJSON"]),
+    ("a camera and a recorder", ["@camA.mp4", "@mic.wav"]),
+    ("a camera and a recorder, without --json", ["@camA.mp4", "@mic.wav", "NOJSON"]),
+    ("three sources", _S + ["@mic.wav", "@camV.mp4"]),
+    ("three sources, without --json", _S + ["@mic.wav", "NOJSON"]),
+    ("three sources, --fix-drift", _S + ["@mic.wav", "--fix-drift", "NOJSON"]),
+    ("the same file twice", ["@camA.mp4", "@camA.mp4"]),
+    ("a sine against noise", ["@sdr.mp4", "@camA.mp4"]),
+    ("--fine-ms 0", _S + ["--fine-ms", "0"]),
+    ("--fine-ms 0.25", _S + ["--fine-ms", "0.25"]),
+    ("--fine-ms 30 (coarser than --step-ms)", _S + ["--fine-ms", "30"]),
+    ("--fine-ms -1", _S + ["--fine-ms=-1"]),
+    ("--fine-ms nan", _S + ["--fine-ms", "nan"]),
+    ("--step-ms 7", _S + ["--step-ms", "7"]),
+    ("--step-ms 0", _S + ["--step-ms", "0"]),
+    ("--step-ms -1", _S + ["--step-ms=-1"]),
+    ("--step-ms 1e9", _S + ["--step-ms", "1e9"]),
+    ("--step-ms 500 (too few blocks)", _S + ["--step-ms", "500"]),
+    ("--max-offset 0", _S + ["--max-offset", "0"]),
+    ("--max-offset -1", _S + ["--max-offset=-1"]),
+    ("--max-offset 0.1", _S + ["--max-offset", "0.1"]),
+    ("--max-offset 1e308", _S + ["--max-offset", "1e308"]),
+    ("--max-offset inf", _S + ["--max-offset", "inf"]),
+    ("--analyze-seconds 0", _S + ["--analyze-seconds", "0"]),
+    ("--analyze-seconds 901", _S + ["--analyze-seconds", "901"]),
+    ("--analyze-seconds 0.1 (too little audio)", _S + ["--analyze-seconds", "0.1"]),
+    ("--analyze-seconds 2", _S + ["--analyze-seconds", "2"]),
+    ("--fix-drift on short clips", _S + ["--fix-drift"]),
+    ("--fix-drift on short clips, without --json", _S + ["--fix-drift", "NOJSON"]),
+    ("--fix-drift measured", ["@long.wav", "@longdrift.wav", "--fix-drift", "--analyze-seconds", "4", "--drift-window", "6"]),
+    ("--fix-drift measured, without --json", ["@long.wav", "@longdrift.wav", "--fix-drift", "--analyze-seconds", "4",
+                                             "--drift-window", "6", "NOJSON"]),
+    ("--fix-drift --fine-ms 0", ["@long.wav", "@longdrift.wav", "--fix-drift", "--analyze-seconds", "4", "--drift-window", "6",
+                                 "--fine-ms", "0"]),
+    ("--fix-drift, a dry run", ["@long.wav", "@longdrift.wav", "--fix-drift", "--analyze-seconds", "4", "--drift-window", "6",
+                                "--dry-run"]),
+    ("--fix-drift --trim-second", ["@long.wav", "@longdrift.wav", "--fix-drift", "--analyze-seconds", "4", "--drift-window", "6",
+                                   "--trim-second", "-o", "OUT.wav"]),
+    ("--fix-drift --replace-audio onto a camera", ["@camA.mp4", "@longdrift.wav", "--fix-drift", "--analyze-seconds", "3",
+                                                   "--drift-window", "6", "--replace-audio", "-o", "OUT.mp4"]),
+    ("--drift-window 0", ["@long.wav", "@longdrift.wav", "--fix-drift", "--analyze-seconds", "4", "--drift-window", "0"]),
+    ("--drift-window -1", _S + ["--fix-drift", "--drift-window=-1"]),
+    ("--drift-window 1e9", _S + ["--fix-drift", "--drift-window", "1e9"]),
+    ("--replace-audio, a later second", _S + ["--replace-audio", "-o", "OUT.mp4"]),
+    ("--replace-audio, an earlier recorder", ["@camA.mp4", "@mic.wav", "--replace-audio", "-o", "OUT.mp4"]),
+    ("--replace-audio into Matroska", ["@camA.mp4", "@mic.wav", "--replace-audio", "-o", "OUT.mkv"]),
+    ("--replace-audio, the default output", ["@camA.mp4", "@mic.wav", "--replace-audio"]),
+    ("--replace-audio, a late sound", ["@camA.mp4", "@late.mp4", "--replace-audio", "-o", "OUT.mp4"]),
+    ("--replace-audio, a late sound in MPEG-TS", ["@camA.mp4", "@late.ts", "--replace-audio", "-o", "OUT.mp4"]),
+    ("--replace-audio --fine-ms 0.25", _S + ["--replace-audio", "--fine-ms", "0.25", "-o", "OUT.mp4"]),
+    ("--replace-audio, a dry run", _S + ["--replace-audio", "-o", "OUT.mp4", "--dry-run"]),
+    ("--replace-audio, without --json", _S + ["--replace-audio", "-o", "OUT.mp4", "NOJSON"]),
+    ("--replace-audio onto WebM (no copy)", ["@camA.mp4", "@mic.wav", "--replace-audio", "-o", "OUT.webm"]),
+    ("--trim-second, a later second (padded)", _S + ["--trim-second", "-o", "OUT.mp4"]),
+    ("--trim-second, an earlier second (trimmed)", ["@camB.mp4", "@camA.mp4", "--trim-second", "-o", "OUT.mp4"]),
+    ("--trim-second, a recorder (copied)", ["@camA.mp4", "@mic.wav", "--trim-second", "-o", "OUT.wav"]),
+    ("--trim-second, a recorder into .m4a", ["@camA.mp4", "@mic.wav", "--trim-second", "-o", "OUT.m4a"]),
+    ("--trim-second, a recorder padded", ["@mic.wav", "@camA.mp4", "--trim-second", "-o", "OUT.mp4"]),
+    ("--trim-second, the default output", ["@camB.mp4", "@camA.mp4", "--trim-second"]),
+    ("--trim-second, a timecoded second", ["@camB.mp4", "@tcA.mov", "--trim-second", "-o", "OUT.mov"]),
+    ("--trim-second, a padded timecoded second", ["@mic.wav", "@tcA.mov", "--trim-second", "-o", "OUT.mov"]),
+    ("--trim-second, a late sound", ["@camA.mp4", "@late.mp4", "--trim-second", "-o", "OUT.mp4"]),
+    ("--trim-second, two audio tracks", ["@sdr.mp4", "@twoaudio.mp4", "--trim-second", "-o", "OUT.mp4"]),
+    ("--trim-second --codec hevc", ["@camB.mp4", "@camA.mp4", "--trim-second", "-o", "OUT.mp4", "--codec", "hevc", "NONDET"]),
+    ("--trim-second --quality 30 --fast", ["@camB.mp4", "@camA.mp4", "--trim-second", "-o", "OUT.mp4", "--quality", "30", "--fast"]),
+    ("--trim-second, a dry run", ["@camB.mp4", "@camA.mp4", "--trim-second", "-o", "OUT.mp4", "--dry-run"]),
+    ("--trim-second, without --json", ["@camB.mp4", "@camA.mp4", "--trim-second", "-o", "OUT.mp4", "NOJSON"]),
+    ("--trim-second, the output is the reference", ["@camB.mp4", "@camA.mp4", "--trim-second", "-o", "camB.mp4"]),
+    ("--replace-audio, the output is the second", _S + ["--replace-audio", "-o", "camB.mp4"]),
+    ("--replace-audio and --trim-second", _S + ["--replace-audio", "--trim-second", "-o", "OUT.mp4"]),
+    ("--replace-audio with three sources", _S + ["@mic.wav", "--replace-audio", "-o", "OUT.mp4"]),
+    ("an existing output without --overwrite", _S + ["--trim-second", "-o", "EXISTS.mp4", "--no-overwrite"]),
+    ("--json-brief", _S + ["--trim-second", "-o", "OUT.mp4", "--json-brief"]),
+    ("a reference with no audio", ["@noaudio.mp4", "@camA.mp4"]),
+    ("a second with no audio", ["@camA.mp4", "@noaudio.mp4"]),
+    ("a still as the second", ["@camA.mp4", "@still.png"]),
+    ("a missing second", ["@camA.mp4", "MISSING.mp4"]),
+    ("a missing reference, a dry run", ["MISSING.mp4", "@camA.mp4", "--dry-run"]),
+    ("a text file as the second", ["@camA.mp4", "TEXT.mp4"]),
+    ("one input only", ["@camA.mp4"]),
+    ("the second after an option", ["@camA.mp4", "--fine-ms", "1", "@camB.mp4", "@mic.wav"]),
+    ("a third after an option", ["@camA.mp4", "@camB.mp4", "--fine-ms", "1", "@mic.wav"]),
+    ("-- before the sources", ["--", "@camA.mp4", "@camB.mp4"]),
+    ("a misspelt flag", _S + ["--fix-drfit"]),
+    ("--fix shortened", _S + ["--fix"]),
+    ("--timeout -1", _S + ["--timeout", "-1"]),
+]
+
+_M = ["@camA.mp4", "@camB.mp4"]
+MULTICAM_CASES = [
+    ("--offsets-only", _M + ["--offsets-only"]),
+    ("--offsets-only, without --json", _M + ["--offsets-only", "NOJSON"]),
+    ("--offsets-only, four inputs", _M + ["@mic.wav", "@camV.mp4", "--offsets-only"]),
+    ("--offsets-only --fix-drift on short clips", _M + ["@mic.wav", "--offsets-only", "--fix-drift"]),
+    ("--offsets-only --fix-drift, without --json", _M + ["--offsets-only", "--fix-drift", "NOJSON"]),
+    ("--offsets-only --max-offset 0", _M + ["--offsets-only", "--max-offset", "0"]),
+    ("--offsets-only --max-offset -1", _M + ["--offsets-only", "--max-offset=-1"]),
+    ("--offsets-only --analyze-seconds 0.1", _M + ["--offsets-only", "--analyze-seconds", "0.1"]),
+    ("--offsets-only --analyze-seconds 0", _M + ["--offsets-only", "--analyze-seconds", "0"]),
+    ("--offsets-only --analyze-seconds 901", _M + ["--offsets-only", "--analyze-seconds", "901"]),
+    ("--offsets-only, a sine against noise", ["@sdr.mp4", "@camA.mp4", "--offsets-only"]),
+    ("--switch", _M + ["--switch", "0-1.5:1,2-3:1", "-o", "OUT.mp4"]),
+    ("--switch, a camera that has not started", _M + ["--switch", "0-0.3:1,1-3:1", "-o", "OUT.mp4"]),
+    ("--switch with mm:ss", _M + ["--switch", "0:00.5-0:02:1", "-o", "OUT.mp4"]),
+    ("--switch out of order", _M + ["--switch", "2-3:1,0.5-1:1", "-o", "OUT.mp4"]),
+    ("--switch overlapping", _M + ["--switch", "0-2:1,1-3:0", "-o", "OUT.mp4"]),
+    ("--switch past the end", _M + ["--switch", "1-99:1", "-o", "OUT.mp4"]),
+    ("--switch under a millisecond", _M + ["--switch", "1-1.0004:1", "-o", "OUT.mp4"]),
+    ("--switch leaving a sliver", _M + ["--switch", "0.0004-3:1", "-o", "OUT.mp4"]),
+    ("--switch, end before start", _M + ["--switch", "2-1:1", "-o", "OUT.mp4"]),
+    ("--switch, no camera", _M + ["--switch", "0-1", "-o", "OUT.mp4"]),
+    ("--switch, a bad camera", _M + ["--switch", "0-1:x", "-o", "OUT.mp4"]),
+    ("--switch, camera 5", _M + ["--switch", "0-1:5", "-o", "OUT.mp4"]),
+    ("--switch, camera -1", _M + ["--switch", "0-1:-1", "-o", "OUT.mp4"]),
+    ("--switch, a bad time", _M + ["--switch", "a-1:1", "-o", "OUT.mp4"]),
+    ("--switch, empty entries", _M + ["--switch", " , 0-1:1 ,", "-o", "OUT.mp4"]),
+    ("--switch to a recorder", _M + ["@mic.wav", "--switch", "0-1:2", "-o", "OUT.mp4"]),
+    ("--switch, --audio 2", _M + ["@mic.wav", "--switch", "1-2:1", "--audio", "2", "-o", "OUT.mp4"]),
+    ("--switch, --audio 1", _M + ["--switch", "1-2:1", "--audio", "1", "-o", "OUT.mp4"]),
+    ("--audio 5", _M + ["--switch", "1-2:1", "--audio", "5", "-o", "OUT.mp4"]),
+    ("--audio -1", _M + ["--switch", "1-2:1", "--audio=-1", "-o", "OUT.mp4"]),
+    ("--switch, a vertical camera", _M + ["@camV.mp4", "--switch", "0.6-2:2", "-o", "OUT.mp4"]),
+    ("--auto 1", _M + ["--auto", "1", "-o", "OUT.mp4"]),
+    ("--auto 0.7, three cameras", _M + ["@camV.mp4", "--auto", "0.7", "-o", "OUT.mp4"]),
+    ("--auto 0", _M + ["--auto", "0", "-o", "OUT.mp4"]),
+    ("--auto -1", _M + ["--auto=-1", "-o", "OUT.mp4"]),
+    ("--auto 1e9", _M + ["--auto", "1e9", "-o", "OUT.mp4"]),
+    ("--auto nan", _M + ["--auto", "nan", "-o", "OUT.mp4"]),
+    ("--switch energy", _M + ["--switch", "energy", "-o", "OUT.mp4"]),
+    ("--switch energy --min-shot 0.25", _M + ["@camV.mp4", "--switch", "energy", "--min-shot", "0.25", "-o", "OUT.mp4"]),
+    ("--switch energy --min-shot 99", _M + ["--switch", "energy", "--min-shot", "99", "-o", "OUT.mp4"]),
+    ("--min-shot 0", _M + ["--switch", "energy", "--min-shot", "0", "-o", "OUT.mp4"]),
+    ("--min-shot -1", _M + ["--switch", "energy", "--min-shot=-1", "-o", "OUT.mp4"]),
+    ("neither --switch nor --auto", _M + ["-o", "OUT.mp4"]),
+    ("--edl and --write-project", _M + ["--switch", "0.5-2:1", "-o", "OUT.mp4", "--edl", "cut.edl", "--write-project", "proj.json"]),
+    ("--edl, a dry run", _M + ["--switch", "0.5-2:1", "-o", "OUT.mp4", "--edl", "cut.edl", "--dry-run"]),
+    ("--write-project onto the output", _M + ["--switch", "0.5-2:1", "-o", "OUT.mp4", "--write-project", "OUT.mp4"]),
+    ("--edl onto an input", _M + ["--switch", "0.5-2:1", "-o", "OUT.mp4", "--edl", "camA.mp4"]),
+    ("--edl into a missing folder", _M + ["--switch", "0.5-2:1", "-o", "OUT.mp4", "--edl", "nodir/cut.edl"]),
+    ("--width 160 --height 90", _M + ["--auto", "1", "-o", "OUT.mp4", "--width", "160", "--height", "90"]),
+    ("--width -2", _M + ["--auto", "1", "-o", "OUT.mp4", "--width=-2"]),
+    ("--fps 24", _M + ["--auto", "1", "-o", "OUT.mp4", "--fps", "24"]),
+    ("--fps 29.97", _M + ["--auto", "1", "-o", "OUT.mp4", "--fps", "29.97"]),
+    ("--fps 30000/1001", _M + ["--auto", "1", "-o", "OUT.mp4", "--fps", "30000/1001"]),
+    ("--fps 0", _M + ["--auto", "1", "-o", "OUT.mp4", "--fps", "0"]),
+    ("--preset ultrafast --quality 30", _M + ["--auto", "1", "-o", "OUT.mp4", "--preset", "ultrafast", "--quality", "30"]),
+    ("--codec hevc", _M + ["--auto", "1", "-o", "OUT.mp4", "--codec", "hevc", "NONDET"]),
+    ("--fix-drift on short clips, a render", _M + ["--auto", "1", "-o", "OUT.mp4", "--fix-drift"]),
+    ("a BT.601 camera", ["@camA.mp4", "@bt601a.mp4", "--switch", "0-0.5:1", "-o", "OUT.mp4"]),
+    ("non-square pixels", ["@camA.mp4", "@sar.mp4", "--offsets-only"]),
+    ("the default output", _M + ["--auto", "1"]),
+    ("a dry run", _M + ["--auto", "1", "-o", "OUT.mp4", "--dry-run"]),
+    ("without --json", _M + ["--auto", "1", "-o", "OUT.mp4", "NOJSON"]),
+    ("--json-brief", _M + ["--auto", "1", "-o", "OUT.mp4", "--json-brief"]),
+    ("an existing output without --overwrite", _M + ["--auto", "1", "-o", "EXISTS.mp4", "--no-overwrite"]),
+    ("the output is an input", _M + ["--auto", "1", "-o", "camB.mp4"]),
+    ("one input", ["@camA.mp4", "--offsets-only"]),
+    ("a reference with no video", ["@mic.wav", "@camA.mp4", "--auto", "1"]),
+    ("an input with no audio", _M + ["@noaudio.mp4", "--auto", "1"]),
+    ("a missing input", _M + ["MISSING.mp4", "--offsets-only"]),
+    ("a misspelt flag", _M + ["--swtich", "0-1:1"]),
+    ("--off shortened", _M + ["--off"]),
+    ("-- before an option-like name", _M + ["--offsets-only", "--", "--json"]),
+]
+
+_W = ["--width", "320", "--height", "240"]
+WAVEFORM_CASES = [
+    ("a sound", ["@tone.wav", "-o", "OUT.mp4"] + _W),
+    ("a sound, the default output", ["@tone.wav"] + _W),
+    ("a sound into .m4a", ["@tone.wav", "-o", "OUT.m4a"] + _W),
+    ("a sound into .aiff", ["@tone.wav", "-o", "OUT.aiff"] + _W),
+    ("noise, --waveform-mode p2p", ["@noise.wav", "-o", "OUT.mp4", "--waveform-mode", "p2p"] + _W),
+    ("--waveform-mode cline --split-channels", ["@twoaudio.mp4", "-o", "OUT.mp4", "--waveform-mode", "cline", "--split-channels"] + _W),
+    ("--style spectrum", ["@noise.wav", "-o", "OUT.mp4", "--style", "spectrum"] + _W),
+    ("--style spectrum --split-channels", ["@sdr.mp4", "-o", "OUT.mp4", "--style", "spectrum", "--split-channels"] + _W),
+    ("--style spectrum --color red", ["@noise.wav", "-o", "OUT.mp4", "--style", "spectrum", "--color", "red"] + _W),
+    ("--style spectrum --waveform-mode p2p", ["@noise.wav", "-o", "OUT.mp4", "--style", "spectrum", "--waveform-mode", "p2p"] + _W),
+    ("--style spectrum --background navy", ["@noise.wav", "-o", "OUT.mp4", "--style", "spectrum", "--background", "navy"] + _W),
+    ("--color cyan|magenta", ["@twoaudio.mp4", "-o", "OUT.mp4", "--color", "cyan|magenta", "--split-channels"] + _W),
+    ("--color white --background gray", ["@tone.wav", "-o", "OUT.mp4", "--color", "white", "--background", "gray"] + _W),
+    ("--color 0xff8800@0.5", ["@tone.wav", "-o", "OUT.mp4", "--color", "0xff8800@0.5"] + _W),
+    ("--color bogus", ["@tone.wav", "-o", "OUT.mp4", "--color", "bogus"] + _W),
+    ("--background bogus", ["@tone.wav", "-o", "OUT.mp4", "--background", "bogus"] + _W),
+    ("--width 321", ["@tone.wav", "-o", "OUT.mp4", "--width", "321", "--height", "240"]),
+    ("--width 0", ["@tone.wav", "-o", "OUT.mp4", "--width", "0", "--height", "240"]),
+    ("--width -2", ["@tone.wav", "-o", "OUT.mp4", "--width=-2", "--height", "240"]),
+    ("--width 99999", ["@tone.wav", "-o", "OUT.mp4", "--width", "99999", "--height", "240"]),
+    ("--fps 30", ["@tone.wav", "-o", "OUT.mp4", "--fps", "30"] + _W),
+    ("--fps 30000/1001", ["@tone.wav", "-o", "OUT.mp4", "--fps", "30000/1001"] + _W),
+    ("--fps 0", ["@tone.wav", "-o", "OUT.mp4", "--fps", "0"] + _W),
+    ("--fps nan", ["@tone.wav", "-o", "OUT.mp4", "--fps", "nan"] + _W),
+    ("--audio-stream 1", ["@twoaudio.mp4", "-o", "OUT.mp4", "--audio-stream", "1"] + _W),
+    ("--audio-stream 2", ["@twoaudio.mp4", "-o", "OUT.mp4", "--audio-stream", "2"] + _W),
+    ("a silent input", ["@silence.wav", "-o", "OUT.mp4"] + _W),
+    ("a silent input, --on-silent fail", ["@silence.wav", "-o", "OUT.mp4", "--on-silent", "fail"] + _W),
+    ("a silent input, a dry run", ["@silence.wav", "-o", "OUT.mp4", "--on-silent", "fail", "--dry-run"] + _W),
+    ("--silence-threshold 0", ["@tone.wav", "-o", "OUT.mp4", "--silence-threshold", "0"] + _W),
+    ("--silence-threshold -5 (a loud input under it)", ["@tone.wav", "-o", "OUT.mp4", "--silence-threshold", "-5"] + _W),
+    ("--silence-threshold -1e9", ["@tone.wav", "-o", "OUT.mp4", "--silence-threshold", "-1e9"] + _W),
+    ("--image", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png"] + _W),
+    ("--image --position top --vis-height 0.5 --opacity 0.6", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--position", "top",
+                                                              "--vis-height", "0.5", "--opacity", "0.6"] + _W),
+    ("--image --position center", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.jpg", "--position", "center"] + _W),
+    ("--image --image-fit contain", ["@tone.wav", "-o", "OUT.mp4", "--image", "@oddstill.png", "--image-fit", "contain"] + _W),
+    ("--image --image-fit blur", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--image-fit", "blur", "--width", "160",
+                                  "--height", "320"]),
+    ("--image non-square pixels", ["@tone.wav", "-o", "OUT.mp4", "--image", "@sarstill.png"] + _W),
+    ("--image with alpha", ["@tone.wav", "-o", "OUT.mp4", "--image", "@rgba.png"] + _W),
+    ("--image a video", ["@tone.wav", "-o", "OUT.mp4", "--image", "@sdr.mp4"] + _W),
+    ("--image missing", ["@tone.wav", "-o", "OUT.mp4", "--image", "nope.png"] + _W),
+    ("--image a URL", ["@tone.wav", "-o", "OUT.mp4", "--image", "http://127.0.0.1:9/a.png"] + _W),
+    ("--image a text file", ["@tone.wav", "-o", "OUT.mp4", "--image", "TEXT.mp4"] + _W),
+    ("--image --background red", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--background", "red"] + _W),
+    ("--image, a dry run", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--dry-run"] + _W),
+    ("--opacity 2", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--opacity", "2"] + _W),
+    ("--opacity -1", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--opacity=-1"] + _W),
+    ("--vis-height 0", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--vis-height", "0"] + _W),
+    ("--vis-height 1e9", ["@tone.wav", "-o", "OUT.mp4", "--image", "@still.png", "--vis-height", "1e9"] + _W),
+    ("--position without --image", ["@tone.wav", "-o", "OUT.mp4", "--position", "top"] + _W),
+    ("--opacity without --image", ["@tone.wav", "-o", "OUT.mp4", "--opacity", "0.5"] + _W),
+    ("--platform reels --image", ["@tone.wav", "-o", "OUT.mp4", "--platform", "reels", "--image", "@still.png", "NONDET"]),
+    ("--platform ig, a dry run", ["@tone.wav", "-o", "OUT.mp4", "--platform", "ig", "--dry-run"]),
+    ("--platform x", ["@shorttone.wav", "-o", "OUT.mp4", "--platform", "x"]),
+    ("--platform podcast", ["@tone.wav", "-o", "OUT.mp4", "--platform", "podcast"]),
+    ("--platform youtube", ["@shorttone.wav", "-o", "OUT.mp4", "--platform", "YouTube"]),
+    ("--at", ["@tone.wav", "--at", "1", "-o", "OUT.png"] + _W),
+    ("--at twice", ["@noise.wav", "--at", "0.5", "--at", "1.5", "--window", "1", "-o", "OUT.png"] + _W),
+    ("--at, the default output", ["@noise.wav", "--at", "1"] + _W),
+    ("--at 0 and the end", ["@noise.wav", "--at", "0", "--at", "2"] + _W),
+    ("--at past the end", ["@noise.wav", "--at", "3", "-o", "OUT.png"] + _W),
+    ("--at -1", ["@noise.wav", "--at=-1", "-o", "OUT.png"] + _W),
+    ("--at 00:00:01:00 on a 30 fps clip", ["@sdr.mp4", "--at", "00:00:01:00", "-o", "OUT.png"] + _W),
+    ("--at --split-channels --color red", ["@twoaudio.mp4", "--at", "1", "--split-channels", "--color", "red", "-o", "OUT.png"] + _W),
+    ("--at --window 0", ["@noise.wav", "--at", "1", "--window", "0", "-o", "OUT.png"] + _W),
+    ("--at --window 31", ["@noise.wav", "--at", "1", "--window", "31", "-o", "OUT.png"] + _W),
+    ("--at --window 0.0001", ["@noise.wav", "--at", "1", "--window", "0.0001", "-o", "OUT.png"] + _W),
+    ("--at, a small picture", ["@noise.wav", "--at", "1", "-o", "OUT.png", "--width", "200", "--height", "240"]),
+    ("--at into .jpg", ["@noise.wav", "--at", "1", "-o", "OUT.jpg"] + _W),
+    ("--at --fps 30", ["@noise.wav", "--at", "1", "-o", "OUT.png", "--fps", "30"] + _W),
+    ("--at --fast --codec hevc", ["@noise.wav", "--at", "1", "-o", "OUT.png", "--fast", "--codec", "hevc"] + _W),
+    ("--at --style spectrum", ["@noise.wav", "--at", "1", "-o", "OUT.png", "--style", "spectrum"] + _W),
+    ("--at --platform x", ["@noise.wav", "--at", "1", "-o", "OUT.png", "--platform", "x"]),
+    ("--at --image", ["@noise.wav", "--at", "1", "-o", "OUT.png", "--image", "@still.png"] + _W),
+    ("--at, a dry run", ["@noise.wav", "--at", "1", "-o", "OUT.png", "--dry-run"] + _W),
+    ("--at, an existing output", ["@noise.wav", "--at", "1", "-o", "out.png", "WRITE:out.png=x", "--no-overwrite"] + _W),
+    ("--at, two existing outputs", ["@noise.wav", "--at", "1", "--at", "1.5", "-o", "out.png", "WRITE:out_01.png=x",
+                                    "WRITE:out_02.png=x", "--no-overwrite"] + _W),
+    ("--at, two existing outputs replaced", ["@noise.wav", "--at", "1", "--at", "1.5", "-o", "out.png", "WRITE:out_01.png=x",
+                                             "WRITE:out_02.png=x"] + _W),
+    ("--at, the output is the input", ["@still.png", "--at", "1", "-o", "still.png"] + _W),
+    ("--window without --at", ["@tone.wav", "-o", "OUT.mp4", "--window", "2"] + _W),
+    ("--window nan", ["@tone.wav", "--at", "1", "-o", "OUT.png", "--window", "nan"] + _W),
+]
+
+COLOR_CASES = [
+    ("--correct, every value", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "0.3", "--contrast", "1.1", "--saturation", "1.05",
+                                "--temperature", "5600", "--tint", "-0.05", "--gamma", "1.2", "--lift", "0.04", "--gain", "-0.03"]),
+    ("--correct, all defaults", ["@sdr.mp4", "-o", "OUT.mp4", "--correct"]),
+    ("--correct --levels-* --curves", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--levels-in-black", "16", "--levels-in-white", "235",
+                                       "--levels-out-black", "8", "--levels-out-white", "250", "--curves", "medium_contrast"]),
+    ("--correct --curves only", ["@bt601.mp4", "-o", "OUT.mp4", "--correct", "--curves", "vintage"]),
+    ("--correct --exposure 3.5", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "3.5"]),
+    ("--correct --exposure -3", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure=-3"]),
+    ("--correct --contrast -0.1", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--contrast=-0.1"]),
+    ("--correct --temperature 1999", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--temperature", "1999"]),
+    ("--correct --temperature 1e9", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--temperature", "1e9"]),
+    ("--correct --tint 2", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--tint", "2"]),
+    ("--correct --tint nan", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--tint", "nan"]),
+    ("--correct --gamma 0", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--gamma", "0"]),
+    ("--correct --lift -1", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--lift=-1"]),
+    ("--correct --levels-in-black 300", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--levels-in-black", "300"]),
+    ("--correct --levels-in-black -1", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--levels-in-black=-1"]),
+    ("--correct black above white", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--levels-in-black", "200", "--levels-in-white", "100"]),
+    ("--correct out black above white", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--levels-out-black", "255", "--levels-out-white", "255"]),
+    ("--correct --curves bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--curves", "bogus"]),
+    ("--correct on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "0.2"]),
+    ("--correct --force on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "0.2", "--force", "NONDET"]),
+    ("--correct, a dry run", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "0.2", "--dry-run"]),
+    ("--correct, a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--correct", "--dry-run"]),
+    ("--correct --legalize bt709", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--legalize", "bt709"]),
+    ("--correct --gain 0.4 --legalize ebu-r103", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--gain", "0.4", "--legalize", "ebu-r103"]),
+    ("--legalize on a full-range source", ["@fullrange.mp4", "-o", "OUT.mp4", "--correct", "--legalize", "bt709"]),
+    ("--legalize, a dry run", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--legalize", "bt709", "--dry-run"]),
+    ("--legalize --codec hevc", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--legalize", "bt709", "--codec", "hevc"]),
+    ("--legalize --retag", ["@sdr.mp4", "-o", "OUT.mp4", "--retag", "bt709", "--legalize", "bt709"]),
+    ("--legalize --strip-dovi", ["@hdr.mp4", "-o", "OUT.mp4", "--strip-dovi", "--legalize", "bt709"]),
+    ("--lut", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:look.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 0.9 0\n1 0.9 0\n0 0 1\n1 0 1\n0 0.9 1\n1 0.9 1\n",
+                "look.cube"]),
+    ("--lut --lut-strength 0.4", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:look.cube=# a look\nTITLE \"x\"\nLUT_3D_SIZE 2\n0 0 0\n1 0 0\n"
+                                  "0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n", "look.cube", "--lut-strength", "0.4"]),
+    ("--lut --lut-strength 0", ["@bt601.mp4", "-o", "OUT.mp4", "--lut", "WRITE:l.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n"
+                                "1 0 1\n0 1 1\n1 1 1\n", "l.cube", "--lut-strength", "0"]),
+    ("--lut --lut-strength 1.5", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:l.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n"
+                                  "1 0 1\n0 1 1\n1 1 1\n", "l.cube", "--lut-strength", "1.5"]),
+    ("--lut --codec prores", ["@bt601.mp4", "-o", "OUT.mov", "--lut", "WRITE:l.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n"
+                              "1 0 1\n0 1 1\n1 1 1\n", "l.cube", "--codec", "prores"]),
+    ("--lut, rows missing", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:l.cube=LUT_3D_SIZE 3\n0 0 0\n1 1 1\n", "l.cube"]),
+    ("--lut, a 1D LUT", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:l.cube=LUT_1D_SIZE 2\n0 0 0\n1 1 1\n", "l.cube"]),
+    ("--lut, no size", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:l.cube=0 0 0\n", "l.cube"]),
+    ("--lut, not numbers", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:l.cube=LUT_3D_SIZE 2\na b c\n", "l.cube"]),
+    ("--lut, a folder", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "ADIR"]),
+    ("--lut missing", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "nope.cube"]),
+    ("--lut on HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--lut", "nope.cube"]),
+    ("--lut, a .3dl left to lut3d", ["@sdr.mp4", "-o", "OUT.mp4", "--lut", "WRITE:l.3dl=nonsense\n", "l.3dl"]),
+    ("--lut-strength without --lut", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--lut-strength", "0.5"]),
+    ("--to-sdr on HDR10", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr"]),
+    ("--to-sdr --tonemap mobius --peak 400 --desat 0.5", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--tonemap", "mobius", "--peak", "400",
+                                                          "--desat", "0.5"]),
+    ("--to-sdr --peak 0", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--peak", "0"]),
+    ("--to-sdr --peak -1", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--peak=-1"]),
+    ("--to-sdr --desat -1", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--desat=-1"]),
+    ("--to-sdr --peak 1e9", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--peak", "1e9"]),
+    ("--to-sdr on SDR", ["@sdr.mp4", "-o", "OUT.mp4", "--to-sdr"]),
+    ("--to-sdr --force on SDR", ["@sdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--force"]),
+    ("--to-sdr --legalize", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--legalize", "bt709"]),
+    ("--to-sdr, a dry run", ["@hdr.mp4", "-o", "OUT.mp4", "--to-sdr", "--dry-run"]),
+    ("--tonemap without --to-sdr", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--tonemap", "clip"]),
+    ("--peak without --to-sdr", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--peak", "500"]),
+    ("--retag bt601", ["@sdr.mp4", "-o", "OUT.mp4", "--retag", "bt601"]),
+    ("--retag bt709 on BT.601", ["@bt601a.mp4", "-o", "OUT.mp4", "--retag", "bt709"]),
+    ("--retag bt2020-hlg into Matroska", ["@sdr.mp4", "-o", "OUT.mkv", "--retag", "bt2020-hlg"]),
+    ("--retag on a full-range source", ["@fullrange.mp4", "-o", "OUT.mp4", "--retag", "bt601"]),
+    ("--retag on HEVC", ["@hdr.mp4", "-o", "OUT.mp4", "--retag", "bt2020-hlg"]),
+    ("--retag on VP9", ["@webm.webm", "-o", "OUT.webm", "--retag", "bt601"]),
+    ("--retag on qtrle (re-encoded)", ["@rgb.mov", "-o", "OUT.mov", "--retag", "bt709"]),
+    ("--retag with subtitles", ["@subs.mp4", "-o", "OUT.mp4", "--retag", "bt601"]),
+    ("--retag with attachments", ["@attach.mkv", "-o", "OUT.mkv", "--retag", "bt601"]),
+    ("--retag with chapters", ["@chapters.mp4", "-o", "OUT.mp4", "--retag", "bt601"]),
+    ("--retag, the default output", ["@sdr.mp4", "--retag", "bt601"]),
+    ("--retag, a dry run", ["@sdr.mp4", "-o", "OUT.mp4", "--retag", "bt601", "--dry-run"]),
+    ("--retag bogus", ["@sdr.mp4", "-o", "OUT.mp4", "--retag", "bogus"]),
+    ("--strip-dovi", ["@hdr.mp4", "-o", "OUT.mp4", "--strip-dovi"]),
+    ("--strip-dovi, the default output", ["@hdr.mp4", "--strip-dovi"]),
+    ("--strip-dovi, a dry run", ["@hdr.mp4", "-o", "OUT.mp4", "--strip-dovi", "--dry-run"]),
+    ("--strip-dovi on H.264", ["@sdr.mp4", "-o", "OUT.mp4", "--strip-dovi"]),
+    ("no mode", ["@sdr.mp4", "-o", "OUT.mp4"]),
+    ("two modes", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--to-sdr"]),
+    ("--keep-alpha with --retag", ["@sdr.mp4", "-o", "OUT.mp4", "--retag", "bt709", "--keep-alpha"]),
+    ("--drop-alpha with --retag", ["@sdr.mp4", "-o", "OUT.mp4", "--retag", "bt709", "--drop-alpha"]),
+    ("--drop-alpha on an opaque source", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--drop-alpha"]),
+    ("--alpha-codec without --keep-alpha", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--alpha-codec", "png"]),
+    ("--source-alpha-mode without --keep-alpha", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--source-alpha-mode", "premultiplied"]),
+    ("--keep-alpha --legalize", ["@sdr.mp4", "-o", "OUT.mov", "--correct", "--keep-alpha", "--legalize", "bt709"]),
+    ("an alpha source, a dry run", ["@rgba.png", "-o", "OUT.mp4", "--correct", "--dry-run"]),
+    ("a still", ["@still.png", "-o", "OUT.mp4", "--correct", "--exposure", "0.1"]),
+    ("a sound only", ["@tone.wav", "-o", "OUT.mp4", "--correct"]),
+    ("--audio-stream 1 --correct", ["@twoaudio.mp4", "-o", "OUT.mp4", "--correct", "--audio-stream", "1"]),
+    ("--cor shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--cor"]),
+]
+
 # what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
 WRITE_REFUSED = {
     "background": [["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--transparent"],
@@ -1299,10 +1669,20 @@ WRITE_REFUSED = {
                  ["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
+    "sync": [["@camA.mp4", "@camB.mp4", "--plan", "OUT.json"], ["@camA.mp4", "@camB.mp4", "--trim-second", "-o", "OUT.mp4", "--hw"]],
+    "multicam": [["@camA.mp4", "@camB.mp4", "--auto", "1", "-o", "OUT.mp4", "--plan", "OUT.json"],
+                 ["@camA.mp4", "@camB.mp4", "--auto", "1", "-o", "OUT.mp4", "--hw"]],
+    "waveform": [["@tone.wav", "-o", "OUT.mp4", "--title", "Episode"], ["@tone.wav", "-o", "OUT.mp4", "--srt", "s.srt"],
+                 ["@tone.wav", "-o", "OUT.mp4", "--text", "s.srt"], ["@tone.wav", "-o", "OUT.mp4", "--brand", "b.json"],
+                 ["@tone.wav", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@tone.wav", "-o", "OUT.mp4", "--hw"]],
+    "color": [["@sdr.mp4", "-o", "OUT.mov", "--correct", "--keep-alpha"], ["@rgba.png", "-o", "OUT.mp4", "--correct"],
+              ["@rgba.png", "-o", "OUT.mp4", "--to-sdr", "--force"], ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--plan", "OUT.json"],
+              ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--hw"]],
 }
 
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
-               "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll")
+               "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll",
+               "sync", "multicam", "waveform", "color")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -1348,7 +1728,7 @@ def _normalise(value, d: Path):
         value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
         value = re.sub(r"/tmp[a-z0-9_]{8}\.txt", "/tmp<tmp>.txt", value)
-        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -1480,6 +1860,9 @@ def run_write_case(base, argv, d: Path, fx: Path):
     o["inputs_unchanged"] = all((d / n).read_bytes() == b for n, b in before.items()
                                 if not (out and n == out.name) and (d / n).is_file()) and all((d / n).exists() for n in before)
     o["files"] = sorted(p.name for p in d.iterdir())
+    # the text of a side file the run wrote itself (multicam's --edl and --write-project)
+    o["sidecars"] = {p.name: _normalise(p.read_text(encoding="utf-8", errors="replace"), d) for p in d.iterdir()
+                     if p.is_file() and p.suffix in (".edl", ".json") and p.name not in before}
     return o
 
 
@@ -1492,10 +1875,13 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
         cases = GRID_CASES
     elif tool == "sequence":
         cases = SEQUENCE_CASES
+    elif tool in ("sync", "multicam"):
+        cases = SYNC_CASES if tool == "sync" else MULTICAM_CASES
     else:
         extra = TOOL_EXTRA.get(tool, [])
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
-        for n, a in TOOL_WRITE_CASES.get(tool, []) + {"loudness": LOUDNESS_CASES, "metadata": METADATA_CASES, "loop": LOOP_CASES, "broll": BROLL_CASES}.get(tool, []):
+        for n, a in TOOL_WRITE_CASES.get(tool, []) + {"loudness": LOUDNESS_CASES, "metadata": METADATA_CASES, "loop": LOOP_CASES, "broll": BROLL_CASES,
+                                                       "waveform": WAVEFORM_CASES, "color": COLOR_CASES}.get(tool, []):
             if tool == "straighten" and not {"--degrees", "--angle", "--deg", "NODEG"} & set(a):
                 a = a + extra
             elif tool == "sphere" and not {"--width", "--height"} & set(a):

@@ -310,6 +310,15 @@ pub fn parse_many(tool: &str, opts: &[Opt], name: &str, required: &[&str]) -> Pa
     parse_inner(tool, opts, 2, name, required)
 }
 
+/// parse() for a parser with two positionals and a third that takes any number (sync.py's
+/// `reference second [SOURCE3 ...]`), each run of positionals between options taken as argparse
+/// takes it: a lone first one is `reference` and the next run starts at `second`; a run that
+/// fills `second` also takes every later positional of that run, and a run after that is an
+/// unrecognized argument. `inputs` holds them in order.
+pub fn parse_two_and_more(tool: &str, opts: &[Opt], required: &[&str]) -> Parsed {
+    parse_inner(tool, opts, 3, "reference, second", required)
+}
+
 fn parse_inner(
     tool: &str,
     opts: &[Opt],
@@ -361,11 +370,21 @@ fn parse_inner(
         .collect();
     let mut i = 0;
     let mut only_positional = false;
+    // positional == 3: the runs of positionals, each closed by the option after it
+    let mut chunks: Vec<Vec<String>> = vec![];
+    let mut chunk_open = false;
     while i < argv.len() {
         let a = argv[i].clone();
-        if only_positional || !looks_optional(&a) {
+        if only_positional || !looks_optional(&a) || a == "--" {
             if a == "--" && !only_positional {
+                // argparse: everything after `--` is a positional
                 only_positional = true;
+            } else if positional == 3 {
+                if !chunk_open {
+                    chunks.push(vec![]);
+                    chunk_open = true;
+                }
+                chunks.last_mut().unwrap().push(a);
             } else if positional == 2 && !run_closed {
                 inputs.push(a);
             } else if input.is_none() && positional == 1 {
@@ -376,6 +395,7 @@ fn parse_inner(
             i += 1;
             continue;
         }
+        chunk_open = false;
         if !inputs.is_empty() {
             run_closed = true;
         }
@@ -485,6 +505,31 @@ fn parse_inner(
         i += 1;
     }
     let mut missing: Vec<String> = vec![];
+    if positional == 3 {
+        let mut filled = 0;
+        for chunk in chunks {
+            match filled {
+                0 if chunk.len() >= 2 => {
+                    inputs.extend(chunk);
+                    filled = 2;
+                }
+                0 => {
+                    inputs.extend(chunk);
+                    filled = 1;
+                }
+                1 => {
+                    inputs.extend(chunk);
+                    filled = 2;
+                }
+                _ => unknown.extend(chunk),
+            }
+        }
+        match filled {
+            0 => missing.push(pos_name.into()),
+            1 => missing.push("second".into()),
+            _ => {}
+        }
+    }
     if (positional == 1 && input.is_none()) || (positional == 2 && inputs.is_empty()) {
         missing.push(pos_name.into());
     }
@@ -517,7 +562,7 @@ fn parse_inner(
         }
         usage_error(tool, &msg);
     }
-    if positional == 2 {
+    if positional >= 2 {
         input = inputs.first().cloned();
     }
     let input = input.unwrap_or_default();

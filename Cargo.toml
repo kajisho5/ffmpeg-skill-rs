@@ -87,3 +87,19 @@ path = "src/bin/loudness.rs"
 [[bin]]
 name = "metadata"
 path = "src/bin/metadata.rs"
+
+[[bin]]
+name = "sync"
+path = "src/bin/sync.rs"
+
+[[bin]]
+name = "multicam"
+path = "src/bin/multicam.rs"
+
+[[bin]]
+name = "waveform"
+path = "src/bin/waveform.rs"
+
+[[bin]]
+name = "color"
+path = "src/bin/color.rs"
