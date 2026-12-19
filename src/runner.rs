@@ -2958,3 +2958,35 @@ pub fn still_loop_args(path: &str, seconds: f64) -> Vec<String> {
     a.extend(["-t".to_string(), format!("{:.3}", seconds.max(0.001))]);
     a
 }
+
+/// runner.default_selection_maps(meta, dst): no -map for a file with one picture and one sound;
+/// with several, the picture and sound probe() describes plus the first subtitle stream `dst`'s
+/// container holds (with its own -c:s).
+pub fn default_selection_maps(meta: &Value, dst: &str) -> Vec<String> {
+    let counts = &meta["stream_counts"];
+    let several =
+        counts["video"].as_i64().unwrap_or(0) > 1 || counts["audio"].as_i64().unwrap_or(0) > 1;
+    if !several {
+        return vec![];
+    }
+    let mut maps = probed_maps(meta);
+    let subs = meta["subtitle_stream_details"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let codec = subs
+        .first()
+        .and_then(|s| s["codec"].as_str())
+        .unwrap_or("")
+        .to_string();
+    let ext = ext_of(dst);
+    if !subs.is_empty() && subtitle_container_holds(&codec, &ext) {
+        maps.extend([
+            "-map".into(),
+            "0:s:0".into(),
+            "-c:s".into(),
+            subtitle_codec_for(&codec, &ext).into(),
+        ]);
+    }
+    maps
+}
