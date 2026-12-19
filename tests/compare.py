@@ -9,8 +9,8 @@ code, the whole document (or the text printed without --json), every stderr line
 every file left (a report's own folder, and verify's step times, masked).
 For the writing tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere, background,
 speedramp, freeze, redact, stabilize, insert, crop, grid, sequence, loudness, metadata, loop, broll,
-sync, multicam, waveform, color, fit, export, join, audio) a case compares the exit code, the whole
-result or failure document (the run's folder, file mtimes, the ffmpeg path, pids and temporary
+sync, multicam, waveform, color, fit, export, join, audio, silence) a case compares the exit code, the
+whole result or failure document (the run's folder, file mtimes, the ffmpeg path, pids and temporary
 names masked), what the tool says on stderr (wrote/error/hint/warning lines), the decoded output
 (each of `outputs` too), the files left in the folder and the text of an .edl/.json side file the
 run wrote.
@@ -249,6 +249,26 @@ WRITE_FIXTURES = [
     ("stereo.wav", "-f lavfi -i sine=f=440:d=2 -f lavfi -i sine=f=660:d=2 -filter_complex amerge=inputs=2 -c:a pcm_s16le"),
     ("surround.wav", "-f lavfi -i sine=f=300:d=2 -af \"aformat=channel_layouts=5.1,volume=0.5\" -c:a pcm_s16le"),
     ("bed.m4a", "-f lavfi -i sine=f=220:d=1.2 -c:a aac"),
+    # silence.py: a tone with three pauses (digital silence), with and without a picture
+    ("pauses.wav", "-f lavfi -i sine=f=440:d=6 -af \"volume=enable='between(t,1,2)+between(t,3,3.8)+between(t,4.5,5.2)':volume=0\" "
+                   "-c:a pcm_s16le"),
+    ("pauses.mp4", "-f lavfi -i testsrc2=s=160x120:r=30:d=6 -i pauses.wav -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                   "-c:a aac -shortest"),
+    ("pausestc.mov", "-i pauses.mp4 -c copy -timecode 10:00:00:00"),
+    ("pauseschap.mp4", "-i pauses.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
+    ("pauses.ts", "-i pauses.mp4 -c copy -f mpegts"),
+    # a pause every 0.4 s: more than 32 kept ranges, joined in chunks
+    ("many.mp4", "-f lavfi -i testsrc2=s=160x120:r=10:d=14 -f lavfi -i sine=f=440:d=14 -af "
+                 "\"volume=enable='gt(mod(t,0.4),0.2)':volume=0\" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
+    # a sound that outlasts its picture by 3 s, with pauses on both sides of the picture's end
+    ("longpause.mp4", "-f lavfi -i testsrc2=s=160x120:r=30:d=3 -i pauses.wav -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                      "-c:a aac"),
+    # quiet room tone under the threshold, not digital silence
+    ("roomtone.wav", "-f lavfi -i anoisesrc=d=3:a=0.003:seed=2 -f lavfi -i sine=d=3 -filter_complex "
+                     "\"[1:a]volume=enable='between(t,1,2)':volume=0[s];[0:a][s]amix=inputs=2:normalize=0\" -c:a pcm_s16le"),
+    # a sound that starts 0.8 s after its picture, with a pause in it
+    ("latepause.mp4", "-f lavfi -i testsrc2=s=160x120:r=30:d=4 -i pauses.wav -af adelay=800:all=1,atrim=end=4 -c:v libx264 "
+                      "-preset veryfast -pix_fmt yuv420p -c:a aac"),
 ]
 
 # what every one of the three tools is asked, then each tool's own options
@@ -1234,6 +1254,165 @@ LOOP_CASES = [
     ("a sound only", ["@tone.wav", "-o", "OUT.mp4", "--times", "2"]),
     ("--json-brief --duration", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "3", "--json-brief"]),
     ("--tim shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--tim", "2"]),
+]
+
+_P = ["@pauses.mp4", "-o", "OUT.mp4"]
+_PL = ["@pauses.mp4", "--list"]
+SILENCE_CASES = [
+    ("three pauses", _P),
+    ("three pauses into Matroska", ["@pauses.mp4", "-o", "OUT.mkv"]),
+    ("three pauses into MOV", ["@pauses.mp4", "-o", "OUT.mov"]),
+    ("a picture's sound only", ["@pauses.mp4", "-o", "OUT.m4a"]),
+    ("a picture's sound into WAV", ["@pauses.mp4", "-o", "OUT.wav"]),
+    ("a sound file", ["@pauses.wav", "-o", "OUT.wav"]),
+    ("a sound file into FLAC", ["@pauses.wav", "-o", "OUT.flac"]),
+    ("a sound file into MP4", ["@pauses.wav", "-o", "OUT.mp4"]),
+    ("a sound file, default output name", ["@pauses.wav"]),
+    ("talk.mp4", ["@talk.mp4", "-o", "OUT.mp4"]),
+    ("a start timecode", ["@pausestc.mov", "-o", "OUT.mov"]),
+    ("chapters", ["@pauseschap.mp4", "-o", "OUT.mp4"]),
+    ("MPEG-TS", ["@pauses.ts", "-o", "OUT.mp4"]),
+    ("a late sound", ["@latepause.mp4", "-o", "OUT.mp4"]),
+    ("a late sound, --list", ["@latepause.mp4", "--list"]),
+    ("a late sound into M4A", ["@latepause.mp4", "-o", "OUT.m4a"]),
+    ("a late sound, --min-silence 0.2", ["@late.mp4", "-o", "OUT.mp4", "--min-silence", "0.2"]),
+    ("a late sound in MPEG-TS", ["@late.ts", "-o", "OUT.mp4", "--min-silence", "0.2"]),
+    ("a VFR clip with sound", ["@vfraudio.mp4", "-o", "OUT.mp4"]),
+    ("a sound longer than its picture", ["@longpause.mp4", "-o", "OUT.mp4"]),
+    ("a sound longer than its picture, --audition", ["@longpause.mp4", "--list", "--audition", "ADIR"]),
+    ("MPEG-TS into M4A", ["@pauses.ts", "-o", "OUT.m4a"]),
+    ("a late sound in MPEG-TS into M4A", ["@late.ts", "-o", "OUT.m4a", "--min-silence", "0.2"]),
+    ("more than 32 ranges", ["@many.mp4", "-o", "OUT.mp4", "--min-silence", "0.1", "--margin", "0.02", "--min-keep", "0.05"]),
+    ("more than 32 ranges into MOV", ["@many.mp4", "-o", "OUT.mov", "--min-silence", "0.1", "--margin", "0.02", "--min-keep", "0.05"]),
+    ("more than 32 ranges, sound only", ["@many.mp4", "-o", "OUT.m4a", "--min-silence", "0.1", "--margin", "0.02",
+                                         "--min-keep", "0.05"]),
+    ("more than 32 ranges, a dry run", ["@many.mp4", "-o", "OUT.mp4", "--min-silence", "0.1", "--margin", "0.02",
+                                        "--min-keep", "0.05", "--dry-run"]),
+    ("more than 32 ranges, --max-cuts 10", ["@many.mp4", "-o", "OUT.mp4", "--min-silence", "0.1", "--margin", "0.02",
+                                            "--min-keep", "0.05", "--max-cuts", "10"]),
+    ("all silent", ["@silence.wav", "-o", "OUT.wav"]),
+    ("all silent, --list", ["@silence.wav", "--list"]),
+    ("no pause: a hint", ["@tone.wav", "-o", "OUT.wav"]),
+    ("no pause in noise: a hint", ["@noise.wav", "--list"]),
+    ("no pause, --min-silence 5", ["@tone.wav", "--list", "--min-silence", "5"]),
+    ("room tone under the threshold", ["@roomtone.wav", "--list"]),
+    ("room tone at -60", ["@roomtone.wav", "--list", "--threshold", "-60"]),
+    ("--list", _PL),
+    ("--list without --json", _PL + ["NOJSON"]),
+    ("--list --json-brief", _PL + ["--json-brief"]),
+    ("--list, a dry run", _PL + ["--dry-run"]),
+    ("--list of a sound file", ["@pauses.wav", "--list"]),
+    ("--list with an audio -o", _PL + ["-o", "OUT.m4a"]),
+    ("a dry run", _P + ["--dry-run"]),
+    ("a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--dry-run"]),
+    ("a dry run of a missing input, --list", ["MISSING.mp4", "--list", "--dry-run"]),
+    ("without --json", _P + ["NOJSON"]),
+    ("--json-brief", _P + ["--json-brief"]),
+    ("--threshold -50", _P + ["--threshold", "-50"]),
+    ("--threshold 0", _PL + ["--threshold", "0"]),
+    ("--threshold -95", _PL + ["--threshold", "-95"]),
+    ("--threshold nan", _PL + ["--threshold", "nan"]),
+    ("--threshold -1e7", _PL + ["--threshold", "-1e7"]),
+    ("--threshold 1e308", _PL + ["--threshold", "1e308"]),
+    ("--threshold inf", _PL + ["--threshold", "inf"]),
+    ("--threshold abc", _PL + ["--threshold", "abc"]),
+    ("--min-silence 0", _PL + ["--min-silence", "0"]),
+    ("--min-silence -1", _PL + ["--min-silence=-1"]),
+    ("--min-silence nan", _PL + ["--min-silence", "nan"]),
+    ("--min-silence 1e9", _PL + ["--min-silence", "1e9"]),
+    ("--min-silence 0.9", _P + ["--min-silence", "0.9"]),
+    ("--min-duration 0.75", _PL + ["--min-duration", "0.75"]),
+    ("--min-duration -1", _PL + ["--min-duration=-1"]),
+    ("--margin 0", _P + ["--margin", "0"]),
+    ("--margin -1", _PL + ["--margin=-1"]),
+    ("--margin nan", _PL + ["--margin", "nan"]),
+    ("--margin inf", _PL + ["--margin", "inf"]),
+    ("--margin 1e9", _PL + ["--margin", "1e9"]),
+    ("--margin 0.5 (wider than the short pauses)", _PL + ["--margin", "0.5"]),
+    ("--padding 0.1", _PL + ["--padding", "0.1"]),
+    ("--margin-lead and --margin-tail", _P + ["--margin-lead", "0.05", "--margin-tail", "0.4"]),
+    ("--margin-lead 0", _PL + ["--margin-lead", "0"]),
+    ("--margin-lead -1", _PL + ["--margin-lead=-1"]),
+    ("--margin-tail nan", _PL + ["--margin-tail", "nan"]),
+    ("--margin-tail inf", _PL + ["--margin-tail", "inf"]),
+    ("--margin-tail 1e7", _PL + ["--margin-tail", "1e7"]),
+    ("--min-keep 0", _PL + ["--min-keep", "0"]),
+    ("--min-keep -1", _PL + ["--min-keep=-1"]),
+    ("--min-keep nan", _PL + ["--min-keep", "nan"]),
+    ("--min-keep nan, a cut", _P + ["--min-keep", "nan"]),
+    ("--min-keep 1.5", _P + ["--min-keep", "1.5"]),
+    ("--min-keep 10: nothing kept", _P + ["--min-keep", "10"]),
+    ("--min-keep 1e9", _PL + ["--min-keep", "1e9"]),
+    ("--max-cuts 0", _P + ["--max-cuts", "0"]),
+    ("--max-cuts -1", _P + ["--max-cuts=-1"]),
+    ("--max-cuts 1", _P + ["--max-cuts", "1"]),
+    ("--max-cuts 1 --list", _PL + ["--max-cuts", "1"]),
+    ("--max-cuts 1e3 (not an int)", _P + ["--max-cuts", "1e3"]),
+    ("--max-cuts 99999999", _P + ["--max-cuts", "99999999"]),
+    ("--speech-aware", _P + ["--speech-aware"]),
+    ("--speech-aware --list", _PL + ["--speech-aware", "--min-silence", "0.9"]),
+    ("--speech-aware --min-silence 0.05", _PL + ["--speech-aware", "--min-silence", "0.05"]),
+    ("--preset ultrafast", _P + ["--preset", "ultrafast"]),
+    ("--preset bogus", _P + ["--preset", "bogus"]),
+    ("--fast", _P + ["--fast"]),
+    ("--quality 30", _P + ["--quality", "30"]),
+    ("--codec hevc", _P + ["--codec", "hevc"]),
+    ("--edl", _P + ["--edl", "OUT.txt"]),
+    ("--edl of a sound file", ["@pauses.wav", "-o", "OUT.wav", "--edl", "OUT.txt"]),
+    ("--edl with --list", _PL + ["--edl", "OUT.txt"]),
+    ("--edl, a dry run", _P + ["--edl", "OUT.txt", "--dry-run"]),
+    ("--edl the input", _P + ["--edl", "pauses.mp4"]),
+    ("--edl the output", _P + ["--edl", "OUT.mp4"]),
+    ("--edl existing, no --overwrite", _P + ["--edl", "EXISTS.mp4", "--no-overwrite"]),
+    ("--edl in a missing folder", _P + ["--edl", "nodir/e.txt"]),
+    ("--edl a folder", _P + ["--edl", "ADIR"]),
+    ("--timemap JSON", _P + ["--timemap", "OUT.json"]),
+    ("--timemap CSV", _P + ["--timemap", "OUT.csv"]),
+    ("--timemap with --list", _PL + ["--timemap", "OUT.json"]),
+    ("--timemap CSV with --list", _PL + ["--timemap", "OUT.CSV"]),
+    ("--timemap, a dry run", _P + ["--timemap", "OUT.json", "--dry-run"]),
+    ("--timemap .txt", _P + ["--timemap", "OUT.txt"]),
+    ("--timemap the output", ["@pauses.mp4", "-o", "OUT.json", "--timemap", "OUT.json"]),
+    ("--timemap the --edl", _P + ["--edl", "OUT.json", "--timemap", "OUT.json"]),
+    ("--timemap the --words file", _P + ["--timemap", "w.json", "--words", "w.json", "WRITE:w.json={}"]),
+    ("--timemap in a missing folder", _P + ["--timemap", "nodir/m.json"]),
+    ("--timemap existing, no --overwrite", _P + ["--timemap", "WMAP.json", "WRITE:WMAP.json={}", "--no-overwrite"]),
+    ("--timemap existing, --overwrite", _P + ["--timemap", "WMAP.json", "WRITE:WMAP.json={}"]),
+    ("--timemap with a non-ASCII name", _P + ["--timemap", "マップ.json"]),
+    ("--audition", _P + ["--audition", "ADIR"]),
+    ("--audition --list", _PL + ["--audition", "ADIR"]),
+    ("--audition-seconds 1", _PL + ["--audition", "ADIR", "--audition-seconds", "1"]),
+    ("--audition-seconds 0", _PL + ["--audition", "ADIR", "--audition-seconds", "0"]),
+    ("--audition-seconds 20", _PL + ["--audition", "ADIR", "--audition-seconds", "20"]),
+    ("--audition-seconds nan", _PL + ["--audition", "ADIR", "--audition-seconds", "nan"]),
+    ("--audition-seconds without --audition", _PL + ["--audition-seconds", "1"]),
+    ("--audition into a missing folder", _PL + ["--audition", "nodir"]),
+    ("--audition with --filler-list", _PL + ["--audition", "ADIR", "--filler-list"]),
+    ("--audition with --profile", _PL + ["--audition", "ADIR", "--profile", "sns-short"]),
+    ("--audition of a sound file", ["@pauses.wav", "--list", "--audition", "ADIR"]),
+    ("--audition, a dry run", _P + ["--audition", "ADIR", "--dry-run"]),
+    ("--audition, --max-cuts 1 with --list", _PL + ["--audition", "ADIR", "--max-cuts", "1"]),
+    ("--audition, the output exists", ["@pauses.mp4", "-o", "EXISTS.mp4", "--audition", "ADIR", "--no-overwrite"]),
+    ("--audition with a timecode", ["@pausestc.mov", "-o", "OUT.mov", "--audition", "ADIR"]),
+    ("--filler without word timings", _P + ["--filler"]),
+    ("--filler without word timings, no audio", ["@noaudio.mp4", "-o", "OUT.mp4", "--filler"]),
+    ("--words without --filler", _P + ["--words", "w.json", "WRITE:w.json={}"]),
+    ("--transcribe without --filler", _P + ["--transcribe"]),
+    ("--engine without --transcribe", _P + ["--engine", "whisper.cpp"]),
+    ("--engine bogus", _P + ["--engine", "bogus"]),
+    ("--filler-lang without --filler", _P + ["--filler-lang", "ja"]),
+    ("--filler-lang xx", _P + ["--filler-lang", "xx"]),
+    ("--filler-pad -1", _P + ["--filler-pad=-1"]),
+    ("--filler-pad 0.05 without --filler", _P + ["--filler-pad", "0.05"]),
+    ("--filler-pad nan", _P + ["--filler-pad", "nan"]),
+    ("--filler-list without --filler", _P + ["--filler-list"]),
+    ("--filler-extra without --filler", _P + ["--filler-extra", "um"]),
+    ("--sentence-min-silence without word timings", _P + ["--sentence-min-silence", "0.3"]),
+    ("--sentence-margin-tail -1", _P + ["--sentence-margin-tail=-1"]),
+    ("--sentence-margin-tail nan", _P + ["--sentence-margin-tail", "nan"]),
+    ("--sentence flags with --speech-aware", _P + ["--sentence-min-silence", "0.3", "--speech-aware"]),
+    ("--min shortened (ambiguous)", _P + ["--min", "1"]),
+    ("--thr shortened", _PL + ["--thr", "-40"]),
 ]
 
 _B = ["--insert", "@vertical.mp4"]
@@ -2372,6 +2551,12 @@ WRITE_REFUSED = {
               ["@tone.wav", "-o", "OUT.wav", "WRITE:e.json={\"points\": [NaN]}", "--gain-envelope", "e.json"]],
     "join": [["@sdr.mp4", "@vertical.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"],
              ["@sdr.mp4", "@vertical.mp4", "-o", "OUT.mp4", "--hw"]],
+    "silence": [["@pauses.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@pauses.mp4", "-o", "OUT.mp4", "--hw"],
+                ["@pauses.mp4", "-o", "OUT.mp4", "--profile", "sns-short"],
+                ["@pauses.mp4", "-o", "OUT.mp4", "--extract-profile"],
+                ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--words", "w.json", "WRITE:w.json={}"],
+                ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--transcribe"],
+                ["@pauses.mp4", "-o", "OUT.mp4", "--sentence-min-silence", "0.3", "--words", "w.json", "WRITE:w.json={}"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
     "sync": [["@camA.mp4", "@camB.mp4", "--plan", "OUT.json"], ["@camA.mp4", "@camB.mp4", "--trim-second", "-o", "OUT.mp4", "--hw"]],
@@ -2388,7 +2573,7 @@ WRITE_REFUSED = {
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
                "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll",
                "sync", "multicam", "waveform", "color", "fit", "export",
-               "join", "audio")
+               "join", "audio", "silence")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -2438,7 +2623,7 @@ def _normalise(value, d: Path):
         value = re.sub(r"ffskill_croppath_[a-z0-9_]{8}\.cmd", "ffskill_croppath_<tmp>.cmd", value)
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)
         value = re.sub(r"ffskill_2pass_[a-z0-9_]+/", "ffskill_2pass_<tmp>/", value)
-        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_audition_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -2576,11 +2761,12 @@ def run_write_case(base, argv, d: Path, fx: Path):
     return o
 
 
-# Tools whose reference output is not always reproducible from run to run: on the CI runner's
-# FFmpeg 8, vidstab gave two different pictures for the same command with one OpenMP thread, where
-# FFmpeg 6.1 repeats itself. A difference there is checked against a second run of the reference
-# before it counts.
-REFERENCE_MAY_VARY = {"stabilize"}
+# Tools whose output is not always reproducible from run to run on the CI runner's FFmpeg 8, where
+# FFmpeg 6.1 repeats itself: vidstab gave two different pictures for the same command with one
+# OpenMP thread, and audio's --duck (sidechaincompress fed by a second input) gave different AAC
+# packets once, with the same command and document. A difference there is checked against a
+# second run of each side before it counts.
+REFERENCE_MAY_VARY = {"stabilize", "audio"}
 
 
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
@@ -2601,7 +2787,8 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
         for n, a in TOOL_WRITE_CASES.get(tool, []) + {"loudness": LOUDNESS_CASES, "metadata": METADATA_CASES, "loop": LOOP_CASES, "broll": BROLL_CASES,
                                                        "waveform": WAVEFORM_CASES, "color": COLOR_CASES,
-                                                       "fit": FIT_CASES, "export": EXPORT_CASES, "audio": AUDIO_CASES}.get(tool, []):
+                                                       "fit": FIT_CASES, "export": EXPORT_CASES, "audio": AUDIO_CASES,
+                                                       "silence": SILENCE_CASES}.get(tool, []):
             if tool == "straighten" and not {"--degrees", "--angle", "--deg", "NODEG"} & set(a):
                 a = a + extra
             elif tool == "sphere" and not {"--width", "--height"} & set(a):

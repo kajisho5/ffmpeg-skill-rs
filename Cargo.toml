@@ -103,3 +103,7 @@ path = "src/bin/waveform.rs"
 [[bin]]
 name = "color"
 path = "src/bin/color.rs"
+
+[[bin]]
+name = "silence"
+path = "src/bin/silence.rs"

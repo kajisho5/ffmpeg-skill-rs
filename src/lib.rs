@@ -20,6 +20,7 @@ pub mod platforms;
 pub mod probe;
 pub mod py;
 pub mod runner;
+pub mod silence_plan;
 pub mod state;
 pub mod xcorr;
 
