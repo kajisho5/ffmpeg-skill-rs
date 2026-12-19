@@ -9,14 +9,17 @@ use std::process::{Command, exit};
 
 pub mod analysis;
 pub mod args;
+pub mod brand;
 pub mod color;
 pub mod decision;
 pub mod emit;
+pub mod layers;
 pub mod platforms;
 pub mod probe;
 pub mod py;
 pub mod runner;
 pub mod state;
+pub mod text;
 
 /// A refusal or failure, as ffmpeg-skill's die()/refuse() report it: "error: ..." and "hint: ..."
 /// on stderr, and under --json the failed document on stdout. Exit code 1.
@@ -185,3 +188,5 @@ pub fn compact(v: &Value) -> String {
     write(v, &mut s, None, 0);
     s
 }
+
+pub mod captions;

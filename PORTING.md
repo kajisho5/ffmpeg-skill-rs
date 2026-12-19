@@ -81,5 +81,5 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `audio` | 1233 | not started |
 | `batch` | 1416 | not started |
 | `cut` | 2227 | partial (one-span stream copy): 21 cases |
-| `caption` | 2239 | not started |
+| `caption` | 2239 | ported (`--transcribe`, `--plan`, `--hw`, a burned cue with a character outside printable ASCII, a Vietnamese `--language` on drawn text, a cue time past 1e35 s refused): 259 cases |
 | `render` | 2878 | not started |
