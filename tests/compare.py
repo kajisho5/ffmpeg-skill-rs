@@ -1483,6 +1483,13 @@ def run_write_case(base, argv, d: Path, fx: Path):
     return o
 
 
+# Tools whose reference output is not always reproducible from run to run: on the CI runner's
+# FFmpeg 8, vidstab gave two different pictures for the same command with one OpenMP thread, where
+# FFmpeg 6.1 repeats itself. A difference there is checked against a second run of the reference
+# before it counts.
+REFERENCE_MAY_VARY = {"stabilize"}
+
+
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     if tool == "background":
         cases = BACKGROUND_CASES
@@ -1515,8 +1522,28 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
         for side, base in sides:
             results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx)
         same = results["py"] == results["rs"]
+        label = "same" if same else "DIFF"
+        if not same and not py_twice and tool in REFERENCE_MAY_VARY and "NONDET" not in argv:
+            # Run each side once more. A port that builds a different picture differs on every
+            # run; the reference's own variation (an occasional run that comes out different)
+            # does not, so one exact pair of runs, py against rs, is enough to agree. If none
+            # agrees and either side's two runs differ from each other, the picture is not
+            # reproducible here and the case is compared as NONDET (all but frame hashes and byte
+            # sizes). Two identical runs of each side that still disagree are a DIFF.
+            py2 = run_write_case(sides[0][1], argv, work / f"{tool}_{i:02d}_py2", fx)
+            rs2 = run_write_case(sides[1][1], argv, work / f"{tool}_{i:02d}_rs2", fx)
+            if any(a == b for a in (results["py"], py2) for b in (results["rs"], rs2)):
+                same, label = True, "same (on a second run)"
+            elif py2 != results["py"] or rs2 != results["rs"]:
+                argv = argv + ["NONDET"]
+                for side, base in sides:
+                    results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}_nd", fx)
+                same = results["py"] == results["rs"]
+                label = "same (output varies)" if same else "DIFF"
+            else:
+                results["rs"] = rs2
         failures += not same
-        print(f"{'same' if same else 'DIFF'}  {tool} {name}")
+        print(f"{label}  {tool} {name}")
         if not same:
             import difflib
             a = json.dumps(results["py"], indent=1, sort_keys=True).splitlines()
