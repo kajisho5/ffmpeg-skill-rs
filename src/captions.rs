@@ -688,7 +688,7 @@ pub fn fmt_srt_time(seconds: f64) -> String {
 /// fmt_smpte_time(seconds, fps): non-drop hh:mm:ss:ff, counted at parse_time()'s rate.
 pub fn fmt_smpte_time(seconds: f64, fps: f64) -> String {
     let seconds = seconds.max(0.0);
-    let whole = crate::py::round_int(fps) as i128;
+    let whole = (crate::py::round_int(fps) as i128).max(1); // --fps 0.4 was a modulo by zero
     let total = crate::py::round_int(seconds * ntsc_rate(fps)) as i128;
     let frame = total.rem_euclid(whole);
     let secs = total.div_euclid(whole);

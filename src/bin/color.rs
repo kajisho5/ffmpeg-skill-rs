@@ -1028,8 +1028,9 @@ fn correction_chain(
     }
     let tint = vals["tint"];
     let (gm, rm, bm) = (-tint, tint / 2.0, tint / 2.0);
-    let (l, gn) = (g(vals["lift"]), g(vals["gain"]));
-    let mut rgb = vec![format!("exposure=exposure={}", g(vals["exposure"]))];
+    let num = |v: f64| ffskill::decision::no_negative_zero(g(v), "0");
+    let (l, gn) = (num(vals["lift"]), num(vals["gain"]));
+    let mut rgb = vec![format!("exposure=exposure={}", num(vals["exposure"]))];
     if vals["temperature"] != 6500.0 {
         rgb.push(format!(
             "colortemperature=temperature={}",
@@ -1038,9 +1039,9 @@ fn correction_chain(
     }
     rgb.push(format!(
         "colorbalance=rs={l}:gs={l}:bs={l}:rm={}:gm={}:bm={}:rh={gn}:gh={gn}:bh={gn}",
-        g(rm),
-        g(gm),
-        g(bm)
+        num(rm),
+        num(gm),
+        num(bm)
     ));
     let mut terms = vec![
         rgb_stage(&rgb, out_fmt, "bt601"),

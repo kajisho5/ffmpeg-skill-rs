@@ -1857,7 +1857,7 @@ fn key_fill(k: &KeyFill) {
     emit(output, all);
 }
 
-/// json.dumps(v, indent=1) with ensure_ascii: the manifest's text.
+/// emit.json_text(v, indent=1): the manifest's text, non-ASCII as typed.
 fn dump_indent1(v: &Value, level: usize, out: &mut String) {
     let pad = |n: usize| " ".repeat(n);
     match v {
@@ -1901,7 +1901,7 @@ fn ascii_json(s: &str) -> String {
             '\t' => o.push_str("\\t"),
             '\u{8}' => o.push_str("\\b"),
             '\u{c}' => o.push_str("\\f"),
-            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
+            c if (c as u32) < 0x20 => {
                 let mut buf = [0u16; 2];
                 for u in c.encode_utf16(&mut buf) {
                     o.push_str(&format!("\\u{:04x}", u));
@@ -2223,9 +2223,7 @@ fn main() {
     if let Some(c) = a.int("crf")
         && !(0..=51).contains(&c)
     {
-        die(format!(
-            "--crf must be between 0 and 51 (x264/x265 scale; 18 is visually lossless), got {c}"
-        ));
+        die(format!("--crf must be between 0 and 51, got {c}"));
     }
     let mut preset_name = a.str("preset");
     let table = presets();

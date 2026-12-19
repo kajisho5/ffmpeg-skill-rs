@@ -50,7 +50,6 @@ const VOICE_LIMITER: &str = "alimiter=limit=0.891251:level=disabled:latency=1";
 const DUCK_THRESHOLD_DB: f64 = -26.0206;
 const DUCK_GATE_RATIO: f64 = 9000.0;
 const DUCK_KEY_DC: &str = "dcshift=shift=0.000001";
-const TEMPO_RANGE: (f64, f64) = (0.1, 10.0);
 const TRUE_PEAK_OVERSAMPLE: i64 = 4;
 const TRUE_PEAK_TOLERANCE_DB: f64 = 0.1;
 const TRUE_PEAK_PASSES: usize = 3;
@@ -238,19 +237,19 @@ fn options() -> Vec<Opt> {
         f(
             &["--duck-threshold"],
             "duck_threshold",
-            "sidechain threshold in dBFS: the main track is heard as speech above this (default -26.02, the 0.05 linear used since 1.4)",
+            "sidechain threshold in dBFS, -60..0: the main track is heard as speech above this (default -26.02, 0.05 linear)",
             Some(DUCK_THRESHOLD_DB),
         ),
         f(
             &["--duck-attack"],
             "duck_attack",
-            "ms the bed takes to duck once speech starts (default 20)",
+            "ms the bed takes to duck once speech starts, 0.01..2000 (default 20)",
             Some(20.0),
         ),
         f(
             &["--duck-release"],
             "duck_release",
-            "ms the bed takes to come back up after speech (default 400)",
+            "ms the bed takes to come back up after speech, 0.01..9000 (default 400)",
             Some(400.0),
         ),
         s(&["--effects"], "effects"),
@@ -573,7 +572,10 @@ fn duck_graph(threshold: f64, amount: f64, attack: f64, release: f64) -> Vec<Str
             g(attack),
             g(release)
         ),
-        format!("[mspeech]volume={}[mcut]", fmt_g(-cut, 6)),
+        format!(
+            "[mspeech]volume={}[mcut]",
+            ffskill::decision::no_negative_zero(fmt_g(-cut, 6), "0")
+        ),
         "[mdry][mcut]amix=inputs=2:duration=first:normalize=0[ducked]".into(),
     ]
 }
@@ -1898,27 +1900,6 @@ fn main() {
             "--duck ducks the music bed under the main track, but no --music was given; add --music FILE",
         );
     }
-    for (fl, k) in [
-        ("--fade-in", "fade_in"),
-        ("--fade-out", "fade_out"),
-        ("--music-fade-out", "music_fade_out"),
-    ] {
-        let v = a.f0(k);
-        if v < 0.0 {
-            die(format!("{fl} must be 0 or more seconds, got {}", g(v)));
-        }
-    }
-    for (fl, k, lo, hi) in [
-        ("--duck-amount", "duck_amount", 0.0, 60.0),
-        ("--duck-threshold", "duck_threshold", -60.0, 0.0),
-        ("--duck-attack", "duck_attack", 0.01, 2000.0),
-        ("--duck-release", "duck_release", 0.01, 9000.0),
-    ] {
-        let v = a.f0(k);
-        if !(lo <= v && v <= hi) {
-            die(format!("{fl} {} is outside {}..{}", g(v), g(lo), g(hi)));
-        }
-    }
     let target = a.s("gain_envelope_target").unwrap_or_else(|| "main".into());
     let target_bed = match target.as_str() {
         "music" => music.clone(),
@@ -2167,20 +2148,10 @@ fn main() {
     let mut in_channels = main_track_channels(&a, &meta);
     let keep_video = has_video && !audio_out;
     let tempo = a.f("tempo");
-    if let Some(t) = tempo {
-        if !(TEMPO_RANGE.0 <= t && t <= TEMPO_RANGE.1) {
-            die(format!(
-                "--tempo must be {}..{}, got {}",
-                g(TEMPO_RANGE.0),
-                g(TEMPO_RANGE.1),
-                g(t)
-            ));
-        }
-        if keep_video && replace.is_none() {
-            die(
-                "--tempo changes the length of the input's own sound, and its picture is stream-copied, so the two would drift apart; write an audio output (-o NAME.wav), or retime both with fit.py --method speed",
-            );
-        }
+    if tempo.is_some() && keep_video && replace.is_none() {
+        die(
+            "--tempo changes the length of the input's own sound, and its picture is stream-copied, so the two would drift apart; write an audio output (-o NAME.wav), or retime both with fit.py --method speed",
+        );
     }
     let length_samples = a.i("length_samples");
     if let Some(n) = length_samples {
@@ -2207,9 +2178,6 @@ fn main() {
     let channel = a.i("channel");
     let downmix = a.b("downmix");
     if let Some(c) = channel {
-        if c < 0 {
-            die(format!("--channel is a 0-based channel index, got {c}"));
-        }
         if downmix {
             die(
                 "--channel and --downmix contradict each other: --channel keeps one channel, --downmix folds them all to stereo",
@@ -2818,29 +2786,43 @@ fn main() {
                 break;
             }
             let measured = step["measured"].as_f64().unwrap();
-            let Some(pos) = limiter.find("alimiter=limit=") else {
+            // re.search(r"alimiter=(?:limit=([\d.]+))?", limiter): without --limit-ceiling the
+            // filter states no limit= and runs at alimiter's own 1 (0 dB)
+            let Some(pos) = limiter.find("alimiter=") else {
                 py_crash("TypeError: 'NoneType' object is not subscriptable");
             };
-            let head = pos + "alimiter=limit=".len();
+            let head = pos + "alimiter=".len();
             let digits: String = limiter[head..]
-                .chars()
-                .take_while(|c| c.is_ascii_digit() || *c == '.')
-                .collect();
-            if digits.is_empty() {
-                py_crash("TypeError: 'NoneType' object is not subscriptable");
-            }
-            let Some(old) = ffskill::state::parse_py_float(&digits) else {
-                py_crash(&format!(
-                    "ValueError: could not convert string to float: {}",
-                    repr(&digits)
-                ));
+                .strip_prefix("limit=")
+                .map(|r| {
+                    r.chars()
+                        .take_while(|c| c.is_ascii_digit() || *c == '.')
+                        .collect()
+                })
+                .unwrap_or_default();
+            let matched = if digits.is_empty() {
+                head
+            } else {
+                head + "limit=".len() + digits.len()
+            };
+            let old = if digits.is_empty() {
+                1.0
+            } else {
+                match ffskill::state::parse_py_float(&digits) {
+                    Some(v) => v,
+                    None => py_crash(&format!(
+                        "ValueError: could not convert string to float: {}",
+                        repr(&digits)
+                    )),
+                }
             };
             let inner = old / db_to_linear(measured - ceiling + 0.05);
             let lowered = format!(
-                "{}alimiter=limit={:.6}{}",
+                "{}alimiter=limit={:.6}{}{}",
                 &limiter[..pos],
                 inner.max(0.0625),
-                &limiter[head + digits.len()..]
+                if digits.is_empty() { ":" } else { "" },
+                &limiter[matched..]
             );
             cmd[at] = cmd[at].replace(&limiter, &lowered);
             limiter = lowered;

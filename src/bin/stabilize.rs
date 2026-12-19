@@ -34,14 +34,14 @@ fn options() -> Vec<Opt> {
             &["--strength", "--shakiness"],
             "shakiness",
             Ty::Int,
-            "the amount of shake to correct, the strength: 1 (barely shaky) .. 10 (very shaky), default 5",
+            "amount of shake to correct: 1..10, barely to very shaky (default 5)",
             Val::Int(5),
         ),
         opt(
             &["--smoothing"],
             "smoothing",
             Ty::Int,
-            "frames of camera-path smoothing on each side, default 15",
+            "frames of camera-path smoothing on each side, 0..1000 (default 15)",
             Val::Int(15),
         ),
         opt(
@@ -71,13 +71,6 @@ fn main() {
     let smoothing = a.int("smoothing").unwrap_or(15);
     let zoom = a.float("zoom").unwrap_or(0.0);
     let tripod = a.flag("tripod");
-
-    if !(1..=10).contains(&shakiness) {
-        die(format!("--shakiness must be 1..10, got {shakiness}"));
-    }
-    if !(0..=1000).contains(&smoothing) {
-        die(format!("--smoothing must be 0..1000, got {smoothing}"));
-    }
 
     let meta = probe(&a.input, Role::Input);
     if !truthy(&meta["video"]) {

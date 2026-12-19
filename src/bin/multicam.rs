@@ -28,7 +28,7 @@ use ffskill::state::{
 use ffskill::xcorr::{
     SR, cross_correlate, decode_mono, envelope, measure_offset, py_max, py_min, py_trunc, refine,
 };
-use ffskill::{pretty_ascii, round_to};
+use ffskill::{pretty, round_to};
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "multicam";
@@ -43,7 +43,7 @@ fn options() -> Vec<Opt> {
             &["--auto"],
             "auto",
             Ty::Float,
-            "no switch list: alternate through the cameras every N seconds",
+            "no switch list: next camera every N seconds, > 0",
             Val::None,
         ),
         opt(
@@ -79,14 +79,14 @@ fn options() -> Vec<Opt> {
             &["--max-offset"],
             "max_offset",
             Ty::Float,
-            "largest offset to search in seconds (default 30)",
+            "largest offset searched in seconds, > 0 (default 30)",
             Val::Float(30.0),
         ),
         opt(
             &["--analyze-seconds"],
             "analyze_seconds",
             Ty::Float,
-            "how much audio to analyse from each file (default 120, at most 900)",
+            "seconds of audio read per file, > 0 (default 120, at most 900)",
             Val::Float(120.0),
         ),
         opt(
@@ -100,14 +100,14 @@ fn options() -> Vec<Opt> {
             &["--width"],
             "width",
             Ty::Int,
-            "output width (default: reference)",
+            "output width, > 0 (default: reference)",
             Val::None,
         ),
         opt(
             &["--height"],
             "height",
             Ty::Int,
-            "output height (default: reference)",
+            "output height, > 0 (default: reference)",
             Val::None,
         ),
         opt(
@@ -489,12 +489,6 @@ fn main() {
     } else if let Some(spec) = switch.as_deref().filter(|s| !s.is_empty()) {
         parse_switch(spec, n)
     } else if let Some(step) = auto.filter(|a| *a != 0.0) {
-        if step <= 0.0 {
-            die(format!(
-                "--auto must be a positive number of seconds, got {}",
-                g(step)
-            ));
-        }
         let cams: Vec<usize> = (0..n).filter(|i| truthy(&metas[*i]["video"])).collect();
         let (mut cuts, mut t, mut k) = (vec![], 0.0f64, 0usize);
         while t < ref_dur {
@@ -731,7 +725,7 @@ fn main() {
     }
     if let (Some(path), Some(proj)) = (&write_project, &project) {
         if !dry {
-            write_sidecar(path, &(pretty_ascii(proj) + "\n"));
+            write_sidecar(path, &(pretty(proj) + "\n"));
         }
         info(&format!("wrote {path}"));
     }

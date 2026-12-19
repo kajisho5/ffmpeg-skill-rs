@@ -243,16 +243,10 @@ fn position_exprs(
                 POS.iter().map(|p| p.0).collect::<Vec<_>>().join(", ")
             ))
         };
-        let parts: Vec<&str> = pos.split(',').collect();
-        if parts.len() != 2 {
-            bad();
-        }
-        let (Some(xv), Some(yv)) = (
-            ffskill::py::py_int_clamped(parts[0]),
-            ffskill::py::py_int_clamped(parts[1]),
-        ) else {
+        let Some(xy) = ffskill::decision::whole_numbers(pos, ',', 2, true) else {
             bad()
         };
+        let (xv, yv) = (xy[0], xy[1]);
         if xv.abs() >= 10i128.pow(15) || yv.abs() >= 10i128.pow(15) {
             not_ported(TOOL, "a --position of more than 15 digits");
         }

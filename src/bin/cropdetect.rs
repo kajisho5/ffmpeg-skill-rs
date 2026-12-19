@@ -301,17 +301,23 @@ fn main() {
         let depth = v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8);
         ((1i64 << depth) - 1) as f64
     };
-    let rects = detect(
-        &a.input,
-        seconds,
-        samples,
-        limit,
-        round,
-        duration,
-        &mut failed,
-        &square_pixels(&v),
-        (sw, sh),
-    );
+    // an earlier stage's output a dry run did not write: measured by the real run
+    let pending = ffskill::analysis::dry_run_input_pending(&a.input);
+    let rects = if pending {
+        vec![]
+    } else {
+        detect(
+            &a.input,
+            seconds,
+            samples,
+            limit,
+            round,
+            duration,
+            &mut failed,
+            &square_pixels(&v),
+            (sw, sh),
+        )
+    };
     let mut result: Vec<(String, Value)> = vec![
         ("file".into(), json!(a.input)),
         ("source_width".into(), json!(sw)),
@@ -338,9 +344,11 @@ fn main() {
     }
     if rects.is_empty() {
         result.push(("crop".into(), Value::Null));
-        info(
-            "no crop bars detected (cropdetect produced no readings -- try --limit higher, or the source may already be full-frame)",
-        );
+        if !pending {
+            info(
+                "no crop bars detected (cropdetect produced no readings -- try --limit higher, or the source may already be full-frame)",
+            );
+        }
     } else {
         // Counter.most_common(1): the highest count, the first seen among equals
         let mut seen: Vec<(Rect, usize)> = vec![];
@@ -375,7 +383,7 @@ fn main() {
             ));
         }
     }
-    if a.flag("motion_centre") {
+    if a.flag("motion_centre") && !pending {
         let centre = motion_centre(&a.input, seconds, samples, duration, sw, sh);
         let n = centre.len();
         result.push(("motion_centre".into(), Value::Array(centre)));

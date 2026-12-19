@@ -116,14 +116,14 @@ fn options() -> Vec<Opt> {
             &["--width"],
             "width",
             Ty::Int,
-            "output width (default: first clip); a size or resolution WxH is --width W --height H",
+            "output width, > 0 (default: first clip); a size or resolution WxH is --width W --height H",
             Val::None,
         ),
         opt(
             &["--height"],
             "height",
             Ty::Int,
-            "output height (default: first clip)",
+            "output height, > 0 (default: first clip)",
             Val::None,
         ),
         opt(
@@ -161,7 +161,7 @@ fn options() -> Vec<Opt> {
             &["--sample-rate"],
             "sample_rate",
             Ty::Int,
-            "output sample rate in Hz (default: first clip's)",
+            "output sample rate in Hz, > 0 (default: first clip's)",
             Val::None,
         ),
         opt(

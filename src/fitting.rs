@@ -52,11 +52,16 @@ fn py_int(text: &str) -> Result<i128, bool> {
     Ok(if neg { -v } else { v })
 }
 
-/// decision.aspect_ratio(value): W:H as an exact ratio (a zero ratio kept), None when it is not
-/// one. `tool` names the port that refuses a side of more than 30 digits.
+/// decision.aspect_ratio(value): W:H as an exact ratio of two plain whole numbers above 0, None
+/// when it is not one. `tool` names the port that refuses a side of more than 30 digits.
 pub fn aspect_ratio(value: &str, tool: &str) -> Option<Frac> {
+    // decision.whole_numbers(value, ":", 2): each side a plain whole number, and above 0
     let parts: Vec<&str> = value.split(':').collect();
-    if parts.len() != 2 {
+    if parts.len() != 2
+        || !parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
     let side = |p: &str| match py_int(p) {
@@ -65,7 +70,7 @@ pub fn aspect_ratio(value: &str, tool: &str) -> Option<Frac> {
         Err(false) => None,
     };
     let (w, h) = (side(parts[0])?, side(parts[1])?);
-    if h == 0 || w < 0 || h < 0 {
+    if w == 0 || h == 0 {
         return None;
     }
     Some(frac(w, h))

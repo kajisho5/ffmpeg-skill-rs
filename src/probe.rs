@@ -635,6 +635,10 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         .iter()
         .filter(|s| s["codec_type"] == "data" || s["codec_type"] == "attachment")
         .count();
+    // verify_output()'s rule, before a tool's own line reads the probe
+    if role == Role::Output && video.is_none() && audios.is_empty() && is_media_ext(path) {
+        output_failed(path, "no video or audio stream");
+    }
 
     let mut duration = to_float(&fmt["duration"]);
     if duration.is_none() {
