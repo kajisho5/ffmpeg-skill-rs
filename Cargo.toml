@@ -87,3 +87,7 @@ path = "src/bin/loudness.rs"
 [[bin]]
 name = "metadata"
 path = "src/bin/metadata.rs"
+
+[[bin]]
+name = "silence"
+path = "src/bin/silence.rs"
