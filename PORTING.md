@@ -76,9 +76,9 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `check` | 982 | partial (`--content`, `--levels`, `--compare`, `--expect-changed`, `--expect-audio-changed`, `--expect-removed`, `--change-grid`, `--change-floor`, `--plan` refused): 68 cases |
 | `fit` | 1001 | not started |
 | `silence` | 1004 | not started |
-| `join` | 1094 | not started |
+| `join` | 1094 | ported (`--plan`, `--hw` refused): 132 cases |
 | `export` | 1119 | not started |
-| `audio` | 1233 | not started |
+| `audio` | 1233 | ported (`--plan`, an `--eq-file` or `--gain-envelope` file that cannot be read or is not JSON serde reads refused): 276 cases |
 | `batch` | 1416 | not started |
 | `cut` | 2227 | partial (one-span stream copy): 21 cases |
 | `caption` | 2239 | not started |

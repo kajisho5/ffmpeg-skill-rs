@@ -613,6 +613,7 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         Some(extra.remove(i).1)
     };
     let expect_streams = take(&mut extra, "expect_streams");
+    let stream_reference = take(&mut extra, "stream_reference");
     let own: Vec<Value> = match take(&mut extra, "verification") {
         Some(Value::Array(a)) => a,
         _ => vec![],
@@ -625,11 +626,16 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     steps.extend(own.into_iter().filter(|s| s["step"] != "probe"));
     if probed && let Some(Value::Object(expect)) = expect_streams.as_ref().filter(|e| truthy(e)) {
         steps.push(stream_inventory_step(&meta, expect));
-        let present: Vec<&str> = ["video", "audio"]
+        let kept: Vec<&str> = ["video", "audio"]
             .into_iter()
             .filter(|k| expected_count(expect.get(*k).unwrap_or(&json!(0))) > 0)
-            .filter(|k| truthy(&meta[*k]))
             .collect();
+        if let Some(Value::Array(refs)) = &stream_reference
+            && kept.len() == 2
+        {
+            steps.push(crate::mixing::stream_lengths_step(&meta, refs));
+        }
+        let present: Vec<&str> = kept.into_iter().filter(|k| truthy(&meta[*k])).collect();
         if !present.is_empty() {
             steps.push(decode_step(output, &meta, &present));
         }

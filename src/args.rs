@@ -21,6 +21,8 @@ pub enum Ty {
     Fps,
     /// action="append": a string kept each time the option is given
     Append,
+    /// nargs="?" with const: the value when one follows, else the const
+    Optional(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -243,7 +245,7 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
     };
     let v = match o.ty {
         Ty::Flag => unreachable!(),
-        Ty::Str | Ty::Append => Val::Str(raw.to_string()),
+        Ty::Str | Ty::Append | Ty::Optional(_) => Val::Str(raw.to_string()),
         Ty::Int => match parse_py_int(raw) {
             Some(i) => Val::Int(i),
             None => usage_error(
@@ -301,6 +303,11 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
         "input",
         required,
     )
+}
+
+/// parse_many() for a positional that takes zero or more (nargs="*"): none given is no error.
+pub fn parse_star(tool: &str, opts: &[Opt], name: &str, required: &[&str]) -> Parsed {
+    parse_inner(tool, opts, 3, name, required)
 }
 
 /// parse() for a parser whose one positional, `name`, takes one or more (nargs="+"): argparse
@@ -366,7 +373,7 @@ fn parse_inner(
         if only_positional || !looks_optional(&a) {
             if a == "--" && !only_positional {
                 only_positional = true;
-            } else if positional == 2 && !run_closed {
+            } else if positional >= 2 && !run_closed {
                 inputs.push(a);
             } else if input.is_none() && positional == 1 {
                 input = Some(a);
@@ -460,6 +467,18 @@ fn parse_inner(
         }
         let raw = match explicit {
             Some(e) => e,
+            None if matches!(o.ty, Ty::Optional(_)) => match argv.get(i + 1) {
+                Some(v) if !looks_optional(v) => {
+                    i += 1;
+                    v.clone()
+                }
+                _ => {
+                    let Ty::Optional(c) = o.ty else {
+                        unreachable!()
+                    };
+                    c.to_string()
+                }
+            },
             None => {
                 i += 1;
                 match argv.get(i) {
@@ -517,7 +536,7 @@ fn parse_inner(
         }
         usage_error(tool, &msg);
     }
-    if positional == 2 {
+    if positional >= 2 {
         input = inputs.first().cloned();
     }
     let input = input.unwrap_or_default();
@@ -635,7 +654,10 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
     // every number inside the range its help states
     let typed: Vec<&str> = argv.iter().map(|x| x.split('=').next().unwrap()).collect();
     for o in opts {
-        if !matches!(o.ty, Ty::Int | Ty::Float | Ty::Fps) || o.dest == "timeout" {
+        if !matches!(o.ty, Ty::Int | Ty::Float | Ty::Fps)
+            || o.dest == "timeout"
+            || o.dest == "length_samples"
+        {
             continue;
         }
         let v = p.get(o.dest);
