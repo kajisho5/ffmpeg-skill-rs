@@ -830,7 +830,7 @@ fn read_ff_list(flag: &str) -> HashSet<String> {
     };
     let mut names = HashSet::new();
     for line in out.stdout.lines() {
-        if flag == "-encoders" {
+        if flag == "-encoders" || flag == "-decoders" {
             // ^\s*[VAS][.\w]{5}\s+(\S+)
             let t = line.trim_start();
             let b = t.as_bytes();
@@ -874,6 +874,11 @@ pub fn ffmpeg_encoders() -> HashSet<String> {
     let e = read_ff_list("-encoders");
     st().encoders = Some(e.clone());
     e
+}
+
+/// alpha.ffmpeg_decoders(): the build's decoders, read each time (empty when unread).
+pub fn ffmpeg_decoders() -> HashSet<String> {
+    read_ff_list("-decoders")
 }
 
 pub fn ffmpeg_filters() -> HashSet<String> {
@@ -1049,7 +1054,8 @@ pub fn check_output_path(cmd: &[String]) {
                 rest.starts_with('d') && !rest[1..].contains(['/', '\\'])
             })
     };
-    if (playlist || numbered) && !cmd.contains(&"-update".to_string()) {
+    let staged_dir = numbered && st().written.contains(&realpath(&dirname(&abspath(output))));
+    if (playlist || numbered) && !staged_dir && !cmd.contains(&"-update".to_string()) {
         refuse(
             "input",
             "output_extension_unsupported",
@@ -1558,7 +1564,7 @@ pub fn graph_filter_names(graph: &str) -> Vec<String> {
     names
 }
 
-fn gpu_family(enc: &str) -> bool {
+pub fn gpu_family(enc: &str) -> bool {
     enc.ends_with("_videotoolbox") || enc.ends_with("_nvenc")
 }
 
@@ -2459,7 +2465,17 @@ pub fn fail_if_classified(attempt: &Output, cmd: &[String]) {
 /// Run `cmd` (its output not yet appended) keeping the source's subtitle and data streams where
 /// the container takes them; true when one of them is not in the output.
 pub fn run_keeping_subtitles(cmd: Vec<String>, output: &str) -> bool {
-    let relabel = cmd.iter().any(|a| a.starts_with("timecode="));
+    run_keeping_subtitles_relabel(cmd, output, false)
+}
+
+/// run_keeping_subtitles(cmd, output, relabel_timecode): the source's timecode data track is not
+/// copied when the command writes its own start label.
+pub fn run_keeping_subtitles_relabel(
+    cmd: Vec<String>,
+    output: &str,
+    relabel_timecode: bool,
+) -> bool {
+    let relabel = relabel_timecode || cmd.iter().any(|a| a.starts_with("timecode="));
     let src = inputs_of(&cmd).into_iter().next();
     let mut sub_args: Vec<String> = vec!["-map".into(), "0:s?".into()];
     sub_args.extend(carried_stream_maps(src.as_deref(), output, false, true));

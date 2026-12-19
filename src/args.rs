@@ -303,6 +303,11 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
     )
 }
 
+/// parse() for a parser whose positional `input` may be left out (nargs="?"): "" when it was.
+pub fn parse_optional_input(tool: &str, opts: &[Opt]) -> Parsed {
+    parse_inner(tool, opts, 3, "input", &[])
+}
+
 /// parse() for a parser whose one positional, `name`, takes one or more (nargs="+"): argparse
 /// takes the first run of positionals for it, and a positional after an option is an
 /// unrecognized argument.
@@ -368,7 +373,7 @@ fn parse_inner(
                 only_positional = true;
             } else if positional == 2 && !run_closed {
                 inputs.push(a);
-            } else if input.is_none() && positional == 1 {
+            } else if input.is_none() && (positional == 1 || positional == 3) {
                 input = Some(a);
             } else {
                 unknown.push(a);

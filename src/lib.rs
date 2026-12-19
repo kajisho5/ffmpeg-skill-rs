@@ -12,6 +12,7 @@ pub mod args;
 pub mod color;
 pub mod decision;
 pub mod emit;
+pub mod fitting;
 pub mod platforms;
 pub mod probe;
 pub mod py;

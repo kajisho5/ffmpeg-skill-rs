@@ -108,7 +108,7 @@ pub fn rgb_to_bt709_filter(pix: &str) -> String {
 
 const NON_BT709: [&str; 4] = ["smpte170m", "bt470bg", "fcc", "smpte240m"];
 
-fn bt709_matrix_filter(meta: &Value) -> Option<String> {
+pub fn bt709_matrix_filter(meta: &Value) -> Option<String> {
     let v = video(meta);
     if truthy(&v["bt2020_or_hdr"]) && !is_rgb(meta) {
         return None;
@@ -159,11 +159,11 @@ fn bt709_line_filter(meta: &Value) -> Option<String> {
     f
 }
 
-fn bt709_matrix_args(meta: &Value) -> Vec<String> {
+pub fn bt709_matrix_args(meta: &Value) -> Vec<String> {
     bt709_line_filter(meta).map(matrix_vf).unwrap_or_default()
 }
 
-fn hdr_rgb_matrix_args(meta: &Value) -> Vec<String> {
+pub fn hdr_rgb_matrix_args(meta: &Value) -> Vec<String> {
     hdr_rgb_matrix_filter(meta)
         .map(matrix_vf)
         .unwrap_or_default()
@@ -293,7 +293,7 @@ fn hdr10_svtav1_params(v: &Value) -> String {
     parts.join(":")
 }
 
-fn hdr_tag_args(v: &Value) -> Vec<String> {
+pub fn hdr_tag_args(v: &Value) -> Vec<String> {
     vec![
         "-colorspace".into(),
         hdr_line_matrix(v),
@@ -374,7 +374,7 @@ fn svt_preset(p: &str) -> i64 {
 }
 
 /// decision._cpu_encoder_args: (--codec, --quality, --preset, source) as encoder options.
-fn encoder_args(codec: &str, crf: i64, preset: &str, meta: &Value) -> Vec<String> {
+pub fn encoder_args(codec: &str, crf: i64, preset: &str, meta: &Value) -> Vec<String> {
     let v = video(meta);
     let hdr = truthy(&v["bt2020_or_hdr"]);
     match codec {
@@ -660,7 +660,7 @@ pub fn limit_denominator(f: Frac, max_d: i128) -> Frac {
     }
 }
 
-fn exact_rate(fps: f64) -> Frac {
+pub fn exact_rate(fps: f64) -> Frac {
     exact_rate_opt(fps).unwrap_or_else(|| {
         crate::state::not_ported(
             "ffmpeg-skill",
@@ -756,6 +756,17 @@ fn tc_label(frames: i128, rate: Frac, drop: bool) -> String {
 /// timeline.output_timecode_args(meta, 0.0, rate): the start label of an output delivered at
 /// another rate, counted at that rate.
 fn output_timecode_args(meta: &Value, rate: f64) -> Vec<String> {
+    output_timecode_args_at(meta, Some(0.0), Some(rate))
+}
+
+/// timeline.output_timecode_args(meta, first_frame, rate): the start label of the source frame
+/// `first_frame` seconds after the source's first, counted at `rate` (None: the source's own);
+/// `first_frame` None writes no label.
+pub fn output_timecode_args_at(
+    meta: &Value,
+    first_frame: Option<f64>,
+    rate: Option<f64>,
+) -> Vec<String> {
     let tc = &meta["timecode"];
     let fps = video(meta)["fps"].as_f64();
     let Some(fps) = fps.filter(|f| *f != 0.0) else {
@@ -764,8 +775,20 @@ fn output_timecode_args(meta: &Value, rate: f64) -> Vec<String> {
     if !truthy(&tc["value"]) {
         return vec![];
     }
+    let Some(first_frame) = first_frame else {
+        st().expected_timecode = Some(String::new());
+        return vec![
+            "-metadata:s:v:0".into(),
+            "timecode=".into(),
+            "-metadata".into(),
+            "timecode=".into(),
+        ];
+    };
     let src = exact_rate(fps);
-    let out = exact_rate(rate);
+    let out = match rate.filter(|r| *r != 0.0) {
+        Some(r) => exact_rate(r),
+        None => src,
+    };
     let drop = drop_frame(tc["drop_frame"].as_bool().unwrap_or(false), out);
     let nominal = round_int(out.0 as f64 / out.1 as f64) as i128;
     let mut label = String::new();
@@ -775,9 +798,13 @@ fn output_timecode_args(meta: &Value, rate: f64) -> Vec<String> {
         } else {
             nominal * 86400
         };
-        // (start / src + 0) * out, rounded half up
+        // (start / src + first_frame) * out, rounded half up
         let start = start_tc_frames(tc, src);
-        let pos = frac(start * src.1 * out.0, src.0 * out.1);
+        let ff = limit_denominator(frac_of_f64(first_frame), 1_000_000);
+        let pos = frac(
+            (start * src.1 * ff.1 + ff.0 * src.0) * out.0,
+            src.0 * ff.1 * out.1,
+        );
         let frames = (2 * pos.0 + pos.1).div_euclid(2 * pos.1);
         label = tc_label(frames.rem_euclid(day), out, drop);
     }
@@ -916,7 +943,7 @@ fn plain_field(p: &str) -> bool {
     }
 }
 
-fn ntsc_rate(fps: f64) -> f64 {
+pub fn ntsc_rate(fps: f64) -> f64 {
     let whole = round_int(fps * 1.001);
     if [24, 30, 48, 60, 120].contains(&whole)
         && (fps - whole as f64 / 1.001).abs() < 0.01
