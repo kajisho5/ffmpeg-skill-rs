@@ -446,3 +446,33 @@ pub fn bt2020_sdr_to_bt709_chain(v: &Value) -> String {
     ]
     .join(",")
 }
+
+/// mix_color_chains(metas, line_meta, draws_colour): each mixed input's matrix and range chain on
+/// the line video_args(line_meta, convert_matrix=False) encodes.
+pub fn mix_color_chains_line(metas: &[Value], line: &Value, draws_colour: bool) -> Vec<String> {
+    let mut matrices: Vec<String> = metas
+        .iter()
+        .map(|m| crate::decision::matrix_chain_line(m, line))
+        .collect();
+    if draws_colour
+        || matrices.iter().any(|m| !m.is_empty())
+        || metas.iter().any(|m| video(m)["color_space"] == "bt709")
+    {
+        matrices = matrices
+            .into_iter()
+            .zip(metas)
+            .map(|(c, m)| {
+                if c.is_empty() {
+                    label_chain(m, line)
+                } else {
+                    c
+                }
+            })
+            .collect();
+    }
+    matrices
+        .into_iter()
+        .zip(metas)
+        .map(|(c, m)| c + &range_chain(m, line))
+        .collect()
+}

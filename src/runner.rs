@@ -1141,23 +1141,8 @@ fn check_output_extension(cmd: &[String]) {
     let ext = ext_of(output);
     if ext.len() > 1 {
         let low = ext.to_lowercase();
-        if low == ".wma" {
-            // a WMA stream copy is the one command let through; these tools encode
-            let written = audio_codecs_list();
-            refuse(
-                "input",
-                "output_extension_unsupported",
-                format!(
-                    "output {}: this skill writes no {low} file except a stream copy of WMA sound, and this run would encode into it",
-                    repr(output)
-                ),
-                Some(format!(
-                    "name -o with an extension it writes: {} for sound, or a video container",
-                    written.join(", ")
-                )),
-                json!({"output": output, "extension": low, "written": written}),
-            );
-        }
+        // a WMA stream copy is the one command let through; these tools encode
+        refuse_unwritten_output(output);
         if !forced && !COMMON_OUTPUT_EXT.contains(&low.as_str()) {
             let known = muxer_extensions();
             if let Some(k) = known
@@ -1392,6 +1377,42 @@ fn codec_option(tok: &str) -> Option<String> {
     }
 }
 
+/// runner._copies_reordered_video(cmd): an input from another container than the output's has
+/// B-frame video (ffprobe's has_b_frames).
+fn copies_reordered_video(cmd: &[String]) -> bool {
+    let out_rule = container_rule(&ext_of(cmd.last().unwrap()).to_lowercase()).map(|r| r.2);
+    for path in inputs_of(cmd) {
+        if !Path::new(&path).is_file() {
+            continue;
+        }
+        if container_rule(&ext_of(&path).to_lowercase()).map(|r| r.2) == out_rule {
+            continue;
+        }
+        let Some(exe) = which("ffprobe") else {
+            continue;
+        };
+        let q = guard_input_protocols(vec![
+            exe,
+            "-v".into(),
+            "error".into(),
+            "-select_streams".into(),
+            "V:0".into(),
+            "-show_entries".into(),
+            "stream=has_b_frames".into(),
+            "-of".into(),
+            "csv=p=0".into(),
+            file_arg(&path),
+        ]);
+        if let Some(out) = capture_plain(&q, Some(probe_limit()), false) {
+            let t = out.stdout.trim();
+            if !t.is_empty() && t != "0" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn check_container_codecs(cmd: &[String]) {
     let output = cmd.last().unwrap();
     let ext = ext_of(output).to_lowercase();
@@ -1413,8 +1434,12 @@ fn check_container_codecs(cmd: &[String]) {
             if !ok {
                 refused.push((stream.clone(), value.clone()));
             }
-        } else if value == "copy" && stream != "a" && hint == "name a .mp4, .mov or .mkv output" {
-            not_ported("ffmpeg-skill", "a stream copy into AVI/ASF/FLV");
+        } else if value == "copy"
+            && stream != "a"
+            && hint == "name a .mp4, .mov or .mkv output"
+            && copies_reordered_video(cmd)
+        {
+            refused.push(("v".into(), "a copy of B-frame video".into()));
         }
     }
     let mut seen: Vec<(String, String)> = vec![];
@@ -2219,7 +2244,7 @@ const TEXT_SUBTITLES: [&str; 8] = [
     "mov_text", "subrip", "srt", "ass", "ssa", "webvtt", "text", "eia_608",
 ];
 
-fn subtitle_codec_for(codec: &str, out_ext: &str) -> &'static str {
+pub fn subtitle_codec_for(codec: &str, out_ext: &str) -> &'static str {
     let e = out_ext.trim_start_matches('.').to_lowercase();
     let mp4 = ["mp4", "m4v", "mov"].contains(&e.as_str());
     if e == "mov" && codec == "eia_608" {
@@ -2237,7 +2262,7 @@ fn subtitle_codec_for(codec: &str, out_ext: &str) -> &'static str {
     "copy"
 }
 
-fn carried_stream_maps(
+pub fn carried_stream_maps(
     src: Option<&str>,
     output: &str,
     chapters: bool,
@@ -2425,7 +2450,7 @@ fn record_non_av_retry(attempt: &Output, output: &str, going: &[&str]) {
     );
 }
 
-fn fail_if_classified(attempt: &Output, cmd: &[String]) {
+pub fn fail_if_classified(attempt: &Output, cmd: &[String]) {
     if attempt.code != 0 && classify_ffmpeg_failure(&attempt.stderr).is_some() {
         fail(cmd, attempt.code, &attempt.stderr, None);
     }
@@ -2532,7 +2557,7 @@ pub fn declare_time_map(how: &str) {
     st().time_mapped = Some(how.to_string());
 }
 
-fn temp_root() -> String {
+pub fn temp_root() -> String {
     for var in ["TMPDIR", "TEMP", "TMP"] {
         if let Ok(v) = std::env::var(var)
             && !v.is_empty()
@@ -2855,4 +2880,81 @@ pub fn run_sibling(
         })
         .collect();
     Some((out.code, out.stdout, err))
+}
+
+/// refuse_unwritten_output(output): an output named with an audio extension this skill reads but
+/// does not write (.wma) is refused before ffmpeg runs (the encode case).
+pub fn refuse_unwritten_output(output: &str) {
+    let low = ext_of(output).to_lowercase();
+    if low != ".wma" {
+        return;
+    }
+    let written = audio_codecs_list();
+    refuse(
+        "input",
+        "output_extension_unsupported",
+        format!(
+            "output {}: this skill writes no {low} file except a stream copy of WMA sound, and this run would encode into it",
+            repr(output)
+        ),
+        Some(format!(
+            "name -o with an extension it writes: {} for sound, or a video container",
+            written.join(", ")
+        )),
+        json!({"output": output, "extension": low, "written": written}),
+    );
+}
+
+/// refuse_output_is_input(output, *inputs, why): the run() guard for a tool whose last command
+/// does not name the user's input.
+pub fn refuse_output_is_input(output: &str, inputs: &[String], why: &str) {
+    let real = realpath(output);
+    for inp in inputs {
+        if same_file(inp, output) {
+            refuse(
+                "input",
+                "output_is_input",
+                format!(
+                    "refusing to run: output {} is the same file as input {} ({why}) -- choose a different --output/-o path",
+                    repr(output),
+                    repr(inp)
+                ),
+                None,
+                json!({"output": output, "input": inp, "resolved": real}),
+            );
+        }
+    }
+}
+
+/// absent_word(path): "permission denied" or "not found".
+pub fn absent_word(path: &str) -> &'static str {
+    let denied = match std::fs::metadata(path) {
+        Err(e) => e.kind() == std::io::ErrorKind::PermissionDenied,
+        Ok(m) => !m.is_dir() && !readable(path),
+    };
+    if denied {
+        "permission denied"
+    } else {
+        "not found"
+    }
+}
+
+/// subtitle_container_holds(codec, out_ext): whether a subtitle stream can go into the container.
+pub fn subtitle_container_holds(codec: &str, out_ext: &str) -> bool {
+    let e = out_ext.trim_start_matches('.').to_lowercase();
+    if ["mp4", "m4v", "mov"].contains(&e.as_str()) {
+        return TEXT_SUBTITLES.contains(&codec) || codec == "dvd_subtitle";
+    }
+    if e == "webm" {
+        return TEXT_SUBTITLES.contains(&codec);
+    }
+    true
+}
+
+/// probe.still_loop_args(path, seconds): a still shown for `seconds`.
+pub fn still_loop_args(path: &str, seconds: f64) -> Vec<String> {
+    let mut a = vec!["-loop".to_string(), "1".to_string()];
+    a.extend(still_input_args(path));
+    a.extend(["-t".to_string(), format!("{:.3}", seconds.max(0.001))]);
+    a
 }

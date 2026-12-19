@@ -7,11 +7,12 @@ measured length and its notes when it succeeds. A difference is a defect in one 
 For the analysis tools (cropdetect, scenes, check, look, report, verify) a case compares the exit
 code, the whole document (or the text printed without --json), every stderr line, and the bytes of
 every file left (a report's own folder, and verify's step times, masked).
-For the re-encoding tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere,
-background, speedramp, freeze, redact, stabilize, insert, crop, grid) a case compares the exit code, the whole
-result or failure document (the run's folder, file mtimes, the ffmpeg path and pids masked), what
-the tool says on stderr (wrote/error/hint/warning lines), the decoded output, and the files left in
-the folder.
+For the writing tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere, background,
+speedramp, freeze, redact, stabilize, insert, crop, grid, sequence, loudness, metadata, loop, broll)
+a case compares the exit code, the whole result or failure document (the run's folder, file
+mtimes, the ffmpeg path, pids and temporary names masked), what the tool says on stderr
+(wrote/error/hint/warning lines), the decoded output (each of `outputs` too), and the files left
+in the folder.
 
     python3 tests/compare.py --py ../ffmpeg-skill --rs target/release
 
@@ -207,6 +208,16 @@ WRITE_FIXTURES = [
     ("rgba.png", "-f lavfi -i testsrc2=s=160x120:d=1 -vf format=rgba -frames:v 1"),
     ("gray.png", "-f lavfi -i testsrc2=s=160x120:d=1 -vf format=gray -frames:v 1"),
     ("pct%d.png", "-f lavfi -i testsrc2=s=160x120:d=1 -frames:v 1 -update 1"),
+    ("tone.wav", "-f lavfi -i sine=f=440:d=2 -c:a pcm_s16le"),
+    ("tone.m4a", "-f lavfi -i sine=f=440:d=2 -c:a aac"),
+    ("shorttone.wav", "-f lavfi -i sine=f=440:d=0.2 -c:a pcm_s16le"),
+    ("silence.wav", "-f lavfi -i anullsrc=r=48000:cl=mono -t 2 -c:a pcm_s16le"),
+    ("hot.wav", "-f lavfi -i sine=f=3000:d=2 -af volume=0dB -c:a pcm_s16le"),
+    ("late.ts", "-i late.mp4 -c copy -f mpegts"),
+    ("talk.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i smptebars=s=320x240:r=30:d=2 -f lavfi -i sine=d=4 "
+                 "-filter_complex \"[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a]volume=enable='between(t,1,2.6)':volume=0[a]\" "
+                 "-map [v] -map [a] -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac"),
+    ("noise.wav", "-f lavfi -i anoisesrc=d=2:a=0.9:seed=1 -c:a pcm_s16le"),
     ("ラベル.mp4", "-i noaudio.mp4 -c copy"),
 ]
 
@@ -686,6 +697,9 @@ TOOL_EXTRA = {
     "freeze": ["--hold", "0.5"],
     "redact": ["--rect", "20:20:40:40"],
     "crop": ["--width", "100", "--height", "80"],
+    "metadata": ["--title", "T"],
+    "loop": ["--times", "2"],
+    "broll": ["--insert", "@noaudio.mp4", "--at", "0.5", "--duration", "0.4"],
 }
 
 # background makes its clip from ffmpeg's own sources: no input, its own cases
@@ -888,6 +902,372 @@ GRID_CASES = [
     ("no input", ["--cols", "2", "--rows", "1", "-o", "OUT.mp4"]),
 ]
 
+# sequence takes a folder of frames, no input: its own cases ("@frames" copies the fixture folder)
+_SQ = ["--dir", "@frames", "--pattern", "f_%04d.png"]
+SEQUENCE_CASES = [
+    ("a printf pattern", _SQ + ["-o", "OUT.mp4"]),
+    ("--fps 24", _SQ + ["-o", "OUT.mp4", "--fps", "24"]),
+    ("--fps 30000/1001", _SQ + ["-o", "OUT.mp4", "--fps", "30000/1001"]),
+    ("--fps 29.97", _SQ + ["-o", "OUT.mp4", "--fps", "29.97"]),
+    ("--fps 12.5", _SQ + ["-o", "OUT.mp4", "--fps", "12.5"]),
+    ("--fps 0", _SQ + ["-o", "OUT.mp4", "--fps", "0"]),
+    ("--fps -1", _SQ + ["-o", "OUT.mp4", "--fps=-1"]),
+    ("--fps nan", _SQ + ["-o", "OUT.mp4", "--fps", "nan"]),
+    ("--fps 1e7", _SQ + ["-o", "OUT.mp4", "--fps", "1e7"]),
+    ("--fps 0.0001", _SQ + ["-o", "OUT.mp4", "--fps", "0.0001"]),
+    ("--fps abc", _SQ + ["-o", "OUT.mp4", "--fps", "abc"]),
+    ("--fps 1/0", _SQ + ["-o", "OUT.mp4", "--fps", "1/0"]),
+    ("--start-number 3", _SQ + ["-o", "OUT.mp4", "--start-number", "3"]),
+    ("--start-number 0 explicitly", _SQ + ["-o", "OUT.mp4", "--start-number", "0"]),
+    ("--start-number past the last frame", _SQ + ["-o", "OUT.mp4", "--start-number", "20"]),
+    ("--start-number -1", _SQ + ["-o", "OUT.mp4", "--start-number=-1"]),
+    ("--start-number 99999999", _SQ + ["-o", "OUT.mp4", "--start-number", "99999999"]),
+    ("--start-number 1.5", _SQ + ["-o", "OUT.mp4", "--start-number", "1.5"]),
+    ("a gap in the numbering", ["--dir", "@gapframes", "--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("a gap, from after it", ["--dir", "@gapframes", "--pattern", "f_%04d.png", "--start-number", "6", "-o", "OUT.mp4"]),
+    ("a glob", ["--dir", "@frames", "--pattern", "*.png", "-o", "OUT.mp4"]),
+    ("a glob with ?", ["--dir", "@frames", "--pattern", "f_000?.png", "-o", "OUT.mp4"]),
+    ("a glob with a set", ["--dir", "@frames", "--pattern", "f_000[2-5].png", "-o", "OUT.mp4"]),
+    ("a glob in natural order", ["--dir", "@natural", "--pattern", "*.png", "-o", "OUT.mp4"]),
+    ("a glob that takes a folder", ["--dir", "@natural", "--pattern", "*", "-o", "OUT.mp4"]),
+    ("a glob that matches nothing", ["--dir", "@frames", "--pattern", "*.jpg", "-o", "OUT.mp4"]),
+    ("a glob through a folder", ["COPY:frames", "--dir", ".", "--pattern", "frames/*.png", "-o", "OUT.mp4"]),
+    ("a printf pattern through a folder", ["COPY:frames", "--dir", ".", "--pattern", "frames/f_%04d.png", "-o", "OUT.mp4"]),
+    ("--dir with a trailing slash", ["COPY:frames", "--dir", "frames/", "--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("a literal name", ["--dir", "@frames", "--pattern", "f_0003.png", "-o", "OUT.mp4"]),
+    ("a pattern with %d", ["--dir", "@frames", "--pattern", "f_%d.png", "-o", "OUT.mp4"]),
+    ("a pattern with %%", ["--dir", "@frames", "--pattern", "f_%%04d.png", "-o", "OUT.mp4"]),
+    ("a pattern with two conversions", ["--dir", "@frames", "--pattern", "f_%04d_%d.png", "-o", "OUT.mp4"]),
+    ("a pattern with %q", ["--dir", "@frames", "--pattern", "f_%q.png", "-o", "OUT.mp4"]),
+    ("a pattern ending in %", ["--dir", "@frames", "--pattern", "f_%", "-o", "OUT.mp4"]),
+    ("an empty glob", ["--dir", "@frames", "--pattern", "", "-o", "OUT.mp4"]),
+    ("a frame that does not decode", ["--dir", "@badframes", "--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("a frame that does not decode, a dry run", ["--dir", "@badframes", "--pattern", "f_%04d.png", "-o", "OUT.mp4", "--dry-run"]),
+    ("--width 80", _SQ + ["-o", "OUT.mp4", "--width", "80"]),
+    ("--height 61", _SQ + ["-o", "OUT.mp4", "--height", "61"]),
+    ("--width 81 --height 61", _SQ + ["-o", "OUT.mp4", "--width", "81", "--height", "61"]),
+    ("--width 0", _SQ + ["-o", "OUT.mp4", "--width", "0"]),
+    ("--height -2", _SQ + ["-o", "OUT.mp4", "--height=-2"]),
+    ("--width 99999999", _SQ + ["-o", "OUT.mp4", "--width", "99999999"]),
+    ("odd-sized frames", ["--dir", "@oddframes", "--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("non-square-pixel frames", ["--dir", "@sarframes", "--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("JPEG frames", ["--dir", "@jpgframes", "--pattern", "f_%04d.jpg", "-o", "OUT.mp4"]),
+    ("a dry run", _SQ + ["-o", "OUT.mp4", "--dry-run"]),
+    ("--json-brief", _SQ + ["-o", "OUT.mp4", "--json-brief"]),
+    ("without --json", _SQ + ["-o", "OUT.mp4", "NOJSON"]),
+    ("the default output name", _SQ),
+    ("--codec hevc", _SQ + ["-o", "OUT.mp4", "--codec", "hevc", "NONDET"]),
+    ("--codec prores", _SQ + ["-o", "OUT.mov", "--codec", "prores"]),
+    ("--quality 99", _SQ + ["-o", "OUT.mp4", "--quality", "99"]),
+    ("--quality 30 --preset ultrafast", _SQ + ["-o", "OUT.mp4", "--quality", "30", "--preset", "ultrafast"]),
+    ("--fast", _SQ + ["-o", "OUT.mp4", "--fast"]),
+    ("an existing output without --overwrite", _SQ + ["-o", "EXISTS.mp4", "--no-overwrite"]),
+    ("the output is a frame", _SQ + ["-o", "frames/f_0003.png"]),
+    ("an output with no extension", _SQ + ["-o", "OUT"]),
+    ("a missing --dir", ["--dir", "nodir", "--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("a file as --dir", ["--dir", "@still.png", "--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("no --pattern", ["--dir", "@frames", "-o", "OUT.mp4"]),
+    ("no --dir", ["--pattern", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("--pat shortened", ["--dir", "@frames", "--pat", "f_%04d.png", "-o", "OUT.mp4"]),
+    ("a misspelt flag", _SQ + ["-o", "OUT.mp4", "--fsp", "24"]),
+    ("--timeout -1", _SQ + ["-o", "OUT.mp4", "--timeout", "-1"]),
+]
+
+LOUDNESS_CASES = [
+    ("a WAV", ["@tone.wav", "-o", "OUT.wav"]),
+    ("a WAV into FLAC", ["@tone.wav", "-o", "OUT.flac"]),
+    ("a WAV into M4A", ["@tone.wav", "-o", "OUT.m4a"]),
+    ("a WAV into MP3", ["@tone.wav", "-o", "OUT.mp3"]),
+    ("a WAV into Opus", ["@tone.wav", "-o", "OUT.opus"]),
+    ("an M4A, default output name", ["@tone.m4a"]),
+    ("a WAV, default output name", ["@tone.wav"]),
+    ("-I -16 --tp -1.5", ["@tone.wav", "-o", "OUT.wav", "-I", "-16", "--tp", "-1.5"]),
+    ("--target -23", ["@sdr.mp4", "-o", "OUT.mp4", "--target", "-23"]),
+    ("--lufs=-24 --true-peak=-2 --lra 7", ["@tone.wav", "-o", "OUT.wav", "--lufs=-24", "--true-peak=-2", "--lra", "7"]),
+    ("dynamic mode (-I -5 --tp -9)", ["@tone.wav", "-o", "OUT.wav", "-I", "-5", "--tp", "-9"]),
+    ("dynamic mode into M4A", ["@tone.wav", "-o", "OUT.m4a", "-I", "-5", "--tp", "-9"]),
+    ("loud noise into M4A", ["@noise.wav", "-o", "OUT.m4a"]),
+    ("loud noise at -6 LUFS", ["@noise.wav", "-o", "OUT.m4a", "-I", "-6", "--tp", "-0.5"]),
+    ("loud noise, --audio-bitrate 96k", ["@noise.wav", "-o", "OUT.mp4", "-I", "-6", "--tp", "-0.5", "--audio-bitrate", "96k"]),
+    ("-I 0", ["@tone.wav", "-o", "OUT.wav", "-I", "0"]),
+    ("-I -100", ["@tone.wav", "-o", "OUT.wav", "-I", "-100"]),
+    ("-I nan", ["@tone.wav", "-o", "OUT.wav", "-I", "nan"]),
+    ("-I inf", ["@tone.wav", "-o", "OUT.wav", "-I", "inf"]),
+    ("-I abc", ["@tone.wav", "-o", "OUT.wav", "-I", "abc"]),
+    ("--tp 1", ["@tone.wav", "-o", "OUT.wav", "--tp", "1"]),
+    ("--tp -1e9", ["@tone.wav", "-o", "OUT.wav", "--tp", "-1e9"]),
+    ("--lra 0", ["@tone.wav", "-o", "OUT.wav", "--lra", "0"]),
+    ("--lra -1", ["@tone.wav", "-o", "OUT.wav", "--lra=-1"]),
+    ("--lra 60", ["@tone.wav", "-o", "OUT.wav", "--lra", "60"]),
+    ("--lra 1e9", ["@tone.wav", "-o", "OUT.wav", "--lra", "1e9"]),
+    ("--measure-only", ["@sdr.mp4", "--measure-only"]),
+    ("--measure-only, text", ["@sdr.mp4", "--measure-only", "NOJSON"]),
+    ("--measure-only --json-brief", ["@tone.wav", "--measure-only", "--json-brief"]),
+    ("--measure-only of a short sound", ["@shorttone.wav", "--measure-only"]),
+    ("--measure-only of a short sound, text", ["@shorttone.wav", "--measure-only", "NOJSON"]),
+    ("--measure-only of silence", ["@silence.wav", "--measure-only"]),
+    ("--measure-only of silence, text", ["@silence.wav", "--measure-only", "NOJSON"]),
+    ("--measure-only, a dry run", ["@tone.wav", "--measure-only", "--dry-run"]),
+    ("--measure-only of a missing input, a dry run", ["MISSING.mp4", "--measure-only", "--dry-run"]),
+    ("a short sound", ["@shorttone.wav", "-o", "OUT.wav"]),
+    ("silence", ["@silence.wav", "-o", "OUT.wav"]),
+    ("no audio", ["@noaudio.mp4", "-o", "OUT.mp4"]),
+    ("a late sound into WAV", ["@late.mp4", "-o", "OUT.wav"]),
+    ("a late sound into M4A", ["@late.mp4", "-o", "OUT.m4a"]),
+    ("a late sound in MPEG-TS into WAV", ["@late.ts", "-o", "OUT.wav"]),
+    ("a late sound in MPEG-TS beside its picture", ["@late.ts", "-o", "OUT.mkv"]),
+    ("--sample-rate 44100", ["@tone.wav", "-o", "OUT.wav", "--sample-rate", "44100"]),
+    ("--sample-rate 0", ["@tone.wav", "-o", "OUT.wav", "--sample-rate", "0"]),
+    ("--sample-rate -1", ["@tone.wav", "-o", "OUT.wav", "--sample-rate=-1"]),
+    ("--sample-rate 99999999", ["@tone.wav", "-o", "OUT.wav", "--sample-rate", "99999999"]),
+    ("--audio-bitrate 128k", ["@sdr.mp4", "-o", "OUT.mp4", "--audio-bitrate", "128k"]),
+    ("--audio-bitrate into WAV", ["@tone.wav", "-o", "OUT.wav", "--audio-bitrate", "128k"]),
+    ("--audio-bitrate into M4A", ["@tone.wav", "-o", "OUT.m4a", "--audio-bitrate", "160k"]),
+    ("--audio-bitrate into MP3", ["@tone.wav", "-o", "OUT.mp3", "--audio-bitrate", "160k"]),
+    ("--audio-bitrate with --measure-only", ["@tone.wav", "--measure-only", "--audio-bitrate", "128k"]),
+    ("--versions streaming,ebu-r128", ["@tone.wav", "--versions", "streaming,ebu-r128"]),
+    ("--versions -16/-1.5", ["@sdr.mp4", "--versions", "-16/-1.5"]),
+    ("--versions, text", ["@tone.wav", "--versions", "broadcast-jp", "NOJSON"]),
+    ("--versions, a dry run", ["@tone.wav", "--versions", "streaming, -16/-1.5", "--dry-run"]),
+    ("--versions with --measure-only", ["@tone.wav", "--versions", "streaming", "--measure-only"]),
+    ("--versions bogus", ["@tone.wav", "--versions", "bogus"]),
+    ("--versions empty", ["@tone.wav", "--versions", " , "]),
+    ("--versions twice", ["@tone.wav", "--versions", "streaming,streaming"]),
+    ("--versions out of range", ["@tone.wav", "--versions", "-100/-1"]),
+    ("--versions nan", ["@tone.wav", "--versions", "nan/-1"]),
+    ("--versions with -o", ["@tone.wav", "--versions", "streaming", "-o", "OUT.wav"]),
+    ("--versions of a short sound", ["@shorttone.wav", "--versions", "streaming"]),
+    ("--versions of silence", ["@silence.wav", "--versions", "streaming"]),
+    ("--bands without --measure-only", ["@tone.wav", "--bands", "octave"]),
+    ("--per-channel without --bands", ["@tone.wav", "--measure-only", "--per-channel"]),
+    ("--start without --bands", ["@tone.wav", "--measure-only", "--start", "1"]),
+    ("--end before --start", ["@tone.wav", "--measure-only", "--stereo-width", "--start", "1", "--end", "0.5"]),
+    ("--start -1", ["@tone.wav", "--measure-only", "--stereo-width", "--start=-1"]),
+    ("--bands bogus", ["@tone.wav", "--measure-only", "--bands", "bogus"]),
+    ("a WMA output", ["@tone.wav", "-o", "OUT.wma"]),
+    ("a WMA output, --measure-only", ["@tone.wav", "-o", "OUT.wma", "--measure-only"]),
+    ("--codec (not an option here)", ["@tone.wav", "-o", "OUT.wav", "--codec", "h264"]),
+]
+
+_CH = "WRITE:ch.txt=0:00 Intro\n0:01 - Main part\n# a comment\n\n1.5 | Last=;#\\ one\n"
+METADATA_CASES = [
+    ("--chapters", ["@sdr.mp4", "-o", "OUT.mp4", _CH, "--chapters", "ch.txt"]),
+    ("--chapters into Matroska", ["@sdr.mp4", "-o", "OUT.mkv", _CH, "--chapters", "ch.txt"]),
+    ("--chapters into MOV", ["@sdr.mp4", "-o", "OUT.mov", _CH, "--chapters", "ch.txt"]),
+    ("--chapters over chapters", ["@chapters.mp4", "-o", "OUT.mp4", _CH, "--chapters", "ch.txt"]),
+    ("--chapters and tags", ["@sdr.mp4", "-o", "OUT.mp4", _CH, "--chapters", "ch.txt", "--title", "Ep 1", "--artist", "Studio",
+                              "--album", "A", "--comment", "c", "--date", "2026", "--genre", "Talk"]),
+    ("--chapter twice", ["@sdr.mp4", "-o", "OUT.mp4", "--chapter", "0=Intro", "--chapter", "0:01=Main"]),
+    ("--chapter with a bad time", ["@sdr.mp4", "-o", "OUT.mp4", "--chapter", "x=Intro"]),
+    ("--chapter beside --chapters", ["@sdr.mp4", "-o", "OUT.mp4", _CH, "--chapters", "ch.txt", "--chapter", "0=Other"]),
+    ("--chapter with no title", ["@sdr.mp4", "-o", "OUT.mp4", "--chapter", "0", "--chapter", "1="]),
+    ("--chapters and --clear-chapters", ["@sdr.mp4", "-o", "OUT.mp4", _CH, "--chapters", "ch.txt", "--clear-chapters"]),
+    ("--clear-chapters", ["@chapters.mp4", "-o", "OUT.mp4", "--clear-chapters"]),
+    ("--clear-chapters into Matroska", ["@chapters.mp4", "-o", "OUT.mkv", "--clear-chapters"]),
+    ("--clear-chapters into WAV", ["@tone.wav", "-o", "OUT.wav", "--clear-chapters"]),
+    ("--chapters into WAV", ["@tone.wav", "-o", "OUT.wav", _CH, "--chapters", "ch.txt"]),
+    ("--chapters on a sound", ["@tone.m4a", "-o", "OUT.m4a", "WRITE:c.txt=0 A\n1 B\n", "--chapters", "c.txt"]),
+    ("--title on a WAV", ["@tone.wav", "-o", "OUT.wav", "--title", "Tone"]),
+    ("--title on a FLAC", ["@tone.wav", "-o", "OUT.flac", "--title", "Tone"]),
+    ("a picture into .m4a", ["@sdr.mp4", "-o", "OUT.m4a", "--title", "x"]),
+    ("a missing chapters file", ["@sdr.mp4", "-o", "OUT.mp4", "--chapters", "nofile.txt"]),
+    ("a folder as the chapters file", ["@sdr.mp4", "-o", "OUT.mp4", "--chapters", "ADIR"]),
+    ("chapters out of order", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=1 B\n0.5 A\n", "--chapters", "c.txt"]),
+    ("a chapter at the end", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=0 A\n2 B\n", "--chapters", "c.txt"]),
+    ("a chapter past the end", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=0 A\n99 B\n", "--chapters", "c.txt"]),
+    ("a chapter at -1", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=-1 A\n1 B\n", "--chapters", "c.txt"]),
+    ("a chapter at nan", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=nan A\n", "--chapters", "c.txt"]),
+    ("a chapter at 1e308", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=0 A\n1e308 B\n", "--chapters", "c.txt"]),
+    ("a WebVTT file", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.vtt=WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n", "--chapters", "c.vtt"]),
+    ("an SRT file", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.srt=1\n00:00:00,000 --> 00:00:01,000\nhi\n", "--chapters", "c.srt"]),
+    ("an empty chapters file", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=# nothing\n", "--chapters", "c.txt"]),
+    ("a SMPTE chapter without a rate", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=00:00:00:00 A\n00:00:01:00 B\n", "--chapters", "c.txt"]),
+    ("a SMPTE chapter at @25", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:c.txt=00:00:00:00@25 A\n00:00:01:05@25 B\n", "--chapters", "c.txt"]),
+    ("a chapter title of other scripts", ["@sdr.mp4", "-o", "OUT.mkv", "WRITE:c.txt=0 はじめに\n1 \u2014 Ende\n", "--chapters", "c.txt"]),
+    ("the output is the input", ["@sdr.mp4", "-o", "sdr.mp4", "--title", "x"]),
+    ("the output is the chapters file", ["@sdr.mp4", "-o", "ch.txt", _CH, "--chapters", "ch.txt"]),
+    ("nothing to write", ["@sdr.mp4", "-o", "OUT.mp4"]),
+    ("--title ''", ["@sdr.mp4", "-o", "OUT.mp4", "--title", ""]),
+    ("--chapters-out without --auto-chapters", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--chapters-out", "c.txt"]),
+    ("--min-chapter without --auto-chapters", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--min-chapter", "5"]),
+    ("--min-chapter 0", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--min-chapter", "0"]),
+    ("--min-chapter -1", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--min-chapter=-1"]),
+    ("--min-chapter 1e9", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--min-chapter", "1e9"]),
+    ("--max-chapters -1", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--max-chapters=-1"]),
+    ("--from scenes without --auto-chapters", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--from", "scenes"]),
+    ("--from both, the default", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--from", "both"]),
+    ("--silence-threshold -50", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--silence-threshold", "-50"]),
+    ("--silence-min -1", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--silence-min=-1"]),
+    ("--min-silence 0", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--min-silence", "0"]),
+    ("--scene-threshold nan", ["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--scene-threshold", "nan"]),
+    ("a timecode track into MP4", ["@tc.mov", "-o", "OUT.mp4", "--title", "x"]),
+    ("a timecode track into M4V", ["@tc.mov", "-o", "OUT.m4v", "--title", "x"]),
+    ("a timecode track with chapters", ["@tc.mov", "-o", "OUT.mp4", "WRITE:c.txt=0 A\n1 B\n", "--chapters", "c.txt"]),
+    ("a mov_text track into Matroska", ["@subs.mp4", "-o", "OUT.mkv", "--title", "x"]),
+    ("a mov_text track into WebM", ["@subs.mp4", "-o", "OUT.webm", "--title", "x"]),
+    ("attachments into MP4", ["@attach.mkv", "-o", "OUT.mp4", "--title", "x"]),
+    ("attachments into Matroska", ["@attach.mkv", "-o", "OUT.mkv", "--title", "x"]),
+    ("a still with chapters", ["@still.png", "-o", "OUT.mp4", "WRITE:c.txt=0 A\n", "--chapters", "c.txt"]),
+    ("a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--title", "x", "--dry-run"]),
+    ("a dry run with chapters", ["@sdr.mp4", "-o", "OUT.mp4", _CH, "--chapters", "ch.txt", "--dry-run"]),
+    ("--auto-chapters", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters"]),
+    ("--auto-chapters --min-chapter 1", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1"]),
+    ("--auto-chapters --from silence", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1", "--from", "silence",
+                                        "--silence-min", "0.5"]),
+    ("--auto-chapters --from scenes", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1", "--from", "scenes",
+                                       "--scene-threshold", "5"]),
+    ("--auto-chapters --max-chapters 1", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1", "--max-chapters", "1"]),
+    ("--auto-chapters --max-chapters 2", ["@talk.mp4", "-o", "OUT.mkv", "--auto-chapters", "--min-chapter", "0.5", "--max-chapters", "2"]),
+    ("--auto-chapters --silence-threshold -50 --min-silence 0", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1",
+                                                                 "--silence-threshold", "-50", "--min-silence", "0"]),
+    ("--auto-chapters --chapters-out --description-out", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1",
+                                                          "--chapters-out", "c.txt", "--description-out", "d.txt"]),
+    ("--auto-chapters --chapters-out, a dry run", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1",
+                                                   "--chapters-out", "c.txt", "--description-out", "d.txt", "--dry-run"]),
+    ("--chapters-out and --description-out the same", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--chapters-out", "c.txt",
+                                                       "--description-out", "c.txt"]),
+    ("--chapters-out over the input", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--chapters-out", "talk.mp4"]),
+    ("--chapters-out over the output", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--chapters-out", "OUT.mp4"]),
+    ("--auto-chapters and --chapters", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", _CH, "--chapters", "ch.txt"]),
+    ("--auto-chapters and --clear-chapters", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--clear-chapters"]),
+    ("--auto-chapters with no audio", ["@noaudio.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "0.5"]),
+    ("--auto-chapters --from silence with no audio", ["@noaudio.mp4", "-o", "OUT.mp4", "--auto-chapters", "--from", "silence"]),
+    ("--auto-chapters on a sound", ["@tone.m4a", "-o", "OUT.m4a", "--auto-chapters", "--min-chapter", "0.5"]),
+    ("--auto-chapters --from scenes on a sound", ["@tone.m4a", "-o", "OUT.m4a", "--auto-chapters", "--from", "scenes"]),
+    ("--auto-chapters into WAV", ["@tone.wav", "-o", "OUT.wav", "--auto-chapters"]),
+    ("--auto-chapters on a still", ["@still.png", "-o", "OUT.mp4", "--auto-chapters"]),
+    ("--auto-chapters --min-chapter 0", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "0"]),
+    ("--auto-chapters --min-chapter 1e9", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--min-chapter", "1e9"]),
+    ("--auto-chapters --max-chapters 99999999", ["@talk.mp4", "-o", "OUT.mp4", "--auto-chapters", "--max-chapters", "99999999"]),
+    ("--auto-chapters, default output", ["@talk.mp4", "--auto-chapters", "--min-chapter", "1"]),
+    ("--auto-chapters, a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--auto-chapters", "--dry-run"]),
+    ("--tit shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--tit", "x"]),
+    ("--c ambiguous", ["@sdr.mp4", "-o", "OUT.mp4", "--c", "x"]),
+]
+
+LOOP_CASES = [
+    ("--times 3", ["@sdr.mp4", "-o", "OUT.mp4", "--times", "3"]),
+    ("--count 2", ["@sdr.mp4", "-o", "OUT.mp4", "--count", "2"]),
+    ("--times 1", ["@sdr.mp4", "-o", "OUT.mp4", "--times", "1"]),
+    ("--times 0", ["@sdr.mp4", "-o", "OUT.mp4", "--times", "0"]),
+    ("--times -1", ["@sdr.mp4", "-o", "OUT.mp4", "--times=-1"]),
+    ("--times 1e9 (not an int)", ["@sdr.mp4", "-o", "OUT.mp4", "--times", "1e9"]),
+    ("--times 99999999", ["@sdr.mp4", "-o", "OUT.mp4", "--times", "99999999"]),
+    ("--duration 5", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "5"]),
+    ("--duration 4.51", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "4.51"]),
+    ("--duration 0:05", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "0:05"]),
+    ("--duration 00:00:03:15 (the source's fps)", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "00:00:03:15"]),
+    ("--duration 1 (shorter than the clip)", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1"]),
+    ("--duration 2 (the clip's length)", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "2"]),
+    ("--duration 0", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "0"]),
+    ("--duration -1", ["@sdr.mp4", "-o", "OUT.mp4", "--duration=-1"]),
+    ("--duration nan", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "nan"]),
+    ("--duration inf", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "inf"]),
+    ("--duration abc", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "abc"]),
+    ("--times and --duration", ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--duration", "5"]),
+    ("neither --times nor --duration", ["@sdr.mp4", "-o", "OUT.mp4"]),
+    ("--boomerang --times 2", ["@sdr.mp4", "-o", "OUT.mp4", "--boomerang", "--times", "2"]),
+    ("--boomerang --times 1", ["@noaudio.mp4", "-o", "OUT.mp4", "--boomerang", "--times", "1"]),
+    ("--boomerang --times 0", ["@noaudio.mp4", "-o", "OUT.mp4", "--boomerang", "--times", "0"]),
+    ("--boomerang --duration 3", ["@sdr.mp4", "-o", "OUT.mp4", "--boomerang", "--duration", "3"]),
+    ("--boomerang on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--boomerang", "--times", "1"]),
+    ("--boomerang without --json", ["@sdr.mp4", "-o", "OUT.mp4", "--boomerang", "--times", "1", "NOJSON"]),
+    ("--boomerang, a dry run", ["@sdr.mp4", "-o", "OUT.mp4", "--boomerang", "--times", "2", "--dry-run"]),
+    ("--crossfade 0.5 --times 2", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0.5", "--times", "2"]),
+    ("--crossfade 0.5 --times 1", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0.5", "--times", "1"]),
+    ("--crossfade 0.5 --times 0", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0.5", "--times", "0"]),
+    ("--crossfade 0.4 --duration 5", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0.4", "--duration", "5"]),
+    ("--crossfade 0.01", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0.01", "--times", "2"]),
+    ("--crossfade 1 (half the clip)", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "1", "--times", "2"]),
+    ("--crossfade 1.5", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "1.5", "--times", "2"]),
+    ("--crossfade 0", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0", "--times", "2"]),
+    ("--crossfade -1", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade=-1", "--times", "2"]),
+    ("--crossfade nan", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "nan", "--times", "2"]),
+    ("--crossfade 1e308", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "1e308", "--times", "2"]),
+    ("--crossfade with --boomerang", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0.5", "--boomerang", "--times", "2"]),
+    ("--crossfade on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--crossfade", "0.3", "--times", "2"]),
+    ("--crossfade on a VFR clip with sound", ["@vfraudio.mp4", "-o", "OUT.mp4", "--crossfade", "0.3", "--times", "2"]),
+    ("--crossfade with no audio", ["@noaudio.mp4", "-o", "OUT.mp4", "--crossfade", "0.5", "--times", "2"]),
+    ("--crossfade on a late sound", ["@late.mp4", "-o", "OUT.mp4", "--crossfade", "0.5", "--times", "2"]),
+    ("--crossfade, a dry run", ["@sdr.mp4", "-o", "OUT.mp4", "--crossfade", "0.5", "--times", "2", "--dry-run"]),
+    ("a sound longer than its picture", ["@longsound.mp4", "-o", "OUT.mp4", "--times", "2"]),
+    ("a late sound", ["@late.mp4", "-o", "OUT.mp4", "--times", "3"]),
+    ("a late sound in MPEG-TS", ["@late.ts", "-o", "OUT.mp4", "--times", "2"]),
+    ("a VFR clip with sound", ["@vfraudio.mp4", "-o", "OUT.mp4", "--times", "2"]),
+    ("a VFR clip, --duration", ["@vfr.mp4", "-o", "OUT.mp4", "--duration", "3.3"]),
+    ("--duration on 44.1 kHz sound", ["@tc25.mov", "-o", "OUT.mov", "--duration", "2.5"]),
+    ("a still", ["@still.png", "-o", "OUT.mp4", "--times", "2"]),
+    ("a sound only", ["@tone.wav", "-o", "OUT.mp4", "--times", "2"]),
+    ("--json-brief --duration", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "3", "--json-brief"]),
+    ("--tim shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--tim", "2"]),
+]
+
+_B = ["--insert", "@vertical.mp4"]
+BROLL_CASES = [
+    ("a cutaway", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5"]),
+    ("--end", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--end", "1.2"]),
+    ("--from 0.2", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5", "--from", "0.2"]),
+    ("--from 0.041 --duration 0.034", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.034", "--from", "0.041"]),
+    ("--broll --start", ["@sdr.mp4", "-o", "OUT.mp4", "--broll", "@vertical.mp4", "--start", "1", "--duration", "0.5"]),
+    ("the default length", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0"]),
+    ("--audio b", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5", "--audio", "b"]),
+    ("--audio mix", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5", "--audio", "mix"]),
+    ("--audio b, a B-roll with no sound", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@noaudio.mp4", "--at", "0.5", "--audio", "b"]),
+    ("--audio mix, an A-roll with no sound", ["@noaudio.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5", "--audio", "mix"]),
+    ("--audio a, an A-roll with no sound", ["@noaudio.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5"]),
+    ("--audio b on a late sound", ["@late.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--duration", "0.5", "--audio", "b"]),
+    ("--audio b, a late B-roll sound", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@late.mp4", "--at", "0.5", "--duration", "0.5", "--audio", "b"]),
+    ("--audio bogus", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--audio", "bogus"]),
+    ("two cutaways", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--insert", "@noaudio.mp4", "--at", "1.2", "--duration", "0.5"]),
+    ("two cutaways out of order, per-cut --duration", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "1.2", "--insert", "@noaudio.mp4",
+                                                                                         "--at", "0.2", "--duration", "0.5", "--duration", "0.3"]),
+    ("two cutaways mixed", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--insert", "@sdr.mp4", "--at", "1.2", "--duration", "0.5",
+                                                                   "--audio", "mix", "--from", "0.1"]),
+    ("overlapping cutaways", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "1", "--insert", "@noaudio.mp4", "--at", "0.5", "--duration", "0.8"]),
+    ("--at once for two --insert", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--insert", "@noaudio.mp4", "--at", "0.5"]),
+    ("--duration three times for two", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.1", "--insert", "@noaudio.mp4", "--at", "1",
+                                                                             "--duration", "0.2", "--duration", "0.2", "--duration", "0.2"]),
+    ("--duration and --end", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5", "--end", "1"]),
+    ("--duration 0", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0"]),
+    ("--duration -1", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration=-1"]),
+    ("--duration nan", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "nan"]),
+    ("--duration 1e308", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "1e308"]),
+    ("--duration 0.01 (less than a frame)", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.51", "--duration", "0.01"]),
+    ("--end before --at", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "1", "--end", "0.5"]),
+    ("--at past the end", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "3", "--duration", "0.5"]),
+    ("--at -1", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at=-1", "--duration", "0.5"]),
+    ("--at abc", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "abc", "--duration", "0.5"]),
+    ("--at 00:00:00:15 (the A-roll's fps)", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "00:00:00:15", "--duration", "0.5"]),
+    ("--at a source timecode past the end", ["@tc.mov", "-o", "OUT.mov"] + _B + ["--at", "10:00:01:00", "--duration", "0.5"]),
+    ("a cutaway that runs past the end", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "1.5", "--duration", "1"]),
+    ("a B-roll shorter than asked", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--duration", "1.5"]),
+    ("a B-roll shorter than asked, a dry run", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--duration", "1.5", "--dry-run"]),
+    ("--from past the B-roll", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--duration", "0.5", "--from", "5"]),
+    ("--pad-color red", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5", "--pad-color", "red"]),
+    ("--pad-color 0x204060 on BT.601", ["@bt601a.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--duration", "0.5", "--pad-color", "0x204060"]),
+    ("--pad-color bogus", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--pad-color", "bogus"]),
+    ("a still B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@still.png", "--at", "0.5", "--duration", "0.5"]),
+    ("a still B-roll, --from", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@still.jpg", "--at", "0.5", "--duration", "0.1", "--from", "0.041"]),
+    ("a non-square-pixel B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@sar.mp4", "--at", "0.5", "--duration", "0.5"]),
+    ("a rotated B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@rotated.mp4", "--at", "0.5", "--duration", "0.5"]),
+    ("an RGB B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@rgb.mov", "--at", "0.5", "--duration", "0.5"]),
+    ("a BT.601 B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@bt601.mp4", "--at", "0.5", "--duration", "0.5"]),
+    ("a full-range B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@fullrange.mp4", "--at", "0.5", "--duration", "0.5"]),
+    ("a VFR B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vfr.mp4", "--at", "0.5", "--duration", "0.5"]),
+    ("an HDR B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@hdr.mp4", "--at", "0.5", "--duration", "0.5"]),
+    ("an SDR B-roll over HDR", ["@hdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.2", "--duration", "0.4", "NONDET"]),
+    ("an RGB B-roll over HDR", ["@hdr.mp4", "-o", "OUT.mp4", "--insert", "@rgb.mov", "--at", "0.2", "--duration", "0.4", "NONDET"]),
+    ("over a 25 fps timecode clip", ["@tc25.mov", "-o", "OUT.mov"] + _B + ["--at", "0.5", "--duration", "0.5", "--audio", "mix"]),
+    ("a missing B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "nob.mp4", "--at", "0.5"]),
+    ("a sound as the B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@tone.wav", "--at", "0.5"]),
+    ("a sound as the A-roll", ["@tone.wav", "-o", "OUT.mp4"] + _B + ["--at", "0.5"]),
+    ("no --insert", ["@sdr.mp4", "-o", "OUT.mp4", "--at", "0.5"]),
+    ("no --at", ["@sdr.mp4", "-o", "OUT.mp4"] + _B),
+    ("a dry run of a missing B-roll", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "nob.mp4", "--at", "0.5", "--dry-run"]),
+    ("a dry run, --audio mix", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5", "--audio", "mix", "--dry-run"]),
+    ("--ins shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--ins", "@vertical.mp4", "--at", "0.5"]),
+]
+
 # what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
 WRITE_REFUSED = {
     "background": [["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--transparent"],
@@ -906,12 +1286,23 @@ WRITE_REFUSED = {
              ["@sdr.mp4", "@ラベル.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"]],
     "crop": [["@sdr.mp4", "-o", "OUT.mp4", "--rect", "100:80", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "100:80", "--hw"],
              ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "9" * 40 + "8:80"]],
+    "sequence": [["--dir", "@frames", "--pattern", "f_%04d.png", "-o", "OUT.mp4", "--plan", "OUT.json"],
+                 ["--dir", "@frames", "--pattern", "f_%04d.png", "-o", "OUT.mp4", "--hw"],
+                 ["--dir", "@frames", "--pattern", "**/*.png", "-o", "OUT.mp4"]],
+    "broll": [["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--plan", "OUT.json"],
+              ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--hw"]],
+    "loop": [["@sdr.mp4", "-o", "OUT.mp4", "--times", "1000000"], ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1e7"],
+             ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--hw"]],
+    "metadata": [["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--plan", "OUT.json"],
+                 ["@tone.wav", "-o", "OUT.wma", "--title", "x"]],
+    "loudness": [["@tone.wav", "--measure-only", "--bands", "octave"], ["@tone.wav", "--measure-only", "--stereo-width"],
+                 ["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
 }
 
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
-               "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid")
+               "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -923,6 +1314,23 @@ def make_write_fixtures(fx: Path) -> None:
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
     for name, spec in WRITE_FIXTURES:
         subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    # sequence.py's frame folders
+    def frames(folder, spec, pattern="f_%04d.png", start=0):
+        (fx / folder).mkdir()
+        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), "-start_number", str(start), pattern],
+                       cwd=fx / folder, check=True)
+    frames("frames", "-f lavfi -i testsrc2=s=160x120:r=10:d=1")
+    frames("gapframes", "-f lavfi -i testsrc2=s=160x120:r=10:d=1")
+    for n in (5, 9):
+        (fx / "gapframes" / f"f_{n:04d}.png").unlink()
+    frames("badframes", "-f lavfi -i testsrc2=s=160x120:r=10:d=0.5")
+    (fx / "badframes" / "f_0002.png").write_text("not an image\n")
+    frames("natural", "-f lavfi -i testsrc2=s=160x120:r=10:d=0.4", "img%d.png", 1)
+    (fx / "natural" / "img4.png").rename(fx / "natural" / "IMG10.png")
+    (fx / "natural" / "sub").mkdir()
+    frames("oddframes", "-f lavfi -i testsrc2=s=161x121:r=10:d=0.3")
+    frames("sarframes", "-f lavfi -i testsrc2=s=352x240:r=10:d=0.3 -vf setsar=10/11")
+    frames("jpgframes", "-f lavfi -i testsrc2=s=160x120:r=10:d=0.3", "f_%04d.jpg")
 
 
 def _normalise(value, d: Path):
@@ -939,6 +1347,8 @@ def _normalise(value, d: Path):
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
         value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
+        value = re.sub(r"/tmp[a-z0-9_]{8}\.txt", "/tmp<tmp>.txt", value)
+        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-)[A-Za-z0-9_]+", r"\1<tmp>", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -964,7 +1374,7 @@ def write_outcome(rc, stdout, stderr, d: Path):
     o["said"] = [_normalise(ln, d) for ln in stderr.splitlines()
                  if ln.startswith(("wrote ", "[dry-run] would write", "error: ", "hint: ", "warning: "))]
     out = None
-    if isinstance(doc, dict) and doc.get("status") == "completed" and not doc.get("dry_run"):
+    if isinstance(doc, dict) and doc.get("status") == "completed" and not doc.get("dry_run") and doc.get("output"):
         out = d / doc["output"]
     elif doc is None and rc == 0 and stdout.strip():
         out = d / stdout.strip()
@@ -1009,8 +1419,18 @@ def run_write_case(base, argv, d: Path, fx: Path):
     for a in argv:
         if a in ("--no-overwrite", "NOJSON", "NONDET", "NODEG", "NOHOLD", "NORECT"):
             continue
+        if a.startswith("WRITE:"):
+            name, _, body = a[6:].partition("=")
+            (d / name).write_text(body, encoding="utf-8")
+            continue
+        if a.startswith("COPY:"):
+            shutil.copytree(fx / a[5:], d / a[5:]) if (fx / a[5:]).is_dir() else shutil.copy(fx / a[5:], d / a[5:])
+            continue
         if a.startswith("@"):
-            shutil.copy(fx / a[1:], d / a[1:])
+            if (fx / a[1:]).is_dir():
+                shutil.copytree(fx / a[1:], d / a[1:])
+            else:
+                shutil.copy(fx / a[1:], d / a[1:])
             first = first or a[1:]
             a = a[1:]
         elif a.startswith("OUT"):
@@ -1053,11 +1473,21 @@ def run_write_case(base, argv, d: Path, fx: Path):
     if "NONDET" in argv and "doc" in o:
         o["doc"] = _mask_sizes(o["doc"])
     o["decoded"] = decoded(out, "NONDET" in argv)
+    # a tool that writes several files (loudness.py --versions) lists them in `outputs`
+    if isinstance(o.get("doc"), dict) and isinstance(o["doc"].get("outputs"), list) and not o["doc"].get("dry_run"):
+        o["decoded_outputs"] = [decoded(d / p, "NONDET" in argv) for p in o["doc"]["outputs"]]
     # every input is as it was, and nothing is left beside the output (a staging file, a lock)
     o["inputs_unchanged"] = all((d / n).read_bytes() == b for n, b in before.items()
                                 if not (out and n == out.name) and (d / n).is_file()) and all((d / n).exists() for n in before)
     o["files"] = sorted(p.name for p in d.iterdir())
     return o
+
+
+# Tools whose reference output is not always reproducible from run to run: on the CI runner's
+# FFmpeg 8, vidstab gave two different pictures for the same command with one OpenMP thread, where
+# FFmpeg 6.1 repeats itself. A difference there is checked against a second run of the reference
+# before it counts.
+REFERENCE_MAY_VARY = {"stabilize"}
 
 
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
@@ -1067,10 +1497,12 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
         cases = INSERT_CASES
     elif tool == "grid":
         cases = GRID_CASES
+    elif tool == "sequence":
+        cases = SEQUENCE_CASES
     else:
         extra = TOOL_EXTRA.get(tool, [])
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
-        for n, a in TOOL_WRITE_CASES[tool]:
+        for n, a in TOOL_WRITE_CASES.get(tool, []) + {"loudness": LOUDNESS_CASES, "metadata": METADATA_CASES, "loop": LOOP_CASES, "broll": BROLL_CASES}.get(tool, []):
             if tool == "straighten" and not {"--degrees", "--angle", "--deg", "NODEG"} & set(a):
                 a = a + extra
             elif tool == "sphere" and not {"--width", "--height"} & set(a):
@@ -1090,8 +1522,28 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
         for side, base in sides:
             results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx)
         same = results["py"] == results["rs"]
+        label = "same" if same else "DIFF"
+        if not same and not py_twice and tool in REFERENCE_MAY_VARY and "NONDET" not in argv:
+            # Run each side once more. A port that builds a different picture differs on every
+            # run; the reference's own variation (an occasional run that comes out different)
+            # does not, so one exact pair of runs, py against rs, is enough to agree. If none
+            # agrees and either side's two runs differ from each other, the picture is not
+            # reproducible here and the case is compared as NONDET (all but frame hashes and byte
+            # sizes). Two identical runs of each side that still disagree are a DIFF.
+            py2 = run_write_case(sides[0][1], argv, work / f"{tool}_{i:02d}_py2", fx)
+            rs2 = run_write_case(sides[1][1], argv, work / f"{tool}_{i:02d}_rs2", fx)
+            if any(a == b for a in (results["py"], py2) for b in (results["rs"], rs2)):
+                same, label = True, "same (on a second run)"
+            elif py2 != results["py"] or rs2 != results["rs"]:
+                argv = argv + ["NONDET"]
+                for side, base in sides:
+                    results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}_nd", fx)
+                same = results["py"] == results["rs"]
+                label = "same (output varies)" if same else "DIFF"
+            else:
+                results["rs"] = rs2
         failures += not same
-        print(f"{'same' if same else 'DIFF'}  {tool} {name}")
+        print(f"{label}  {tool} {name}")
         if not same:
             import difflib
             a = json.dumps(results["py"], indent=1, sort_keys=True).splitlines()

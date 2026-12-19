@@ -67,3 +67,23 @@ path = "src/bin/sphere.rs"
 [[bin]]
 name = "background"
 path = "src/bin/background.rs"
+
+[[bin]]
+name = "sequence"
+path = "src/bin/sequence.rs"
+
+[[bin]]
+name = "broll"
+path = "src/bin/broll.rs"
+
+[[bin]]
+name = "loop"
+path = "src/bin/loop.rs"
+
+[[bin]]
+name = "loudness"
+path = "src/bin/loudness.rs"
+
+[[bin]]
+name = "metadata"
+path = "src/bin/metadata.rs"

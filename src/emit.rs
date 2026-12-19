@@ -412,6 +412,32 @@ fn brief(doc: &Map<String, Value>, meta: &Value) -> Value {
             summary.insert(k.into(), val.clone());
         }
     }
+    let to_float = |v: &Value| -> Option<f64> {
+        match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => crate::state::parse_py_float(s),
+            Value::Bool(x) => Some(f64::from(u8::from(*x))),
+            _ => None,
+        }
+    };
+    let mut lufs = None;
+    for key in ["result", "measured"] {
+        if lufs.is_none()
+            && let Some(src) = doc.get(key).and_then(Value::as_object)
+        {
+            lufs = src.get("input_i").and_then(to_float);
+        }
+    }
+    if let Some(steps) = doc.get("verification").and_then(Value::as_array) {
+        for step in steps {
+            if lufs.is_none() && step.is_object() {
+                lufs = to_float(&step["lufs"]);
+            }
+        }
+    }
+    if let Some(l) = lufs.filter(|l| l.is_finite()) {
+        summary.insert("lufs".into(), json!(crate::round_to(l, 2)));
+    }
     if !summary.is_empty() {
         b.insert("summary".into(), Value::Object(summary));
     }
@@ -472,7 +498,10 @@ const UNVERIFIED: [(&str, &[&str]); 15] = [
     ("multicam", &["lip_sync", "shot_choice"]),
 ];
 
-/// emit(output, **extra): the result on stdout, the document under --json.
+/// emit(output, **extra): the result on stdout, the document under --json. Keys of `extra` emit()
+/// reads itself as Python's does: `expected_duration` (the "ASKED" miss in `wrote`), `hint`
+/// (first), `verification` (the tool's own steps), `expect_streams` (the stream inventory and the
+/// decode of every kept stream).
 pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     let dry = st().dry_run;
     let mut meta = json!({});
@@ -496,11 +525,53 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         crate::state::remove_temp_dirs();
         return;
     }
+    const RESULT_FIELDS: [&str; 7] = [
+        "status",
+        "dry_run",
+        "commands",
+        "probe",
+        "output_identity",
+        "verified",
+        "lossless",
+    ];
+    const OUTPUT_MEASUREMENTS: [&str; 12] = [
+        "duration",
+        "width",
+        "height",
+        "resolution",
+        "fps",
+        "size_bytes",
+        "output_duration",
+        "output_width",
+        "output_height",
+        "output_resolution",
+        "output_fps",
+        "output_size_bytes",
+    ];
+    extra.retain(|(k, _)| !RESULT_FIELDS.contains(&k.as_str()));
+    if dry {
+        for (k, v) in extra.iter_mut() {
+            if OUTPUT_MEASUREMENTS.contains(&k.as_str()) {
+                *v = Value::Null;
+            }
+        }
+    }
+    let get = |extra: &[(String, Value)], key: &str| -> Option<Value> {
+        extra.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    };
     let probed = meta.as_object().is_some_and(|m| !m.is_empty()) && meta["dry_run"] != true;
     let mut doc = Map::new();
     doc.insert("status".into(), json!("completed"));
     if probed && let Some(got) = meta["duration"].as_f64() {
         let v = &meta["video"];
+        let miss = match get(&extra, "expected_duration").and_then(|w| w.as_f64()) {
+            Some(want) if (got - want).abs() > 0.04 => format!(
+                " (ASKED {want:.3} s: {:.3} s {})",
+                (got - want).abs(),
+                if got > want { "longer" } else { "shorter" }
+            ),
+            _ => String::new(),
+        };
         let shape = if truthy(v) {
             format!(
                 ", {}x{}, {} fps",
@@ -518,7 +589,15 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         } else {
             "sound only"
         };
-        doc.insert("wrote".into(), json!(format!("{got:.3} s{shape}, {what}")));
+        doc.insert(
+            "wrote".into(),
+            json!(format!("{got:.3} s{miss}{shape}, {what}")),
+        );
+    }
+    if let Some(h) = get(&extra, "hint")
+        && truthy(&h)
+    {
+        doc.insert("hint".into(), h);
     }
     doc.insert("output".into(), json!(output));
     doc.insert("dry_run".into(), json!(dry));
@@ -529,12 +608,33 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     if !dry && let Some(id) = file_identity(output) {
         doc.insert("output_identity".into(), id);
     }
-    let non_media = !dry && !media_ext(output);
+    let take = |extra: &mut Vec<(String, Value)>, key: &str| -> Option<Value> {
+        let i = extra.iter().position(|(k, _)| k == key)?;
+        Some(extra.remove(i).1)
+    };
+    let expect_streams = take(&mut extra, "expect_streams");
+    let own: Vec<Value> = match take(&mut extra, "verification") {
+        Some(Value::Array(a)) => a,
+        _ => vec![],
+    };
     let mut steps: Vec<Value> = if probed {
         vec![json!({"step": "probe", "ok": true})]
     } else {
         vec![]
     };
+    steps.extend(own.into_iter().filter(|s| s["step"] != "probe"));
+    if probed && let Some(Value::Object(expect)) = expect_streams.as_ref().filter(|e| truthy(e)) {
+        steps.push(stream_inventory_step(&meta, expect));
+        let present: Vec<&str> = ["video", "audio"]
+            .into_iter()
+            .filter(|k| expected_count(expect.get(*k).unwrap_or(&json!(0))) > 0)
+            .filter(|k| truthy(&meta[*k]))
+            .collect();
+        if !present.is_empty() {
+            steps.push(decode_step(output, &meta, &present));
+        }
+    }
+    let non_media = !dry && !media_ext(output);
     if non_media {
         steps.insert(0, json!({"step": "exists", "ok": true}));
     }
@@ -549,6 +649,20 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         s.stream_copy_outputs.contains(&realpath(output)) && !s.encoded_media
     };
     doc.insert("lossless".into(), json!(lossless));
+    let steps: Vec<Value> = steps
+        .into_iter()
+        .map(|mut s| {
+            if s["ok"] == false {
+                let a = if truthy(&s["attribution"]) {
+                    s["attribution"].clone()
+                } else {
+                    json!("unresolved")
+                };
+                s["attribution"] = a;
+            }
+            s
+        })
+        .collect();
     doc.insert("verification".into(), Value::Array(steps));
     if !dry && !extra.iter().any(|(k, _)| k == "unverified") {
         let tool = std::env::args()
@@ -572,6 +686,204 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     };
     println!("{}", pretty(&out));
     crate::state::remove_temp_dirs();
+}
+
+/// emit._expected_count(want): a count, or true/false for "at least one" / "none".
+fn expected_count(want: &Value) -> i64 {
+    match want {
+        Value::Bool(b) => i64::from(*b),
+        v => v.as_f64().map(|f| f as i64).unwrap_or(0),
+    }
+}
+
+/// emit.stream_inventory_step(meta, expect)
+fn stream_inventory_step(meta: &Value, expect: &Map<String, Value>) -> Value {
+    let counts: Map<String, Value> = match meta["stream_counts"].as_object() {
+        Some(c) if !c.is_empty() => c.clone(),
+        _ => expect
+            .keys()
+            .map(|k| (k.clone(), json!(i64::from(truthy(&meta[k.as_str()])))))
+            .collect(),
+    };
+    let mut want = Map::new();
+    let mut got = Map::new();
+    let mut exp_b = Map::new();
+    let mut got_b = Map::new();
+    let mut missing = vec![];
+    for (k, v) in expect {
+        let w = expected_count(v);
+        let g = if truthy(&meta[k.as_str()]) {
+            counts.get(k).and_then(Value::as_i64).unwrap_or(0)
+        } else {
+            0
+        };
+        want.insert(k.clone(), json!(w));
+        got.insert(k.clone(), json!(g));
+        exp_b.insert(k.clone(), json!(w > 0));
+        got_b.insert(k.clone(), json!(g > 0));
+        if g < w {
+            missing.push(k.clone());
+        }
+    }
+    let mut step = json!({"step": "streams", "property": "stream_inventory", "expected": exp_b,
+        "measured": got_b, "expected_count": want, "measured_count": got,
+        "provenance": "input_premeasurement", "ok": missing.is_empty()});
+    if !missing.is_empty() {
+        step["missing"] = json!(missing);
+    }
+    step
+}
+
+/// emit._framecrc_frames(proc, since)
+fn framecrc_frames(stdout: &str, since: Option<f64>) -> i64 {
+    let mut tb: Vec<(String, f64)> = vec![];
+    let mut n = 0;
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("#tb ") {
+            if let Some((idx, frac)) = rest.split_once(':')
+                && let Some((num, den)) = frac.trim().split_once('/')
+            {
+                let v = num.trim().parse::<f64>().unwrap_or(0.0)
+                    / den.trim().parse::<f64>().unwrap_or(1.0);
+                tb.push((idx.trim().to_string(), v));
+            }
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let cols: Vec<&str> = line.split(',').map(str::trim).collect();
+            match since {
+                None => n += 1,
+                Some(t) => {
+                    if cols.len() > 3
+                        && let Some((_, base)) = tb.iter().rev().find(|(i, _)| i == cols[0])
+                    {
+                        let pts = cols[2].parse::<f64>().unwrap_or(0.0);
+                        let dur = cols[3].parse::<f64>().unwrap_or(0.0);
+                        if (pts + dur) * base > t + 1e-6 {
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    n
+}
+
+/// emit.stream_end(meta, kind): own_end() of one stream.
+fn stream_end(meta: &Value, kind: &str) -> Option<f64> {
+    let s = &meta[kind];
+    let fin = |v: &Value| v.as_f64().filter(|x| x.is_finite());
+    if let Some(d) = fin(&s["duration"])
+        && d > 0.0
+    {
+        return Some(fin(&s["start_time"]).unwrap_or(0.0) + d);
+    }
+    crate::analysis::own_length(s)?;
+    fin(&s["tagged_duration"])
+}
+
+/// emit.decode_step(path, meta, kinds): decode each kept stream's first and last second.
+fn decode_step(path: &str, meta: &Value, kinds: &[&str]) -> Value {
+    let ffmpeg = crate::runner::require_tool("ffmpeg");
+    let window = 1.0f64;
+    let mut frames = Map::new();
+    let mut unmeasured: Vec<&str> = vec![];
+    let origin = crate::decision::file_origin(meta);
+    for kind in kinds {
+        let sel: Vec<String> = [
+            "-map",
+            if *kind == "video" { "0:V:0" } else { "0:a:0" },
+            "-f",
+            "framecrc",
+            "-",
+        ]
+        .map(String::from)
+        .to_vec();
+        let base: Vec<String> = [&ffmpeg as &str, "-hide_banner", "-nostdin", "-v", "error"]
+            .map(String::from)
+            .to_vec();
+        let start = meta[*kind]["start_time"]
+            .as_f64()
+            .filter(|x| *x != 0.0)
+            .unwrap_or(origin);
+        let head_from = (start - origin).max(0.0);
+        let mut cmd = base.clone();
+        cmd.extend([
+            "-ss".into(),
+            format!("{head_from:.3}"),
+            "-i".into(),
+            path.into(),
+            "-t".into(),
+            crate::py::g(window),
+        ]);
+        cmd.extend(sel.clone());
+        let head = crate::analysis::run_analysis(cmd, false, false);
+        let mut f = Map::new();
+        f.insert(
+            "head".into(),
+            json!(if head.code == 0 {
+                framecrc_frames(&head.stdout, None)
+            } else {
+                0
+            }),
+        );
+        let Some(end) = stream_end(meta, kind) else {
+            f.insert("tail".into(), json!(0));
+            frames.insert(kind.to_string(), Value::Object(f));
+            unmeasured.push(kind);
+            continue;
+        };
+        let tail_frames = |from: f64| -> i64 {
+            let mut cmd = base.clone();
+            cmd.extend([
+                "-copyts".into(),
+                "-ss".into(),
+                format!("{from:.3}"),
+                "-t".into(),
+                crate::py::g(end - origin - from + 1.0),
+                "-i".into(),
+                path.into(),
+            ]);
+            cmd.extend(sel.clone());
+            let p = crate::analysis::run_analysis(cmd, false, false);
+            if p.code == 0 {
+                framecrc_frames(&p.stdout, Some(end - window))
+            } else {
+                0
+            }
+        };
+        let tail_from = (end - origin - window - 10.0).max(0.0);
+        let mut tail = tail_frames(tail_from);
+        if tail == 0 && tail_from > 0.0 {
+            tail = tail_frames((end - origin - window - 60.0).max(0.0));
+        }
+        f.insert("tail".into(), json!(tail));
+        frames.insert(kind.to_string(), Value::Object(f));
+    }
+    let bad: Vec<&str> = kinds
+        .iter()
+        .copied()
+        .filter(|k| {
+            frames[*k]
+                .as_object()
+                .is_some_and(|f| f.values().any(|v| v.as_i64() == Some(0)))
+        })
+        .collect();
+    let mut step = json!({"step": "decode", "property": "decodable", "frames": frames,
+        "window": window, "ok": bad.is_empty()});
+    if !bad.is_empty() {
+        step["undecodable"] = json!(
+            bad.iter()
+                .filter(|k| !unmeasured.contains(k))
+                .collect::<Vec<_>>()
+        );
+    }
+    if !unmeasured.is_empty() {
+        step["reason"] = json!(format!(
+            "not_measured: no end time for the {} stream",
+            unmeasured.join(" and ")
+        ));
+    }
+    step
 }
 
 /// emit(None, **extra): the document of a tool that writes no single output (an analysis tool,
