@@ -605,7 +605,7 @@ pub fn fps_value(value: &str) -> Result<Rate, String> {
 }
 
 /// A rational (num, den) in lowest terms with a positive denominator.
-type Frac = (i128, i128);
+pub type Frac = (i128, i128);
 
 fn frac(n: i128, d: i128) -> Frac {
     let gg = gcd(n, d).max(1);
@@ -614,7 +614,7 @@ fn frac(n: i128, d: i128) -> Frac {
 }
 
 /// Fraction(x) of a float, exactly.
-fn frac_of_f64(x: f64) -> Frac {
+pub fn frac_of_f64(x: f64) -> Frac {
     if x == 0.0 {
         return (0, 1);
     }
@@ -637,7 +637,7 @@ fn frac_of_f64(x: f64) -> Frac {
 }
 
 /// Fraction.limit_denominator (CPython 3.12).
-fn limit_denominator(f: Frac, max_d: i128) -> Frac {
+pub fn limit_denominator(f: Frac, max_d: i128) -> Frac {
     if f.1 <= max_d {
         return f;
     }
@@ -661,6 +661,17 @@ fn limit_denominator(f: Frac, max_d: i128) -> Frac {
 }
 
 fn exact_rate(fps: f64) -> Frac {
+    exact_rate_opt(fps).unwrap_or_else(|| {
+        crate::state::not_ported(
+            "ffmpeg-skill",
+            "a timecode relabel at a frame rate no timeline can use",
+        )
+    })
+}
+
+/// timeline.exact_rate(fps): the NTSC rates exactly, any other limited to a denominator of 1001;
+/// None where Python raises TimelineError (a rate that limits to 0 or below).
+pub fn exact_rate_opt(fps: f64) -> Option<Frac> {
     for (approx, exact) in [
         (23.976, (24000, 1001)),
         (29.97, (30000, 1001)),
@@ -669,17 +680,11 @@ fn exact_rate(fps: f64) -> Frac {
         (119.88, (120000, 1001)),
     ] {
         if (fps - approx).abs() < 0.01 {
-            return exact;
+            return Some(exact);
         }
     }
     let f = limit_denominator(frac_of_f64(fps), 1001);
-    if f.0 <= 0 {
-        crate::state::not_ported(
-            "ffmpeg-skill",
-            "a timecode relabel at a frame rate no timeline can use",
-        );
-    }
-    f
+    if f.0 <= 0 { None } else { Some(f) }
 }
 
 fn drop_frame(drop: bool, rate: Frac) -> bool {
@@ -1011,9 +1016,15 @@ pub fn parse_time(value: &str, fps: Option<f64>) -> Result<f64, TimeError> {
 /// decision.time_arg(value, flag, fps): parse_time() or a `kind: input` refusal naming the flag,
 /// and the SMPTE hint die() adds when an hh:mm:ss:ff time reads past a timecoded source's end.
 pub fn time_arg(value: &str, flag: &str, fps: Option<f64>) -> f64 {
+    time_arg_in(value, flag, fps, None)
+}
+
+/// time_arg(value, flag, fps, source=meta): a time in another input than the first, whose SMPTE
+/// hint is judged against that input's own timecode and length.
+pub fn time_arg_in(value: &str, flag: &str, fps: Option<f64>, source: Option<&Value>) -> f64 {
     match parse_time(value, fps) {
         Ok(t) => {
-            remember_smpte_hint(value, flag, fps, t);
+            remember_smpte_hint(value, flag, fps, t, source);
             t
         }
         Err(TimeError::MissingFps(e)) => {
@@ -1264,8 +1275,21 @@ fn fmt_smpte_time(seconds: f64, fps: f64) -> String {
 
 /// decision._remember_smpte_hint(): an hh:mm:ss:ff time past the end of a source that carries a
 /// start timecode was likely typed off that timecode; the hint names the frame it would be.
-fn remember_smpte_hint(value: &str, flag: &str, fps: Option<f64>, seconds: f64) {
-    let Some((start_tc, duration)) = st().source_timecode.clone() else {
+fn remember_smpte_hint(
+    value: &str,
+    flag: &str,
+    fps: Option<f64>,
+    seconds: f64,
+    source: Option<&Value>,
+) {
+    let tc = match source {
+        Some(m) => m["timecode"]["value"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|own| (own.to_string(), m["duration"].as_f64())),
+        None => st().source_timecode.clone(),
+    };
+    let Some((start_tc, duration)) = tc else {
         return;
     };
     let stripped = value.trim();
@@ -1587,4 +1611,213 @@ pub fn escape_filter_path(path: &str) -> String {
         p = format!("{pre}{body}{post}");
     }
     p
+}
+
+// ---- the helpers sequence, broll, loop, loudness and metadata use -------------------------------
+
+/// PAD_SOUND_FROM_ZERO: pad a sound that starts late with silence from 0, in even blocks.
+pub const PAD_SOUND_FROM_ZERO: &str = "aresample=async=1:first_pts=0,asetnsamples=n=4096:p=0";
+/// KEEP_TOP_BAND: a sample-rate change that keeps the top of the audio band (#842).
+pub const KEEP_TOP_BAND: &str = "filter_size=128:cutoff=0.995";
+/// LOSSLESS_AUDIO_EXT: the audio extensions whose codec takes no bitrate.
+pub const LOSSLESS_AUDIO_EXT: [&str; 6] = [".wav", ".flac", ".aif", ".aiff", ".caf", ".mka"];
+
+/// decision.AUDIO_CODECS[ext]: the codec an audio extension is written with.
+pub fn audio_codec_of(ext: &str) -> Option<Vec<String>> {
+    let v: &[&str] = match ext {
+        ".wav" => &["-c:a", "pcm_s16le"],
+        ".flac" => &["-c:a", "flac"],
+        ".mp3" => &["-c:a", "libmp3lame", "-q:a", "0"],
+        ".m4a" | ".aac" => &["-c:a", "aac", "-b:a", "256k"],
+        ".ogg" => &["-c:a", "libvorbis", "-q:a", "6"],
+        ".opus" => &["-c:a", "libopus", "-b:a", "128k"],
+        ".aif" | ".aiff" | ".caf" => &["-c:a", "pcm_s16be"],
+        ".mka" => &["-c:a", "flac"],
+        _ => return None,
+    };
+    Some(v.iter().map(|s| s.to_string()).collect())
+}
+
+/// audio_codec_for(output, bitrate): a codec the output's container holds, at `bitrate` if given.
+pub fn audio_codec_for(output: &str, bitrate: Option<&str>) -> Vec<String> {
+    let ext = crate::runner::ext_of(output).to_lowercase();
+    let Some(mut args) = audio_codec_of(&ext) else {
+        return vec![
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            bitrate.unwrap_or("192k").into(),
+        ];
+    };
+    let Some(b) = bitrate else { return args };
+    if LOSSLESS_AUDIO_EXT.contains(&ext.as_str()) {
+        return args;
+    }
+    for flag in ["-b:a", "-q:a"] {
+        if let Some(i) = args.iter().position(|a| a == flag) {
+            args.drain(i..i + 2);
+        }
+    }
+    args.extend(["-b:a".to_string(), b.to_string()]);
+    args
+}
+
+/// late_sound_lead(meta): how long after the file's origin the sound starts (0 below 0.5 ms).
+pub fn late_sound_lead(meta: &Value) -> f64 {
+    let lead = stream_starts(meta).1;
+    if lead > 0.0005 { lead } else { 0.0 }
+}
+
+/// av_trim(start, end, rate, fill_gaps=True): every later gap in the sound filled with silence.
+pub fn av_trim_fill(start: f64, end: Option<f64>, rate: f64) -> (String, String) {
+    let (v, a) = av_trim(start, end, rate);
+    (
+        v,
+        a.replace(
+            "aresample=async=1:first_pts=0",
+            "aresample=async=1:min_hard_comp=0.001:first_pts=0",
+        ),
+    )
+}
+
+/// frame_window(start, end, meta, half_open): the two times a filter compares `t` with.
+#[allow(clippy::type_complexity)]
+pub fn frame_window(
+    start: Option<f64>,
+    end: Option<f64>,
+    meta: &Value,
+    half_open: bool,
+) -> Option<(Option<f64>, Option<f64>)> {
+    let rate = frame_rate(meta);
+    if rate == 0.0 || truthy(&video(meta)["variable_frame_rate_suspected"]) {
+        return None;
+    }
+    let (v0, half) = (stream_starts(meta).0, 0.5 / rate);
+    let lo = start.map(|s| grid_at_or_after(s, v0, rate) - half);
+    let hi = end.map(|e| {
+        if half_open {
+            grid_at_or_after(e, v0, rate) - half
+        } else {
+            v0 + ((e - v0) * rate + 1e-6).floor() / rate + half
+        }
+    });
+    Some((lo, hi))
+}
+
+/// window_expr(start, end, meta, half_open): `between(t,LO,HI)` or `gte(t,LO)`.
+pub fn window_expr(start: Option<f64>, end: Option<f64>, meta: &Value, half_open: bool) -> String {
+    match frame_window(start, end, meta, half_open) {
+        None => {
+            let lo = start.map(|s| format!("{s:.3}")).unwrap_or("0".into());
+            match end {
+                None => format!("gte(t,{lo})"),
+                Some(e) => format!("between(t,{lo},{e:.3})"),
+            }
+        }
+        Some((lo, hi)) => {
+            let lo = lo.map(|s| format!("{s:.6}")).unwrap_or("0".into());
+            match hi {
+                None => format!("gte(t,{lo})"),
+                Some(h) => format!("between(t,{lo},{h:.6})"),
+            }
+        }
+    }
+}
+
+/// windowed_overlay_x(x, window)
+pub fn windowed_overlay_x(x: &str, window: &str) -> String {
+    format!("'if({window},{x},-w)'")
+}
+
+/// length_output_t(length, rate, runs_on): the output -t that leaves the sound's end to the sample.
+pub fn length_output_t(length: f64, rate: Option<i64>, runs_on: bool) -> String {
+    let text = format!("{length:.3}");
+    if let Some(rate) = rate.filter(|r| *r != 0) {
+        let rate = rate as i128;
+        let names = |micro: i128| (micro * rate + 500_000).div_euclid(1_000_000);
+        let micro_text = round_int(text.parse::<f64>().unwrap_or(length) * 1_000_000.0) as i128;
+        let written = names(micro_text);
+        let asked = round_int(length * rate as f64) as i128;
+        if written < asked || (runs_on && written != asked) {
+            let mut micro = round_int(length * 1_000_000.0) as i128;
+            while names(micro) < asked {
+                micro += 1;
+            }
+            while names(micro) > asked {
+                micro -= 1;
+            }
+            return format!(
+                "{}.{:06}",
+                micro.div_euclid(1_000_000),
+                micro.rem_euclid(1_000_000)
+            );
+        }
+    }
+    text
+}
+
+/// fmt_chapter_time(t): `00:00`, `03:12`, `1:02:03`, rounded down to the second.
+pub fn fmt_chapter_time(t: f64) -> String {
+    let total = if t > 0.0 { t as i64 } else { 0 };
+    let (h, rem) = (total / 3600, total % 3600);
+    let (m, sec) = (rem / 60, rem % 60);
+    if h != 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m:02}:{sec:02}")
+    }
+}
+
+/// concat_list_line(path): one `file '...'` line for the concat demuxer.
+pub fn concat_list_line(path: &str) -> String {
+    if path.contains('\n') || path.contains('\r') {
+        refuse(
+            "input",
+            "media_path_has_line_break",
+            format!(
+                "{} contains a line break, which ffmpeg's concat list cannot hold (each line is a directive of its own); rename the file",
+                crate::py::repr(path)
+            ),
+            None,
+            json!({"path": path}),
+        );
+    }
+    format!("file '{}'", path.replace('\'', "'\\''"))
+}
+
+/// video_args(meta, crf, preset, convert_matrix=False): the line for a graph that converts each
+/// mixed source itself.
+pub fn video_args_mixed(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
+    let v = video(meta);
+    let codec = st().codec.clone();
+    if let Some(c) = codec {
+        return encoder_args(&c, crf, preset, meta);
+    }
+    if !truthy(&v["bt2020_or_hdr"]) {
+        x264_raw(crf, preset)
+    } else {
+        x265_hdr_default(v, crf, preset)
+    }
+}
+
+/// matrix_chain(meta, line_meta) for any line: on a BT.2020/HDR line an RGB HDR source is made YUV
+/// with that line's matrix.
+pub fn matrix_chain_line(meta: &Value, line: &Value) -> String {
+    let lv = video(line);
+    if truthy(&lv["bt2020_or_hdr"]) {
+        let v = video(meta);
+        if !truthy(&v["bt2020_or_hdr"]) || !is_rgb(meta) {
+            return String::new();
+        }
+        let Some(m) = sws_out_matrix(&hdr_line_matrix(lv)) else {
+            return String::new();
+        };
+        let pre = if v["pix_fmt"] == "pal8" {
+            "format=rgb24,"
+        } else {
+            ""
+        };
+        return format!("{pre}scale=out_color_matrix={m}:out_range=tv,format=yuv444p10le,");
+    }
+    matrix_chain(meta)
 }

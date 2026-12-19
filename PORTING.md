@@ -58,14 +58,14 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `freeze` | 197 | ported (`--plan`, `--hw` refused): 128 cases |
 | `cropdetect` | 216 | ported (`--plan` refused): 47 cases |
 | `grid` | 236 | ported (`--plan`, `--hw`, a cell label outside printable ASCII refused): 76 cases |
-| `sequence` | 279 | not started |
-| `broll` | 282 | not started |
+| `sequence` | 279 | ported (`--plan`, `--hw`, a replayed plan's frame digest, a recursive `**` glob, a `%e`/`%g` frame pattern refused): 66 cases |
+| `broll` | 282 | ported (`--plan`, `--hw` refused): 137 cases |
 | `report` | 354 | ported (`--plan` refused; loudness measured as `loudness.py --measure-only` answers): 57 cases |
-| `loop` | 397 | not started |
+| `loop` | 397 | ported (`--plan`, `--hw`, a loop of more than 100000 repeats refused): 132 cases |
 | `multicam` | 409 | not started |
 | `verify` | 413 | partial (a plan with any step but the copy cut, a copy cut under `--fast`, onto an existing file without `--overwrite` or of a sound codec the cut port does not copy as cut.py does, `--profile`/`--protect-ranges`/`--source`, `--plan` refused): 48 cases |
-| `loudness` | 417 | not started |
-| `metadata` | 420 | not started |
+| `loudness` | 417 | partial (`--bands`, `--stereo-width`, `--plan` refused): 151 cases |
+| `metadata` | 420 | ported (`--plan`, a `.wma` output refused): 163 cases |
 | `scenes` | 464 | partial (`--beats`, `--find`/`--words`/`--nth`, `--plan` refused): 66 cases |
 | `look` | 478 | ported (`--plan` refused): 114 cases |
 | `waveform` | 503 | not started |

@@ -241,33 +241,49 @@ pub fn square_pixels_note(video: &Value, what: &str) -> Option<String> {
 /// decode_pcm_mono(path, rate, check=False): the first audio track as mono samples in [-1, 1) on
 /// the file's clock; [] when it cannot be decoded.
 pub fn decode_pcm_mono(path: &str, rate: i64) -> Vec<f64> {
+    decode_pcm_mono_at(path, rate, None, 0.0)
+}
+
+/// decode_pcm_mono(path, rate, seconds=, start=, check=False)
+pub fn decode_pcm_mono_at(path: &str, rate: i64, seconds: Option<f64>, start: f64) -> Vec<f64> {
     let ffmpeg = require_tool("ffmpeg");
-    let start = num(&probe_soft(path)["start_time"]).unwrap_or(0.0);
-    let cmd: Vec<String> = [
+    let origin = num(&probe_soft(path)["start_time"]).unwrap_or(0.0) + start;
+    let mut cmd: Vec<String> = [
         ffmpeg.as_str(),
         "-hide_banner",
         "-loglevel",
         "error",
         "-nostdin",
         "-copyts",
-        "-i",
-        path,
-        "-map",
-        &format!("0:{PROBED_AUDIO}"),
-        "-vn",
-        "-af",
-        &format!("asetpts=PTS-{start:.6}/TB,aresample=async=1:first_pts=0"),
-        "-ac",
-        "1",
-        "-ar",
-        &rate.to_string(),
-        "-f",
-        "s16le",
-        "-",
     ]
     .iter()
     .map(|s| s.to_string())
     .collect();
+    if start != 0.0 {
+        cmd.extend(["-ss".to_string(), format!("{start:.3}")]);
+    }
+    cmd.extend(["-i".to_string(), path.to_string()]);
+    if let Some(t) = seconds {
+        cmd.extend(["-t".to_string(), format!("{t:.3}")]);
+    }
+    cmd.extend(
+        [
+            "-map",
+            &format!("0:{PROBED_AUDIO}"),
+            "-vn",
+            "-af",
+            &format!("asetpts=PTS-{origin:.6}/TB,aresample=async=1:first_pts=0"),
+            "-ac",
+            "1",
+            "-ar",
+            &rate.to_string(),
+            "-f",
+            "s16le",
+            "-",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
     let out = run_analysis(cmd, false, false);
     if out.code != 0 || out.raw.is_empty() {
         return vec![];
@@ -654,4 +670,154 @@ pub fn read_text_or_die(path: &str, flag: &str) -> String {
             ))
         }
     }
+}
+
+/// probe.sound_clock(meta, start, pad): a sound-only decode's filter on the file's clock.
+pub fn sound_clock(meta: &Value, start: f64, pad: bool) -> String {
+    let s = meta["start_time"].as_f64().unwrap_or(0.0) + start;
+    let mut f = format!("asetpts=PTS-{s:.6}/TB");
+    if pad {
+        f.push_str(",aresample=async=1:first_pts=0");
+    }
+    f
+}
+
+/// re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr): the loudnorm summary.
+pub fn loudnorm_json(stderr: &str) -> Option<Value> {
+    let b = stderr.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'{' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'{' && b[j] != b'}' {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'}' && stderr[i..j].contains("\"input_i\"") {
+                return serde_json::from_str(&stderr[i..=j]).ok();
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// loudness.py's measuring pass: the first audio track through loudnorm at I/TP/LRA (written as
+/// Python's str() of a float), listed in `commands` with `record`; the run and the summary it
+/// printed, if any.
+pub fn loudnorm_pass(
+    path: &str,
+    i: f64,
+    tp: f64,
+    lra: f64,
+    record: bool,
+) -> (Output, Option<Value>) {
+    use crate::py::py_float;
+    let cmd = vec![
+        require_tool("ffmpeg"),
+        "-hide_banner".into(),
+        "-nostdin".into(),
+        "-i".into(),
+        path.to_string(),
+        "-map".into(),
+        format!("0:{PROBED_AUDIO}"),
+        "-vn".into(),
+        "-af".into(),
+        format!(
+            "aresample=192000:async=1:min_hard_comp=0.01:{},loudnorm=I={}:TP={}:LRA={}:print_format=json",
+            crate::decision::KEEP_TOP_BAND,
+            py_float(i),
+            py_float(tp),
+            py_float(lra)
+        ),
+        "-f".into(),
+        "null".into(),
+        "-".into(),
+    ];
+    let out = run_analysis(cmd, false, record);
+    let found = loudnorm_json(&out.stderr);
+    (out, found)
+}
+
+/// probe.detect_silences(path, threshold, min_silence): (start, end) of each silence, the end
+/// infinite for one that runs to the end; listed in `commands`.
+pub fn detect_silences(path: &str, threshold: f64, min_silence: f64) -> Vec<(f64, f64)> {
+    if dry_run_input_pending(path) {
+        return vec![];
+    }
+    let ffmpeg = require_tool("ffmpeg");
+    let cmd: Vec<String> = vec![
+        ffmpeg,
+        "-hide_banner".into(),
+        "-nostdin".into(),
+        "-copyts".into(),
+        "-i".into(),
+        path.to_string(),
+        "-map".into(),
+        format!("0:{PROBED_AUDIO}"),
+        "-vn".into(),
+        "-af".into(),
+        format!(
+            "{},silencedetect=noise={}dB:d={}",
+            sound_clock(&probe_soft(path), 0.0, true),
+            crate::py::py_float(threshold),
+            crate::py::py_float(min_silence)
+        ),
+        "-f".into(),
+        "null".into(),
+        "-".into(),
+    ];
+    let out = run_analysis(cmd, false, true);
+    if out.code != 0 {
+        let t: Vec<char> = py_strip(&out.stderr).chars().collect();
+        let tail: String = t[t.len().saturating_sub(800)..].iter().collect();
+        let cls = crate::runner::classify_ffmpeg_failure(&out.stderr);
+        crate::state::die_with(
+            "ffmpeg",
+            format!("silencedetect failed:\n{tail}"),
+            crate::state::DieOpts {
+                hint: cls.as_ref().map(|c| c.1.clone()),
+                reason: cls.as_ref().map(|c| c.0.clone()),
+                details: cls.map(|c| c.2),
+                ..Default::default()
+            },
+        );
+    }
+    // SIL_RE.findall(r"silence_(start|end): ([0-9.]+)")
+    let mut silences = vec![];
+    let mut start: Option<f64> = None;
+    let s = &out.stderr;
+    let mut i = 0;
+    while let Some(p) = s[i..].find("silence_") {
+        let at = i + p + "silence_".len();
+        i = at;
+        let rest = &s[at..];
+        let (kind, rest) = if let Some(r) = rest.strip_prefix("start: ") {
+            ("start", r)
+        } else if let Some(r) = rest.strip_prefix("end: ") {
+            ("end", r)
+        } else {
+            continue;
+        };
+        let n = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if n == 0 {
+            continue;
+        }
+        let Some(val) = parse_py_float(&rest[..n]) else {
+            continue;
+        };
+        i = s.len() - rest.len() + n;
+        if kind == "start" {
+            start = Some(val);
+        } else if let Some(st0) = start.take() {
+            silences.push((st0, val));
+        }
+    }
+    if let Some(st0) = start {
+        silences.push((st0, f64::INFINITY));
+    }
+    silences
 }

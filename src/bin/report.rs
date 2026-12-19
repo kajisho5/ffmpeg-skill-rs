@@ -13,8 +13,8 @@
 //! runner::refuse_env.
 
 use ffskill::analysis::{
-    PROBED_AUDIO, guard_sidecar, own_length, py_splitlines, py_strip, read_text_or_die,
-    run_analysis, write_sidecar,
+    guard_sidecar, loudnorm_pass, own_length, py_splitlines, py_strip, read_text_or_die,
+    write_sidecar,
 };
 use ffskill::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_opts};
 use ffskill::decision::truthy;
@@ -26,7 +26,7 @@ use ffskill::py::{
 use ffskill::round_to;
 use ffskill::runner::{
     abspath, child_args, classify_ffmpeg_failure, file_arg, make_temp_dir, remove_temp_dir,
-    require_tool, run_tool,
+    run_tool,
 };
 use ffskill::state::{DieOpts, die, die_with, info, record_skip, st, warn};
 use serde_json::{Map, Value, json};
@@ -211,23 +211,7 @@ fn base64(data: &[u8]) -> String {
 /// it says on stderr). Measured here as that child measures (its first audio track through
 /// loudnorm at -14 LUFS / -1 dBTP / 11 LU), without listing the pass in this run's commands.
 fn loudness_child(path: &str) -> (i32, Value, String) {
-    let cmd = vec![
-        require_tool("ffmpeg"),
-        "-hide_banner".into(),
-        "-nostdin".into(),
-        "-i".into(),
-        path.to_string(),
-        "-map".into(),
-        format!("0:{PROBED_AUDIO}"),
-        "-vn".into(),
-        "-af".into(),
-        "aresample=192000:async=1:min_hard_comp=0.01:filter_size=128:cutoff=0.995,loudnorm=I=-14.0:TP=-1.0:LRA=11.0:print_format=json".into(),
-        "-f".into(),
-        "null".into(),
-        "-".into(),
-    ];
-    let out = run_analysis(cmd, false, false);
-    let found = loudnorm_json(&out.stderr);
+    let (out, found) = loudnorm_pass(path, -14.0, -1.0, 11.0, false);
     let Some(data) = found.filter(|_| out.code == 0) else {
         // die(f"loudness measurement failed:\n{tail}", kind="ffmpeg", hint=...): its last line
         let tail: String = {
@@ -290,27 +274,6 @@ fn loudness_child(path: &str) -> (i32, Value, String) {
             f("input_lra")
         ),
     )
-}
-
-/// re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr): the loudnorm summary.
-fn loudnorm_json(stderr: &str) -> Option<Value> {
-    let b = stderr.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'{' {
-            let mut j = i + 1;
-            while j < b.len() && b[j] != b'{' && b[j] != b'}' {
-                j += 1;
-            }
-            if j < b.len() && b[j] == b'}' && stderr[i..j].contains("\"input_i\"") {
-                return serde_json::from_str(&stderr[i..=j]).ok();
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-    None
 }
 
 /// loudness(path): lufs/tp/lra rounded to 0.1, or why there is no measurement.
