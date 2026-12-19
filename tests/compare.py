@@ -60,6 +60,9 @@ PROBE_CASES = [[f] for f, _ in PROBE_FIXTURES] + [
     ["empty.mp4"], ["empty.mp4", "--json"], ["adir", "--json"], ["text.mp4", "--json"], ["fake.png", "--json"], ["missing.mp4", "--json"],
     ["missing.mp4", "--dry-run", "--json"], ["missing.mp4", "--dry-run", "--compact"], ["h264_aac.mp4", "--keyframe-window", "3", "--json"],
     ["h264_aac.mp4", "--feild", "x"], ["--json"],
+    # 4.40.41: a list of files read across an option, an empty --field refused
+    ["h264_aac.mp4", "--compact", "tone.wav"], ["h264_aac.mp4", "--field", "", "--json"], ["h264_aac.mp4", "--field", " "],
+    ["h264_aac.mp4", "--keyframe-window", "nan", "--json"],
 ]
 
 
@@ -225,6 +228,9 @@ WRITE_FIXTURES = [
     ("opengop.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=5 -c:v libx264 -preset veryfast -x264-params "
                     "keyint=30:min-keyint=30:scenecut=0:open-gop=1 -pix_fmt yuv420p"),
     ("tone5.m4a", "-f lavfi -i sine=f=440:d=5 -c:a aac"),
+    # a name outside ASCII, which every JSON file the tools write keeps as typed (#933)
+    ("カメラ.mp4", "-i camA.mp4 -c copy"),
+    ("音.wav", "-i pauses.wav -c copy"),
 ]
 
 # what every one of the three tools is asked, then each tool's own options
@@ -3394,6 +3400,155 @@ def run_write_case(base, argv, d: Path, fx: Path):
     return o
 
 
+# ffmpeg-skill 4.40.41 to 4.40.43 (#931, #932, #933): an empty value refused, a negative or huge time
+# refused, the ranges help states (> 0, 0.0005..1000000 for a rate), plain whole numbers, a list of
+# files read across the options between them, a dry run on a pending input, a dry run's summary
+# without the stub's readings, JSON written with non-ASCII as typed, and the shared fixes.
+COMMON_WRITE_CASES.append(("an empty -o", ["@sdr.mp4", "-o", ""]))
+TOOL_WRITE_CASES["pad"] += [
+    ("--start empty", ["@sdr.mp4", "-o", "OUT.mp4", "--start", ""]),
+    ("--start blank", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "  "]),
+    ("--start=-1", ["@sdr.mp4", "-o", "OUT.mp4", "--start=-1"]),
+    ("--end=-0:01", ["@sdr.mp4", "-o", "OUT.mp4", "--end=-0:01"]),
+    ("--start 1e13", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1e13"]),
+    ("--start 9007199254740", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "9007199254740", "--dry-run"]),
+]
+TOOL_WRITE_CASES["proxy"] += [
+    ("--fps 0.0001", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "0.0001"]),
+    ("--fps 1000001", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "1000001"]),
+    ("--fps 1/10000", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "1/10000"]),
+]
+TOOL_WRITE_CASES["straighten"] += [
+    ("--degrees nan (one spelling in the message)", ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "nan"]),
+    ("--angle nan", ["@sdr.mp4", "-o", "OUT.mp4", "--angle", "nan"]),
+]
+TOOL_WRITE_CASES["speedramp"] += [
+    ("--start 0.00001 (no exponent in the span)", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--start", "0.00001", "--end", "1"]),
+    ("--speed 2 on a pending input, a dry run", ["MISSING.mp4", "-o", "OUT.mp4", "--speed", "2", "--dry-run"]),
+    ("--end empty", ["@sdr.mp4", "-o", "OUT.mp4", "--speed", "2", "--end", ""]),
+]
+TOOL_WRITE_CASES["stabilize"] += [
+    ("--strength 11", ["@sdr.mp4", "-o", "OUT.mp4", "--strength", "11"]),
+    ("--shakiness 0", ["@sdr.mp4", "-o", "OUT.mp4", "--shakiness", "0"]),
+    ("--smoothing 1001", ["@sdr.mp4", "-o", "OUT.mp4", "--smoothing", "1001"]),
+]
+TOOL_WRITE_CASES.setdefault("redact", []).extend([
+    ("--x -2", ["@sdr.mp4", "-o", "OUT.mp4", "--x=-2", "--y", "0", "--width", "40", "--height", "40"]),
+])
+TOOL_WRITE_CASES.setdefault("denoise", []).extend([
+    ("--chroma-temporal nan", ["@sdr.mp4", "-o", "OUT.mp4", "--chroma-temporal", "nan"]),
+])
+INSERT_CASES += [
+    ("--duration 0.0004 (0.000 to the millisecond)", ["@still.png", "-o", "OUT.mp4", "--duration", "0.0004"]),
+    ("--duration 0.0006", ["@still.png", "-o", "OUT.mp4", "--duration", "0.0006"]),
+    ("--duration empty", ["@still.png", "-o", "OUT.mp4", "--duration", ""]),
+    ("--duration=-1", ["@still.png", "-o", "OUT.mp4", "--duration=-1"]),
+    ("--height 0", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--height", "0"]),
+    ("--fps 0.0001", ["@still.png", "-o", "OUT.mp4", "--duration", "0.5", "--fps", "0.0001"]),
+    ("a pending still, a dry run", ["MISSING.png", "-o", "OUT.mp4", "--duration", "1", "--dry-run"]),
+    ("a pending still, a dry run --width 320", ["MISSING.png", "-o", "OUT.mp4", "--duration", "1", "--width", "320", "--dry-run"]),
+    ("a dry run without --json", ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--dry-run", "NOJSON"]),
+]
+GRID_CASES += [
+    ("--font-size 0", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--font-size", "0"] + _C),
+    ("--gap 3", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--gap", "3"] + _C),
+    ("--gap -2", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--gap=-2"] + _C),
+    ("a clip after the options", ["@sdr.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "@noaudio.mp4"] + _C),
+    ("--font empty", ["@sdr.mp4", "@noaudio.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4", "--font", ""] + _C),
+]
+JOIN_CASES += [
+    ("a clip after -o", ["@sdr.mp4", "-o", "OUT.mp4", "@vertical.mp4"]),
+    ("clips either side of two options", ["@sdr.mp4", "-o", "OUT.mp4", "@vertical.mp4", "--transition", "fade", "@sdr.mp4"]),
+    ("--width 0", _J + ["-o", "OUT.mp4", "--width", "0"]),
+    ("--height -2", _J + ["-o", "OUT.mp4", "--height=-2"]),
+    ("--sample-rate 0", ["@tone.wav", "@tone.wav", "-o", "OUT.wav", "--sample-rate", "0"]),
+    ("--allow-silent with a superscript digit", ["@sdr.mp4", "@noaudio.mp4", "-o", "OUT.mp4", "--allow-silent", "\u00b2"]),
+    ("--fps 0.0001", _J + ["-o", "OUT.mp4", "--fps", "0.0001"]),
+]
+SYNC_CASES += [
+    ("a third source after --fix-drift", _S + ["--fix-drift", "@mic.wav", "NOJSON"]),
+    ("the second source after an option", ["@camA.mp4", "--max-offset", "5", "@camB.mp4"]),
+    ("--max-offset 0", _S + ["--max-offset", "0"]),
+    ("--analyze-seconds -1", _S + ["--analyze-seconds=-1"]),
+    ("--drift-window 0", _S + ["--fix-drift", "--drift-window", "0"]),
+    ("--drift-window nan", _S + ["--fix-drift", "--drift-window", "nan"]),
+]
+MULTICAM_CASES += [
+    ("a camera after an option", ["@camA.mp4", "--offsets-only", "@camB.mp4"]),
+    ("--auto 0", _M + ["--auto", "0", "-o", "OUT.mp4"]),
+    ("--auto -1", _M + ["--auto=-1", "-o", "OUT.mp4"]),
+    ("--width 0", _M + ["--switch", "0.5-2:1", "-o", "OUT.mp4", "--width", "0"]),
+    ("--switch empty", _M + ["--switch", "", "-o", "OUT.mp4"]),
+    ("--write-project of a camera named outside ASCII", ["@カメラ.mp4", "@camB.mp4", "--switch", "0.5-2:1", "-o", "OUT.mp4",
+                                                         "--write-project", "proj.json"]),
+]
+CUT_CASES += [
+    ("--start=-1", ["@sdr.mp4", "-o", "OUT.mp4", "--start=-1", "--end", "1"]),
+    ("--end=-1", ["@sdr.mp4", "-o", "OUT.mp4", "--end=-1"]),
+    ("--end empty", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "0.5", "--end", ""]),
+    ("--duration 1e300", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "0.5", "--duration", "1e300"]),
+    ("--remove=-1-0.5 (a range before the start)", ["@sdr.mp4", "-o", "OUT.mp4", "--remove=-1-0.5"]),
+    ("--remove=--1-0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--remove=--1-0.5"]),
+    ("--segments=-1-0.5", ["@sdr.mp4", "-o", "OUT.mp4", "--segments=-1-0.5"]),
+]
+LOUDNESS_CASES += [
+    ("--start=-1", ["@tone.wav", "--measure-only", "--start=-1"]),
+    ("--end before --start", ["@tone.wav", "--measure-only", "--start", "1", "--end", "0.5"]),
+    ("--end 0", ["@tone.wav", "--measure-only", "--end", "0"]),
+    ("--end empty", ["@tone.wav", "--measure-only", "--end", ""]),
+]
+AUDIO_CASES += [
+    ("--duck-threshold 5", ["@sdr.mp4", "-o", "OUT.mp4", "--music", "@bed.m4a", "--duck", "--duck-threshold", "5"]),
+    ("--duck-threshold -61", ["@sdr.mp4", "-o", "OUT.mp4", "--music", "@bed.m4a", "--duck", "--duck-threshold=-61"]),
+    ("--duck-attack 0", ["@sdr.mp4", "-o", "OUT.mp4", "--music", "@bed.m4a", "--duck", "--duck-attack", "0"]),
+    ("--duck-release 9001", ["@sdr.mp4", "-o", "OUT.mp4", "--music", "@bed.m4a", "--duck", "--duck-release", "9001"]),
+    ("--duck-amount 0 (no negative zero)", ["@sdr.mp4", "-o", "OUT.mp4", "--music", "@bed.m4a", "--duck", "--duck-amount", "0", "--dry-run"]),
+    ("--limit --limit-mode true-peak without a ceiling", ["@hot.wav", "-o", "OUT.wav", "--limit", "--limit-mode", "true-peak"]),
+    ("--fade-in=-1", ["@tone.wav", "-o", "OUT.wav", "--fade-in=-1"]),
+    ("--music empty", ["@tone.wav", "-o", "OUT.wav", "--music", ""]),
+]
+BROLL_CASES += [
+    ("a still A-roll", ["@still.png", "-o", "OUT.mp4", "--insert", "@noaudio.mp4", "--at", "0", "--duration", "0.4"]),
+    ("--at=-1", ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@noaudio.mp4", "--at=-1", "--duration", "0.4"]),
+]
+COLOR_CASES += [
+    ("--correct --exposure -0 (no negative zero)", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "-0", "--dry-run"]),
+    ("--lut-strength 2", ["@sdr.mp4", "-o", "OUT.mp4", "--lut-strength", "2"]),
+]
+FIT_CASES += [
+    ("--aspect +16:9", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "+16:9"]),
+    ("--aspect 1_6:9", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1_6:9"]),
+    ("--aspect 0:9", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "0:9", "--width", "200"]),
+    ("--aspect ' 16:9'", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", " 16:9"]),
+    ("--aspect 016:09", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "016:09"]),
+    ("--rect with --fit crop", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "100:80", "--fit", "crop"]),
+    ("--rect with --pad-color crop", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "100:80", "--pad-color", "crop"]),
+    ("--rect with --duration crop", ["@sdr.mp4", "-o", "OUT.mp4", "--rect", "100:80", "--duration", "crop"]),
+    ("--aspect empty", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", ""]),
+]
+EXPORT_CASES += [
+    ("--crf 52", ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "youtube", "--crf", "52"]),
+]
+OVERLAY_CASES += [
+    ("--position 1_0,10", ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--position", "1_0,10"]),
+    ("--position +5,5", ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--position", "+5,5"]),
+    ("--position ' 5,5'", ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--position", " 5,5"]),
+    ("--position -20,-10", ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--position=-20,-10"]),
+    ("--fade=-1", ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--fade=-1"]),
+    ("--text empty", ["@sdr.mp4", "-o", "OUT.mp4", "--text", ""]),
+]
+SILENCE_CASES += [
+    ("--timemap of a sound named outside ASCII", ["@音.wav", "-o", "OUT.wav", "--timemap", "OUT.json"]),
+    ("--margin=-1", _P + ["--margin=-1"]),
+    ("--min-silence nan", _P + ["--min-silence", "nan"]),
+]
+CAPTION_CASES += [
+    ("--offset empty", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:cues.txt=0-0.8 Hello there", "--text", "cues.txt", "--offset", ""]),
+    ("--offset=-0.5", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:cues.txt=0-0.8 Hello there\n1-1.6 Two", "--text", "cues.txt", "--offset=-0.5"]),
+    ("--offset=--0.5", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:cues.txt=0-0.8 Hello there", "--text", "cues.txt", "--offset=--0.5"]),
+    ("--gap=-1", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:cues.txt=0-0.8 Hello there", "--text", "cues.txt", "--gap=-1"]),
+]
+
 # Tools whose output is not always reproducible from run to run on the CI runner's FFmpeg 8, where
 # FFmpeg 6.1 repeats itself: vidstab gave two different pictures for the same command with one
 # OpenMP thread, and audio's --duck (sidechaincompress fed by a second input) gave different AAC
@@ -4051,6 +4206,23 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
     o["inputs_unchanged"] = all((d / n).is_file() and (d / n).read_bytes() == b for n, b in before.items()
                                 if n not in ("exists.mp4",))
     return mask(o) if mask else o
+
+# 4.40.41 to 4.40.43: plain whole numbers, a dry run on a pending input, an empty value
+ANALYSIS_CASES["look"] += [
+    ("--tiles 1_0x1", ["@full.mp4", "--tiles", "1_0x1"]),
+    ("--tiles +2x2", ["@full.mp4", "--tiles", "+2x2"]),
+    ("--tiles ' 2x2'", ["@full.mp4", "--tiles", " 2x2"]),
+    ("--tiles 02x02", ["@full.mp4", "--tiles", "02x02"]),
+    ("--at=-1", ["@full.mp4", "--at=-1"]),
+]
+ANALYSIS_CASES["cropdetect"] += [
+    ("a pending input, a dry run", ["MISSING.mp4", "--dry-run"]),
+    ("a pending input, a dry run --motion-centre", ["MISSING.mp4", "--dry-run", "--motion-centre"]),
+    ("a pending input, a dry run without --json", ["MISSING.mp4", "--dry-run", "NOJSON"]),
+]
+ANALYSIS_CASES["scenes"] += [
+    ("--highlights -1", ["@full.mp4", "--highlights=-1"]),
+]
 
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):

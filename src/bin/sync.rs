@@ -38,14 +38,14 @@ fn options() -> Vec<Opt> {
             &["--max-offset"],
             "max_offset",
             Ty::Float,
-            "largest offset to search in seconds (default 30)",
+            "largest offset searched in seconds, > 0 (default 30)",
             Val::Float(30.0),
         ),
         opt(
             &["--analyze-seconds"],
             "analyze_seconds",
             Ty::Float,
-            "how much audio to analyse from each file (default 120)",
+            "seconds of audio read per file, > 0 (default 120, at most 900)",
             Val::Float(120.0),
         ),
         opt(
@@ -73,7 +73,7 @@ fn options() -> Vec<Opt> {
             &["--drift-window"],
             "drift_window",
             Ty::Float,
-            "seconds of audio analysed at each end for drift (default 60)",
+            "seconds read at each end for drift, > 0 (default 60)",
             Val::Float(60.0),
         ),
         opt(
@@ -270,18 +270,7 @@ fn main() {
     let crf = p.int("crf").unwrap_or(18) as i64;
     let max_offset = p.float("max_offset").unwrap();
     let analyze_seconds = p.float("analyze_seconds").unwrap();
-    if max_offset <= 0.0 {
-        die(format!(
-            "--max-offset must be more than 0 seconds (the largest offset searched), got {}",
-            g(max_offset)
-        ));
-    }
-    if analyze_seconds <= 0.0 {
-        die(format!(
-            "--analyze-seconds must be more than 0 seconds, got {}",
-            g(analyze_seconds)
-        ));
-    }
+    // A190: --max-offset and --analyze-seconds state "> 0", which apply_common() refuses outside
     if analyze_seconds > 900.0 {
         die(format!(
             "--analyze-seconds {}: the window is decoded into memory; 900 s is the ceiling",
@@ -435,7 +424,10 @@ fn main() {
                     .as_f64()
                     .filter(|s| *s != 0.0)
                     .unwrap_or(0.0);
-                cmd.extend(["-itsoffset".into(), format!("{:.6}", -rs)]);
+                cmd.extend([
+                    "-itsoffset".into(),
+                    ffskill::decision::no_negative_zero(format!("{:.6}", -rs), "0.000000"),
+                ]);
             }
             cmd.extend(["-i".into(), reference.clone()]);
             if head_trim > 0.0 {

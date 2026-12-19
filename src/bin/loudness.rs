@@ -604,27 +604,11 @@ fn versions(args: &Args, meta: &Value, plan: &[(String, f64, f64)]) {
     }
 }
 
-/// json.dumps(v, indent=2): the measurement printed without --json, non-ASCII escaped.
-fn ascii_pretty(v: &Value) -> String {
-    let mut out = String::new();
-    for c in ffskill::pretty(v).chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in c.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
-}
-
 fn print_measured(measured: Value) {
     if st().json {
         emit_none_with(vec![("measured".into(), measured)], &[]);
     } else {
-        println!("{}", ascii_pretty(&measured));
+        println!("{}", ffskill::pretty(&measured));
     }
 }
 
@@ -709,11 +693,12 @@ fn main() {
         .map(|s| time_arg(s, "--start", None))
         .unwrap_or(0.0);
     let end = end_s.as_ref().map(|s| time_arg(s, "--end", None));
-    if start < 0.0 || end.is_some_and(|e| e <= start) {
+    // a negative is time_arg's refusal
+    if let Some(e) = end.filter(|e| *e <= start) {
         die(format!(
-            "--end must be after --start, and neither before 0 (got {} s and {} s)",
+            "--end must be after --start and after 0 (got --start {} s and --end {} s)",
             g(start),
-            end.map(g).unwrap_or("None".into())
+            g(e)
         ));
     }
     if asked {

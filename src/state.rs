@@ -423,10 +423,74 @@ pub fn info(msg: &str) {
     if let Some(rest) = msg.strip_prefix("wrote ")
         && dry
     {
-        eprintln!("[dry-run] would write {rest}");
+        eprintln!("[dry-run] would write {}", drop_stub_readings(rest));
     } else {
         eprintln!("{msg}");
     }
+}
+
+/// emit.info()'s dry-run rewrite: a summary's group, `(...)` that ends the line or a clause, drops
+/// what probe()'s unmeasured stub reads (0 s, 0x0, 0 fps, no codec), and a group left empty goes.
+fn drop_stub_readings(text: &str) -> String {
+    fn group(text: &str, keep: &dyn Fn(&str) -> String) -> String {
+        // re.sub(r"\(([^()]*)\)(?=,|$)", ...)
+        let c: Vec<char> = text.chars().collect();
+        let (mut out, mut i) = (String::new(), 0);
+        while i < c.len() {
+            if c[i] == '(' {
+                let mut j = i + 1;
+                while j < c.len() && c[j] != '(' && c[j] != ')' {
+                    j += 1;
+                }
+                if j < c.len() && c[j] == ')' && (j + 1 == c.len() || c[j + 1] == ',') {
+                    out.push_str(&keep(&c[i + 1..j].iter().collect::<String>()));
+                    i = j + 1;
+                    continue;
+                }
+            }
+            out.push(c[i]);
+            i += 1;
+        }
+        out
+    }
+    let stub = |p: &str| {
+        // (?:\w+=)?(?:0\.000s|0x0|0(?:\.0+)?fps|None(?:/None)*|audio None 0ch 0Hz|0 chapters)
+        let body = match p.split_once('=') {
+            Some((k, v)) if !k.is_empty() && k.chars().all(|c| c.is_alphanumeric() || c == '_') => {
+                v
+            }
+            _ => p,
+        };
+        let reading = |b: &str| {
+            matches!(b, "0.000s" | "0x0" | "audio None 0ch 0Hz" | "0 chapters")
+                || b.strip_suffix("fps").is_some_and(|n| {
+                    n == "0"
+                        || n.strip_prefix("0.")
+                            .is_some_and(|z| !z.is_empty() && z.chars().all(|c| c == '0'))
+                })
+                || b.split('/').all(|x| x == "None")
+        };
+        reading(body) || reading(p)
+    };
+    let kept = group(text, &|inner: &str| {
+        let parts: Vec<&str> = inner.split(", ").filter(|p| !stub(p)).collect();
+        format!("({})", parts.join(", "))
+    });
+    // re.sub(r" \(\)(?=,|$)", "", ...)
+    let mut out = String::new();
+    let mut rest = kept.as_str();
+    while let Some(at) = rest.find(" ()") {
+        let after = &rest[at + 3..];
+        out.push_str(&rest[..at]);
+        if after.is_empty() || after.starts_with(',') {
+            rest = after;
+        } else {
+            out.push_str(" ()");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Remove the run's private temp directory (Python removes it at exit).
@@ -461,6 +525,47 @@ fn is_word_or_dash(c: Option<char>) -> bool {
     c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
 
+/// re.sub(rf"(?<![\w-])(?:{every})(?:/(?:{every}))+(?![\w-])", typed, text), the spellings
+/// tried longest first, with the regex's backtracking.
+fn collapse_spelling_lists(text: &str, every: &[String], typed: &str) -> String {
+    let mut alts: Vec<&str> = every.iter().map(String::as_str).collect();
+    alts.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    fn list_end(text: &str, at: usize, alts: &[&str], parts: usize) -> Option<usize> {
+        for a in alts {
+            if !text[at..].starts_with(a) {
+                continue;
+            }
+            let end = at + a.len();
+            if text[end..].starts_with('/')
+                && let Some(e) = list_end(text, end + 1, alts, parts + 1)
+            {
+                return Some(e);
+            }
+            if parts >= 1 && !is_word_or_dash(text[end..].chars().next()) {
+                return Some(end);
+            }
+        }
+        None
+    }
+    let mut out = String::new();
+    let (mut i, mut prev) = (0, None);
+    while i < text.len() {
+        if !is_word_or_dash(prev)
+            && let Some(end) = list_end(text, i, &alts, 0)
+        {
+            out.push_str(typed);
+            prev = text[..end].chars().last();
+            i = end;
+            continue;
+        }
+        let c = text[i..].chars().next().unwrap();
+        out.push(c);
+        prev = Some(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
 /// emit.typed_spellings(): an option with several long spellings is named, in a message, the way
 /// the caller typed it (every other spelling of it, as a whole word, replaced by the typed one).
 pub fn typed_spellings(text: &str) -> String {
@@ -470,10 +575,18 @@ pub fn typed_spellings(text: &str) -> String {
         .map(|x| x.split('=').next().unwrap_or("").to_string())
         .collect();
     let mut text = text.to_string();
-    for longs in aliases {
+    for every in aliases {
+        let longs: Vec<String> = every
+            .iter()
+            .filter(|o| o.starts_with("--"))
+            .cloned()
+            .collect();
         let Some(typed) = longs.iter().find(|o| argv.contains(o)) else {
             continue;
         };
+        // argparse names an argument by all its spellings (`--angle/--degrees`): that list is
+        // the one typed
+        text = collapse_spelling_lists(&text, &every, typed);
         let others: Vec<&String> = longs.iter().filter(|o| *o != typed).collect();
         let mut out = String::new();
         let mut i = 0;
@@ -511,7 +624,29 @@ pub fn typed_spellings(text: &str) -> String {
 pub fn py_crash(exception: &str) -> ! {
     eprintln!("Traceback (most recent call last):");
     eprintln!("{exception}");
-    remove_temp_dirs();
-    crate::runner::release_locks();
-    std::process::exit(1)
+    // emit.internal_error(): the run ends in a failure document, kind internal, naming the files
+    // it left on disk
+    let left: Vec<String> = {
+        let s = st();
+        let mut w: Vec<String> = s
+            .written
+            .iter()
+            .filter(|p| std::path::Path::new(p).is_file())
+            .cloned()
+            .collect();
+        w.sort();
+        w
+    };
+    die_with(
+        "internal",
+        format!(
+            "internal error (a defect in this tool, its traceback is on stderr): {exception}; {}",
+            if left.is_empty() {
+                "nothing was written".to_string()
+            } else {
+                format!("written by this run and left on disk: {}", left.join(", "))
+            }
+        ),
+        DieOpts::default(),
+    )
 }

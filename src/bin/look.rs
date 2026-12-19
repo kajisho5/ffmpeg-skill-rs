@@ -22,8 +22,7 @@ use ffskill::emit::emit_none;
 use ffskill::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use ffskill::probe::{Role, probe};
 use ffskill::py::{
-    escape_drawtext, g, path_join, path_parent, path_stem, path_suffix, py_divmod, py_int_clamped,
-    repr, round_int,
+    escape_drawtext, g, path_join, path_parent, path_stem, path_suffix, py_divmod, repr, round_int,
 };
 use ffskill::round_to;
 use ffskill::runner::{
@@ -641,12 +640,10 @@ fn main() {
     } else {
         let tiles = a.str("tiles").unwrap_or_default();
         let lower = tiles.to_lowercase();
-        let parts: Vec<&str> = lower.split('x').collect();
-        let parsed: Vec<Option<i128>> = parts.iter().map(|p| py_int_clamped(p)).collect();
-        if parts.len() != 2 || parsed.iter().any(Option::is_none) {
-            die("--tiles must look like 4x3");
-        }
-        let (mut cols, mut rows) = (parsed[0].unwrap(), parsed[1].unwrap());
+        let Some(parsed) = ffskill::decision::whole_numbers(&lower, 'x', 2, false) else {
+            die(format!("--tiles must look like 4x3, got {tiles}"))
+        };
+        let (mut cols, mut rows) = (parsed[0], parsed[1]);
         if cols < 1 || rows < 1 {
             die(format!(
                 "--tiles must be COLSxROWS with both at least 1 (like 4x3), got {tiles}"

@@ -121,6 +121,12 @@ fn main() {
     if !truthy(&meta_a["video"]) {
         die("A-roll has no video stream");
     }
+    // -t 0.000 wrote no stream
+    ffskill::analysis::refuse_still(
+        &meta_a,
+        &input,
+        "the output is as long as the A-roll, and a still has no length",
+    );
     let dur_a = input_length(&meta_a, &input);
     let (mut w, mut h) = display_size(&meta_a["video"]);
     let mut a_chain = square_pixels(&meta_a["video"]);

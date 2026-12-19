@@ -17,6 +17,7 @@ pub mod decision;
 pub mod emit;
 pub mod eq;
 pub mod fitting;
+pub mod helps;
 pub mod layers;
 pub mod levels;
 pub mod mixing;
@@ -195,21 +196,4 @@ pub fn compact(v: &Value) -> String {
     let mut s = String::new();
     write(v, &mut s, None, 0);
     s
-}
-
-/// json.dumps(v, indent=2): print_json()'s layout with every non-ASCII character escaped
-/// (ensure_ascii, the default), as a side file written by json.dumps() reads.
-pub fn pretty_ascii(v: &Value) -> String {
-    let mut out = String::new();
-    for c in pretty(v).chars() {
-        if c.is_ascii() {
-            out.push(c);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in c.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
 }

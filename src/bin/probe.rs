@@ -186,14 +186,69 @@ fn compact_line(r: &Value) -> String {
 fn main() {
     let a = parse_args();
     if let Some(w) = &a.keyframe_window {
-        // read only with --keyframes-near, which is not ported: given alone it is refused, as probe.py does
-        let _ = w.parse::<f64>().unwrap_or_else(|_| {
-            usage(
+        match ffskill::state::parse_py_float(w) {
+            None => usage(
                 "probe",
                 USAGE,
                 &format!("argument --keyframe-window: invalid float value: '{w}'"),
-            )
-        });
+            ),
+            // runner.finite_float(): a --json caller gets a failure document for it
+            Some(v) if !v.is_finite() => {
+                let msg = format!(
+                    "--keyframe-window: {} is not a finite number",
+                    ffskill::py::repr(w)
+                );
+                if a.json {
+                    Failure {
+                        kind: "input",
+                        message: msg,
+                        hint: None,
+                        reason: None,
+                        details: None,
+                    }
+                    .exit(true);
+                }
+                usage("probe", USAGE, &format!("argument {msg}"))
+            }
+            Some(_) => {}
+        }
+    }
+    // apply_common(): an option typed with nothing in it is refused, then a number outside its range
+    if a.field.as_deref().is_some_and(|f| f.trim().is_empty()) {
+        Failure {
+            kind: "input",
+            message: "--field is empty; give it a value, or leave the option out".into(),
+            hint: Some(
+                "print only this top-level field (e.g. duration) or dotted path (video.fps)".into(),
+            ),
+            reason: None,
+            details: None,
+        }
+        .exit(a.json);
+    }
+    if let Some(v) = a
+        .keyframe_window
+        .as_deref()
+        .and_then(ffskill::state::parse_py_float)
+        && v != 5.0
+        && (v < 0.0 || v > 1e6)
+    {
+        Failure {
+            kind: "input",
+            message: format!(
+                "--keyframe-window {} is outside what this option takes",
+                ffskill::py::g(v)
+            ),
+            hint: Some(
+                "--keyframes-near: seconds either side of each time to read (default 5)".into(),
+            ),
+            reason: None,
+            details: None,
+        }
+        .exit(a.json);
+    }
+    if a.keyframe_window.is_some() {
+        // read only with --keyframes-near, which is not ported: given alone it is refused, as probe.py does
         Failure { kind: "input",
                   message: "--keyframe-window was given, and it is only read with --keyframes-near: add --keyframes-near, or leave --keyframe-window out".into(),
                   hint: Some("add --keyframes-near, or leave --keyframe-window out".into()), reason: None, details: None }.exit(a.json);

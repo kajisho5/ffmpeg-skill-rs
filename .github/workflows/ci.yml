@@ -27,7 +27,7 @@ jobs:
           repository: kajisho5/ffmpeg-skill
           # The reference is a fixed release, not main: a fix merged there changes what the ports
           # must match, and is brought in by the PR that ports it, which also moves this tag.
-          ref: v4.40.40
+          ref: v4.40.43
           path: reference
       # The reference's argparse wording changes between Python versions (the quoting of choices,
       # which strings count as a negative number), so the Python side runs on the version the
@@ -37,6 +37,9 @@ jobs:
           python-version: "3.11"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - run: cargo fmt --check
+      # src/helps.rs is every option's help as the reference's parsers hold it (the ranges and the
+      # hints apply_common() reads): generated, and current with the reference
+      - run: python3 tests/gen_helps.py --py reference --check
       - run: cargo clippy --release -- -D warnings
       - run: cargo build --release
       - name: compare this shard's tools

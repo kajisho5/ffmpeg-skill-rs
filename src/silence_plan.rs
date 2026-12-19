@@ -522,19 +522,3 @@ pub fn join_from_source(
     cmd.push(dst.to_string());
     run_ffmpeg(cmd, true);
 }
-
-/// json.dumps(v, indent=2): the pretty form with every non-ASCII character escaped.
-pub fn dumps_ascii(v: &Value) -> String {
-    let mut out = String::new();
-    for ch in crate::pretty(v).chars() {
-        if (ch as u32) < 0x80 {
-            out.push(ch);
-        } else {
-            let mut buf = [0u16; 2];
-            for u in ch.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{u:04x}"));
-            }
-        }
-    }
-    out
-}

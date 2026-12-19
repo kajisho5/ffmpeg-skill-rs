@@ -1138,6 +1138,20 @@ pub fn time_arg(value: &str, flag: &str, fps: Option<f64>) -> f64 {
 pub fn time_arg_in(value: &str, flag: &str, fps: Option<f64>, source: Option<&Value>) -> f64 {
     match parse_time(value, fps) {
         Ok(t) => {
+            // a point or a length is not before the start; an offset reads its sign first
+            if t < 0.0 {
+                crate::state::die(format!(
+                    "{flag} {} is negative: a time or a length here is 0 or more",
+                    crate::py::repr(value)
+                ));
+            }
+            // 1e308 s overflowed a frame count
+            if t.abs() > 2f64.powi(53) / 1000.0 {
+                crate::state::die(format!(
+                    "{flag} {} is past 9007199254740 s, where a time is no longer held to the millisecond",
+                    crate::py::repr(value)
+                ));
+            }
             remember_smpte_hint(value, flag, fps, t, source);
             t
         }
@@ -1149,6 +1163,48 @@ pub fn time_arg_in(value: &str, flag: &str, fps: Option<f64>, source: Option<&Va
             crate::py::repr(value)
         )),
     }
+}
+
+/// decision.whole_numbers(text, sep, count, signed): `count` whole numbers written plainly and
+/// split by `sep` (16:9, 4x3, -20,10), or None: no sign (but a leading '-' when `signed`), space or
+/// underscore. A number past i128 is held at +-10^30, as py_int_clamped() holds it.
+pub fn whole_numbers(text: &str, sep: char, count: usize, signed: bool) -> Option<Vec<i128>> {
+    let parts: Vec<&str> = text.split(sep).collect();
+    if parts.len() != count {
+        return None;
+    }
+    parts
+        .iter()
+        .map(|p| {
+            let digits = if signed {
+                p.strip_prefix('-').unwrap_or(p)
+            } else {
+                p
+            };
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            crate::py::py_int_clamped(p)
+        })
+        .collect()
+}
+
+/// decision.signed_time_arg(value, flag, fps): time_arg() for an offset that may be negative: one
+/// leading '-'/'+' is the sign and the rest is an ordinary time.
+pub fn signed_time_arg(value: &str, flag: &str, fps: Option<f64>) -> f64 {
+    let t = crate::analysis::py_strip(value);
+    let (sign, rest) = match t.chars().next() {
+        Some('-') => (-1.0, crate::analysis::py_strip(&t[1..])),
+        Some('+') => (1.0, crate::analysis::py_strip(&t[1..])),
+        _ => (1.0, t),
+    };
+    if rest.is_empty() {
+        crate::state::die(format!(
+            "{flag} {}: not a time (use seconds, mm:ss, hh:mm:ss.ms, or hh:mm:ss:ff)",
+            crate::py::repr(value)
+        ));
+    }
+    sign * time_arg(rest, flag, fps)
 }
 
 /// emit.file_origin(meta): the container's start time, else its earliest stream's.
@@ -1952,5 +2008,16 @@ pub fn x264_args_untagged(crf: i64, preset: &str) -> Vec<String> {
     match st().codec.clone() {
         Some(c) if c != "h264" => encoder_args_keep(&c, crf, preset, &Value::Null, false),
         _ => x264_raw_untagged(crf, preset),
+    }
+}
+
+/// decision.number(value, spec): `text`, a number formatted for an option, with no negative zero:
+/// a "-" before digits that are all 0 (above the exponent) is written as `zero`, the format of 0.0.
+pub fn no_negative_zero(text: String, zero: &str) -> String {
+    let mantissa = text.split('e').next().unwrap_or("");
+    if text.starts_with('-') && !mantissa.bytes().any(|b| (b'1'..=b'9').contains(&b)) {
+        zero.to_string()
+    } else {
+        text
     }
 }

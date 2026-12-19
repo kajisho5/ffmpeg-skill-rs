@@ -33,9 +33,7 @@ use ffskill::runner::{
     check_existing_output, check_output_path, make_temp_dir, realpath, refuse_env,
     refuse_output_is_input, refuse_unwritten_output, remove_temp_dir, require_tool, same_file,
 };
-use ffskill::silence_plan::{
-    dumps_ascii, is_audio_output, join_from_source, os_path_join, own_end,
-};
+use ffskill::silence_plan::{is_audio_output, join_from_source, os_path_join, own_end};
 use ffskill::state::{die, die_with, info, not_ported, parse_py_float, refuse, st, warn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -460,7 +458,7 @@ fn write_time_map(path: &str, tm: &TimeMap) {
         }
         rows.join("\n") + "\n"
     } else {
-        dumps_ascii(&tm.json()) + "\n"
+        ffskill::pretty(&tm.json()) + "\n"
     };
     write_staged(path, &text);
 }
@@ -783,7 +781,7 @@ fn write_auditions(
                     .collect::<Vec<_>>()
             ),
         );
-        write_staged(index, &(dumps_ascii(&Value::Object(full)) + "\n"));
+        write_staged(index, &(ffskill::pretty(&Value::Object(full)) + "\n"));
         info(&format!(
             "wrote {} audition clip(s) and {index}",
             cuts.len()

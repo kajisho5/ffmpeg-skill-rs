@@ -338,16 +338,11 @@ fn parse_inner(
     pos_name: &str,
     required: &[&str],
 ) -> Parsed {
+    // every spelling of an option with more than one long one (typed_spellings() reads them)
     st().long_aliases = opts
         .iter()
-        .map(|o| {
-            o.names
-                .iter()
-                .filter(|n| n.starts_with("--"))
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-        })
-        .filter(|l| l.len() > 1)
+        .filter(|o| o.names.iter().filter(|n| n.starts_with("--")).count() > 1)
+        .map(|o| o.names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
         .collect();
     let argv: Vec<String> = std::env::args().skip(1).collect();
     // emit.neutralize() rewrites such an argument wherever a message quotes it
@@ -380,6 +375,9 @@ fn parse_inner(
                 .map(move |n| (*n, o))
         })
         .collect();
+    // runner.add_common(): a parser with a */+ positional parses intermixed, so a list of files
+    // with an option between them is one list (`sync a b --json c`), but not after `--`
+    let intermixed = matches!(positional, 2 | 3 | 5) && !argv.iter().any(|a| a == "--");
     let mut i = 0;
     let mut only_positional = false;
     // positional == 3: the runs of positionals, each closed by the option after it; 4: an
@@ -408,9 +406,11 @@ fn parse_inner(
             i += 1;
             continue;
         }
-        chunk_open = false;
-        if !inputs.is_empty() {
-            run_closed = true;
+        if !intermixed {
+            chunk_open = false;
+            if !inputs.is_empty() {
+                run_closed = true;
+            }
         }
         if a == "-h" || a == "--help" {
             println!("usage: {tool} [-h] [options] input");
@@ -705,6 +705,37 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
     // every number inside the range its help states
     let typed: Vec<&str> = argv.iter().map(|x| x.split('=').next().unwrap()).collect();
     for o in opts {
+        // the help ffmpeg-skill's parser has (src/helps.rs, generated), else the port's own
+        let text = match o.names.iter().find_map(|n| crate::helps::help(tool, n)) {
+            Some(h) => h.to_string(),
+            None if o.ty == Ty::Fps => format!("{} (0.0005..1000000)", o.help),
+            None => o.help.to_string(),
+        };
+        // an option typed with nothing in it (`--end ""`, an unset shell variable) is refused, not
+        // read as not given, unless its help says what empty means
+        let blank = match p.get(o.dest) {
+            Val::Str(s) => s.trim().is_empty(),
+            Val::List(l) => l.iter().any(|s| s.trim().is_empty()),
+            _ => false,
+        };
+        let is_default =
+            matches!((&o.default, p.get(o.dest)), (Val::Str(a), Val::Str(b)) if a == b);
+        if blank && !is_default && !text.contains("empty") && p.given.contains(&o.dest) {
+            let flag = o
+                .names
+                .iter()
+                .find(|n| typed.contains(n))
+                .unwrap_or(&o.names[0]);
+            let hint = text.replace("%%", "%");
+            die_with(
+                "input",
+                format!("{flag} is empty; give it a value, or leave the option out"),
+                DieOpts {
+                    hint: if hint.is_empty() { None } else { Some(hint) },
+                    ..Default::default()
+                },
+            );
+        }
         if !matches!(o.ty, Ty::Int | Ty::Float | Ty::Fps)
             || o.dest == "timeout"
             || o.dest == "length_samples"
@@ -721,25 +752,22 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
         if same_as_default {
             continue;
         }
-        let text = if o.ty == Ty::Fps {
-            format!("{} (> 0)", o.help)
-        } else {
-            o.help.to_string()
-        };
         let span = help_span(&text);
         let outside = match &span {
             Some((_, None)) => !(x > 0.0 && x <= 1e6),
             Some((_, Some((lo, hi)))) => !(*lo <= x && x <= *hi),
             None => {
-                x.abs() > 1e6
-                    || (x < 0.0
-                        && !(text.contains("dB")
-                            || text.contains("degree")
-                            || text.contains("stops")
-                            || text
-                                .as_bytes()
-                                .windows(2)
-                                .any(|w| w[0] == b'-' && w[1].is_ascii_digit())))
+                // runner.taken_range(): up to a million either side when the help names a
+                // negative, else from 0 (a NaN is outside both)
+                let negative = text.contains("dB")
+                    || text.contains("degree")
+                    || text.contains("stops")
+                    || text
+                        .as_bytes()
+                        .windows(2)
+                        .any(|w| w[0] == b'-' && w[1].is_ascii_digit());
+                let low = if negative { -1e6 } else { 0.0 };
+                x.is_nan() || x < low || x > 1e6
             }
         };
         if outside {
