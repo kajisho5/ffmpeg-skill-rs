@@ -9,7 +9,7 @@ code, the whole document (or the text printed without --json), every stderr line
 every file left (a report's own folder, and verify's step times, masked).
 For the writing tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere, background,
 speedramp, freeze, redact, stabilize, insert, crop, grid, sequence, loudness, metadata, loop, broll,
-sync, multicam, waveform, color, fit, export, join, audio, silence, graphics, overlay) a case compares the exit code, the
+sync, multicam, waveform, color, fit, export, join, audio, silence, graphics, overlay, caption) a case compares the exit code, the
 whole result or failure document (the run's folder, file mtimes, the ffmpeg path, pids and temporary
 names masked), what the tool says on stderr (wrote/error/hint/warning lines), the decoded output
 (each of `outputs` too), the files left in the folder and the text of an .edl/.json side file the
@@ -761,6 +761,7 @@ TOOL_EXTRA = {
     "export": ["--preset", "x"],
     "graphics": ["--template", "title", "--title", "Hi"],
     "overlay": ["--text", "Hi"],
+    "caption": ["WRITE:cues.txt=0-0.8 Hello there\n0.8-1.6 Second line", "--text", "cues.txt"],
 }
 
 # background makes its clip from ffmpeg's own sources: no input, its own cases
@@ -1137,6 +1138,223 @@ OVERLAY_CASES = [
     ("a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", "--image", "@still.png", "--dry-run"]),
     ("a dry run of a missing input, --platform", ["MISSING.mp4", "-o", "OUT.mp4", "--text", "Hi", "--platform", "tiktok", "--dry-run"]),
     ("--ima shortened", _O + ["--ima", "@still.png"]),
+]
+
+# caption burns or muxes subtitles: what every writing tool is asked (with a two-cue --text file),
+# then each subtitle source (SRT, WebVTT, ASS, a cue file), the layout, the style, the generated
+# ASS (--animate, --karaoke) and --mode mux, with their options' edge values
+_K = ["@sdr.mp4", "-o", "OUT.mp4"]
+_SRT = ("WRITE:a.srt=1\n00:00:00,000 --> 00:00:00,900\nHello <i>world</i>, a line long enough that it has to be wrapped on a small frame\n\n"
+        "2\n00:00:01,000 --> 00:00:01,700\n<b>Second</b> {curly} cue\n")
+_PLAIN = "WRITE:p.srt=1\n00:00:00,000 --> 00:00:00,900\nHello world\n\n2\n00:00:01,000 --> 00:00:01,700\nSecond cue\n"
+_VTT = ("WRITE:b.vtt=WEBVTT\n\n00:00.000 --> 00:00.900 align:start\nhel<00:00:00.500><c> lo</c> there\n\nNOTE skip\n\n"
+        "00:01.000 --> 00:01.800\n<v Bob>Second</v>\n")
+_ASS_HEAD = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 320\nPlayResY: 240\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, "
+             "PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, "
+             "Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,DejaVu Sans,20,"
+             "&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\n"
+             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+_ASS = ("WRITE:c.ass=" + _ASS_HEAD + "Dialogue: 0,0:00:00.00,0:00:00.90,Default,,0,0,0,,{\\an8}Hello ASS\n"
+        "Dialogue: 0,0:00:01.00,bad,Default,,0,0,0,,Broken\nDialogue: 0,0:00:01.20,0:00:01.90,Default,,0,0,0,,Second\\Nline\n")
+_WORDS = 'WRITE:p.json={"segments": [{"words": [{"word": "Hello", "start": 0.1, "end": 0.4}, {"word": "world", "start": "0.5", "end": 0.8}]}]}'
+_CB = 'WRITE:brand.json={"colors": {"primary": "C03028", "text": "EEEEEE"}, "caption": {"size": 30, "box": true, "karaoke": true}, "font_file": "font.ttf"}'
+CAPTION_CASES = [
+    ("--srt", _K + [_SRT, "--srt", "a.srt"]),
+    ("--srt without a change", _K + [_PLAIN, "--srt", "p.srt", "--min-duration", "0"]),
+    ("--srt a WebVTT file", _K + [_VTT, "--srt", "b.vtt"]),
+    ("--srt a timing without hours", _K + ["WRITE:h.srt=1\n00:00,000 --> 00:01,000\nHi\n", "--srt", "h.srt"]),
+    ("--srt a timing in full-width digits", _K + ["WRITE:h.srt=1\n\uff10:00:00,000 --> 00:00:01,000\nHi\n", "--srt", "h.srt"]),
+    ("--srt cues without blank lines", _K + ["WRITE:h.srt=1\n00:00:00,000 --> 00:00:00,500\nOne\n2\n00:00:00,500 --> 00:00:01,000\nTwo\n",
+                                            "--srt", "h.srt"]),
+    ("--srt an unreadable timing", _K + ["WRITE:h.srt=1\n00:00:00,000 --> soon\nHi\n", "--srt", "h.srt"]),
+    ("--srt with no cues", _K + ["WRITE:h.srt=just text\n", "--srt", "h.srt"]),
+    ("--srt only blank cues", _K + ["WRITE:h.srt=1\n00:00:00,000 --> 00:00:01,000\n<i></i>\n", "--srt", "h.srt"]),
+    ("--srt every cue after the end", _K + ["WRITE:h.srt=1\n00:00:05,000 --> 00:00:06,000\nLate\n", "--srt", "h.srt"]),
+    ("--srt some cues after the end", _K + ["WRITE:h.srt=1\n00:00:00,000 --> 00:00:01,000\nIn\n\n2\n00:00:05,000 --> 00:00:06,000\nLate\n",
+                                           "--srt", "h.srt"]),
+    ("--srt missing", _K + ["--srt", "nothere.srt"]),
+    ("--srt a folder", _K + ["--srt", "ADIR"]),
+    ("--srt FILE:LANG on a burn", _K + [_PLAIN, "--srt", "p.srt:en"]),
+    ("--srt a bad language suffix", _K + [_PLAIN, "--srt", "p.srt:english"]),
+    ("--srt twice on a burn", _K + [_PLAIN, _SRT, "--srt", "p.srt", "--srt", "a.srt"]),
+    ("--ass", _K + [_ASS, "--ass", "c.ass"]),
+    ("--ass --offset", _K + [_ASS, "--ass", "c.ass", "--offset", "0.3"]),
+    ("--ass --offset, a dry run", _K + [_ASS, "--ass", "c.ass", "--offset", "-0.2", "--dry-run"]),
+    ("--ass --animate", _K + [_ASS, "--ass", "c.ass", "--animate", "pop"]),
+    ("--ass --karaoke", _K + [_ASS, "--ass", "c.ass", "--karaoke"]),
+    ("--ass --fit-size-scope cue", _K + [_ASS, "--ass", "c.ass", "--fit-size-scope", "cue"]),
+    ("--ass without dialogue", _K + ["WRITE:c.ass=" + _ASS_HEAD, "--ass", "c.ass"]),
+    ("--ass missing", _K + ["--ass", "nothere.ass"]),
+    ("--ass with --fonts-dir", _K + [_ASS, "--ass", "c.ass", "COPY:font.ttf", "--fonts-dir", "."]),
+    ("--text", _K + ["WRITE:t.txt=0:00-0:01 Hello there\n00:00:01.000 --> 00:00:01.800 Two | lines\n\nAuto timed", "--text", "t.txt"]),
+    ("--text --auto-seconds --gap", _K + ["WRITE:t.txt=One\nTwo\nThree", "--text", "t.txt", "--auto-seconds", "0.5", "--gap", "0.1"]),
+    ("--text --auto-seconds 0", _K + ["WRITE:t.txt=One", "--text", "t.txt", "--auto-seconds", "0"]),
+    ("--text --auto-seconds -1", _K + ["WRITE:t.txt=One", "--text", "t.txt", "--auto-seconds", "-1"]),
+    ("--text --auto-seconds nan", _K + ["WRITE:t.txt=One", "--text", "t.txt", "--auto-seconds", "nan"]),
+    ("--text --auto-seconds 1e9", _K + ["WRITE:t.txt=One", "--text", "t.txt", "--auto-seconds", "1e9"]),
+    ("--text --gap -1", _K + ["WRITE:t.txt=One\nTwo", "--text", "t.txt", "--gap", "-1"]),
+    ("--text --gap 1e7", _K + ["WRITE:t.txt=One\nTwo", "--text", "t.txt", "--gap", "1e7"]),
+    ("--text SMPTE times at the input's rate", _K + ["WRITE:t.txt=00:00:00:15 --> 00:00:01:00 SMPTE cue", "--text", "t.txt"]),
+    ("--text SMPTE times --fps 25", _K + ["WRITE:t.txt=00:00:00:15 --> 00:00:01:00 SMPTE cue", "--text", "t.txt", "--fps", "25"]),
+    ("--text SMPTE times --fps 0", _K + ["WRITE:t.txt=00:00:00:15 --> 00:00:01:00 SMPTE cue", "--text", "t.txt", "--fps", "0"]),
+    ("--text SMPTE times --fps -1", _K + ["WRITE:t.txt=00:00:00:15 --> 00:00:01:00 SMPTE cue", "--text", "t.txt", "--fps", "-1"]),
+    ("--text SMPTE times --fps nan", _K + ["WRITE:t.txt=00:00:00:15 --> 00:00:01:00 SMPTE cue", "--text", "t.txt", "--fps", "nan"]),
+    ("--text drop-frame at 30 fps", _K + ["WRITE:t.txt=00:00:00;02 --> 00:00:01;00 Drop", "--text", "t.txt"]),
+    ("--text drop-frame @29.97", _K + ["WRITE:t.txt=00:00:00;02@29.97 --> 00:00:01;00@29.97 Drop", "--text", "t.txt"]),
+    ("--text drop-frame malformed", _K + ["WRITE:t.txt=00:00:00;0x --> 00:00:01;00 Drop", "--text", "t.txt"]),
+    ("--text a minute of 60", _K + ["WRITE:t.txt=0:60-1:10 Hey", "--text", "t.txt"]),
+    ("--text a broken time", _K + ["WRITE:t.txt=00:00:00.15.999-1 Hey", "--text", "t.txt"]),
+    ("--text an end before its start", _K + ["WRITE:t.txt=1-0.5 Back", "--text", "t.txt"]),
+    ("--text 'to' as a word and as a separator", _K + ["WRITE:t.txt=3 to 5 apples\n0:01 to 0:01.5 Hi", "--text", "t.txt"]),
+    ("--text a WebVTT file", _K + ["WRITE:t.txt=WEBVTT\n\n00:01.000 --> 00:02.000\nhi", "--text", "t.txt"]),
+    ("--text an SRT file", _K + ["WRITE:t.txt=1\n00:00:00,000 --> 00:00:01,000\nhi", "--text", "t.txt"]),
+    ("--text a short timing line", _K + ["WRITE:t.txt=00:01.000 --> 00:02.000\nhi", "--text", "t.txt"]),
+    ("--text an ASS file", _K + ["WRITE:t.txt=[Script Info]\nx", "--text", "t.txt"]),
+    ("--text a JSON document", _K + ['WRITE:t.txt=[{"a": 1}]', "--text", "t.txt"]),
+    ("--text empty", _K + ["WRITE:t.txt=\n\n", "--text", "t.txt"]),
+    ("--text with braces", _K + ["WRITE:t.txt=0-1 Use {curly} braces \\\\N here", "--text", "t.txt"]),
+    ("--text --write-srt", _K + ["WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--write-srt", "mine.srt"]),
+    ("--text --write-srt over an input", _K + ["WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--write-srt", "t.txt"]),
+    ("--text --write-srt and --write-ass one file", _K + ["WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--write-srt", "s.x",
+                                                          "--write-ass", "s.x", "--animate", "fade"]),
+    ("--text with no input", ["WRITE:t.txt=0-1 Hi\n1-2 There", "--text", "t.txt", "NOJSON"]),
+    ("--text with no input --platform tiktok", ["WRITE:t.txt=0-1 Hi there, a long caption for a narrow frame", "--text", "t.txt",
+                                                 "--platform", "tiktok"]),
+    ("--text with no input, a dry run", ["WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--dry-run"]),
+    ("--srt with no input", [_PLAIN, "--srt", "p.srt"]),
+    ("no subtitle source", _K),
+    ("--offset 0.5", _K + [_PLAIN, "--srt", "p.srt", "--offset", "0.5"]),
+    ("--offset -0:00:01", _K + [_PLAIN, "--srt", "p.srt", "--offset", "-0:00:01"]),
+    ("--offset=-0.5", _K + [_PLAIN, "--srt", "p.srt", "--offset=-0.5"]),
+    ("--offset -", _K + [_PLAIN, "--srt", "p.srt", "--offset=-"]),
+    ("--offset bogus", _K + [_PLAIN, "--srt", "p.srt", "--offset", "soon"]),
+    ("--offset nan", _K + [_PLAIN, "--srt", "p.srt", "--offset", "nan"]),
+    ("--offset 99", _K + [_PLAIN, "--srt", "p.srt", "--offset", "99"]),
+    ("--offset -99 with --text", _K + ["WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--offset", "-99"]),
+    ("--offset 1e308", _K + [_PLAIN, "--srt", "p.srt", "--offset", "1e308"]),
+    ("--max-lines 1", _K + [_SRT, "--srt", "a.srt", "--max-lines", "1", "--size", "30"]),
+    ("--max-lines 0", _K + [_SRT, "--srt", "a.srt", "--max-lines", "0"]),
+    ("--max-lines -1", _K + [_SRT, "--srt", "a.srt", "--max-lines", "-1"]),
+    ("--max-lines 99999999", _K + [_SRT, "--srt", "a.srt", "--max-lines", "99999999"]),
+    ("--min-duration 0", _K + [_PLAIN, "--srt", "p.srt", "--min-duration", "0"]),
+    ("--min-duration 1e5", _K + [_PLAIN, "--srt", "p.srt", "--min-duration", "1e5"]),
+    ("--min-duration -1", _K + [_PLAIN, "--srt", "p.srt", "--min-duration", "-1"]),
+    ("--min-duration nan", _K + [_PLAIN, "--srt", "p.srt", "--min-duration", "nan"]),
+    ("--wrap measured", _K + [_SRT, "--srt", "a.srt", "--wrap", "measured"]),
+    ("--size 40", _K + [_SRT, "--srt", "a.srt", "--size", "40"]),
+    ("--size 1", _K + [_SRT, "--srt", "a.srt", "--size", "1"]),
+    ("--size 0", _K + [_SRT, "--srt", "a.srt", "--size", "0"]),
+    ("--size -1", _K + [_SRT, "--srt", "a.srt", "--size", "-1"]),
+    ("--size 2001", _K + [_SRT, "--srt", "a.srt", "--size", "2001"]),
+    ("--font-size 2000", _K + [_PLAIN, "--srt", "p.srt", "--font-size", "2000"]),
+    ("--fit-size on --size 60", _K + [_SRT, "--srt", "a.srt", "--fit-size", "on", "--size", "60"]),
+    ("--fit-size off", _K + [_SRT, "--srt", "a.srt", "--fit-size", "off"]),
+    ("--fit-size on --min-size 20", _K + [_SRT, "--srt", "a.srt", "--fit-size", "on", "--size", "60", "--min-size", "20"]),
+    ("--min-size 0", _K + [_SRT, "--srt", "a.srt", "--min-size", "0"]),
+    ("--min-size above --size", _K + [_SRT, "--srt", "a.srt", "--min-size", "30"]),
+    ("--fit-size-scope cue on the SRT burn", _K + [_SRT, "--srt", "a.srt", "--fit-size-scope", "cue"]),
+    ("--fit-size-scope cue --animate fade", _K + [_SRT, "--srt", "a.srt", "--fit-size-scope", "cue", "--fit-size", "on", "--size", "60",
+                                                  "--animate", "fade"]),
+    ("--color --outline-color --outline --shadow", _K + [_PLAIN, "--srt", "p.srt", "--color", "#ff0000", "--outline-color", "0x00ff00",
+                                                         "--outline", "3", "--shadow", "1.5"]),
+    ("--color red", _K + [_PLAIN, "--srt", "p.srt", "--color", "red"]),
+    ("--outline 0", _K + [_PLAIN, "--srt", "p.srt", "--outline", "0"]),
+    ("--outline -1", _K + [_PLAIN, "--srt", "p.srt", "--outline", "-1"]),
+    ("--outline nan", _K + [_PLAIN, "--srt", "p.srt", "--outline", "nan"]),
+    ("--shadow 1e7", _K + [_PLAIN, "--srt", "p.srt", "--shadow", "1e7"]),
+    ("--bold --box", _K + [_PLAIN, "--srt", "p.srt", "--bold", "--box"]),
+    ("--position top", _K + [_PLAIN, "--srt", "p.srt", "--position", "top"]),
+    ("--position center", _K + [_PLAIN, "--srt", "p.srt", "--position", "center"]),
+    ("--position top-right", _K + [_PLAIN, "--srt", "p.srt", "--position", "top-right"]),
+    ("--position bottom-left", _K + [_PLAIN, "--srt", "p.srt", "--position", "bottom-left"]),
+    ("--position bogus", _K + [_PLAIN, "--srt", "p.srt", "--position", "middle"]),
+    ("--margin 0", _K + [_PLAIN, "--srt", "p.srt", "--margin", "0"]),
+    ("--margin -1", _K + [_PLAIN, "--srt", "p.srt", "--margin", "-1"]),
+    ("--margin 99999", _K + [_PLAIN, "--srt", "p.srt", "--margin", "99999"]),
+    ("--platform tiktok", ["@vertical.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--platform", "tiktok"]),
+    ("--platform tiktok --animate pop --position top", ["@vertical.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--platform", "tiktok",
+                                                        "--animate", "pop", "--position", "top"]),
+    ("--platform youtube-shorts --margin 10", ["@vertical.mp4", "-o", "OUT.mp4", _PLAIN, "--srt", "p.srt", "--platform", "youtube-shorts",
+                                               "--margin", "10"]),
+    ("--platform podcast", _K + [_PLAIN, "--srt", "p.srt", "--platform", "podcast"]),
+    ("--font a family that is not installed", _K + [_PLAIN, "--srt", "p.srt", "--font", "Nonexistent Family", "NONDET"]),
+    ("--font with commas and colons", _K + [_PLAIN, "--srt", "p.srt", "--font", "DejaVu, Sans:x"]),
+    ("--fonts-dir with the face", _K + [_PLAIN, "--srt", "p.srt", "COPY:font.ttf", "--fonts-dir", ".", "--bold"]),
+    ("--fonts-dir without the face", _K + [_PLAIN, "--srt", "p.srt", "COPY:font.ttf", "--fonts-dir", ".", "--font", "Other"]),
+    ("--fonts-dir in another style", _K + [_PLAIN, "--srt", "p.srt", "COPY:font.ttf", "--fonts-dir", "."]),
+    ("--brand", _K + [_PLAIN, "--srt", "p.srt", "COPY:font.ttf", _CB, "--brand", "brand.json"]),
+    ("--brand with --mode mux", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "COPY:font.ttf", _CB, "--brand", "brand.json",
+                                 "--mode", "mux"]),
+    ("--brand with a font file that is not a font", _K + [_PLAIN, "--srt", "p.srt", "WRITE:font.ttf=hi", _CB, "--brand", "brand.json"]),
+    ("--brand missing", _K + [_PLAIN, "--srt", "p.srt", "--brand", "nobrand.json"]),
+    ("--brand caption style", _K + [_PLAIN, "--srt", "p.srt",
+                                    'WRITE:b.json={"styles": {"caption": {"colour": "#112233", "position": "top", "animate": "slide", "bold": true}}, "lang": "en"}',
+                                    "--brand", "b.json"]),
+    ("--language en", _K + [_SRT, "--srt", "a.srt", "--language", "en"]),
+    ("--lang pt_BR", _K + [_PLAIN, "--srt", "p.srt", "--lang", "pt_BR"]),
+    ("--lang bogus", _K + [_PLAIN, "--srt", "p.srt", "--lang", "english"]),
+    ("--emoji none --emoji-assets missing", _K + [_PLAIN, "--srt", "p.srt", "--emoji", "none", "--emoji-assets", "nodir"]),
+    ("--emoji-scale 0", _K + [_PLAIN, "--srt", "p.srt", "--emoji-scale", "0"]),
+    ("--emoji-max -1", _K + [_PLAIN, "--srt", "p.srt", "--emoji-max", "-1"]),
+    ("--animate fade", _K + [_SRT, "--srt", "a.srt", "--animate", "fade"]),
+    ("--animate pop", _K + [_SRT, "--srt", "a.srt", "--animate", "pop"]),
+    ("--animate slide --position top-left", _K + [_SRT, "--srt", "a.srt", "--animate", "slide", "--position", "top-left"]),
+    ("--animate none", _K + [_PLAIN, "--srt", "p.srt", "--animate", "none"]),
+    ("--animate --write-ass", _K + [_PLAIN, "--srt", "p.srt", "--animate", "fade", "--write-ass", "mine.ass"]),
+    ("--write-ass without --animate", _K + [_PLAIN, "--srt", "p.srt", "--write-ass", "mine.ass"]),
+    ("--karaoke", _K + [_SRT, "--srt", "a.srt", "--karaoke"]),
+    ("--karaoke --karaoke-timing even", _K + [_SRT, "--srt", "a.srt", "--karaoke", "--karaoke-timing", "even"]),
+    ("--karaoke with word timings", _K + [_PLAIN, _WORDS, "--srt", "p.srt", "--karaoke"]),
+    ("--karaoke with word timings --offset", _K + [_PLAIN, _WORDS, "--srt", "p.srt", "--karaoke", "--offset", "0.2"]),
+    ("--karaoke on a clip with no sound", ["@noaudio.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--karaoke"]),
+    ("--karaoke --karaoke-style word", _K + [_SRT, "--srt", "a.srt", "--karaoke", "--karaoke-style", "word", "--animate", "pop"]),
+    ("--karaoke --karaoke-style word with word timings", _K + [_PLAIN, _WORDS, "--srt", "p.srt", "--karaoke", "--karaoke-style", "word",
+                                                               "--animate", "slide", "--upcoming-color", "808080", "--karaoke-scale", "130"]),
+    ("--karaoke --highlight-color", _K + [_PLAIN, "--srt", "p.srt", "--karaoke", "--highlight-color", "00FF00"]),
+    ("--karaoke-scale 0", _K + [_PLAIN, "--srt", "p.srt", "--karaoke", "--karaoke-style", "word", "--karaoke-scale", "0"]),
+    ("--karaoke-scale -5", _K + [_PLAIN, "--srt", "p.srt", "--karaoke", "--karaoke-style", "word", "--karaoke-scale", "-5"]),
+    ("--karaoke-scale nan", _K + [_PLAIN, "--srt", "p.srt", "--karaoke", "--karaoke-style", "word", "--karaoke-scale", "nan"]),
+    ("--karaoke-scale without word style", _K + [_PLAIN, "--srt", "p.srt", "--karaoke", "--karaoke-scale", "120"]),
+    ("--highlight-color without --karaoke", _K + [_PLAIN, "--srt", "p.srt", "--highlight-color", "00FF00"]),
+    ("--engine without --transcribe", _K + [_PLAIN, "--srt", "p.srt", "--engine", "auto"]),
+    ("--default-track on a burn", _K + [_PLAIN, "--srt", "p.srt", "--default-track", "en"]),
+    ("--mode mux into .mkv", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "--mode", "mux"]),
+    ("--mode mux into .mp4 --language", _K + [_PLAIN, "--srt", "p.srt", "--mode", "mux", "--language", "ja", "--track-title", "Nihongo"]),
+    ("--mode mux, two tracks --default-track", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, _VTT, "--srt", "p.srt:en", "--srt", "b.vtt:pt-BR",
+                                                "--mode", "mux", "--default-track", "pt-BR", "--track-title", "English"]),
+    ("--mode mux, two tracks into .mp4", _K + [_PLAIN, _VTT, "--srt", "p.srt:en", "--srt", "b.vtt:xx", "--mode", "mux"]),
+    ("--mode mux --offset, two tracks", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, _VTT, "--srt", "p.srt:en", "--srt", "b.vtt:fr", "--mode", "mux",
+                                         "--offset", "0.3"]),
+    ("--mode mux --offset past every cue", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "--mode", "mux", "--offset", "-9"]),
+    ("--mode mux, a duplicate language", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, _VTT, "--srt", "p.srt:en", "--srt", "b.vtt:en", "--mode", "mux"]),
+    ("--mode mux, a missing second track", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt:en", "--srt", "no.srt:fr", "--mode", "mux"]),
+    ("--mode mux --default-track not tagged", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt:en", "--mode", "mux", "--default-track", "fr"]),
+    ("--mode mux, too many titles", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "--mode", "mux", "--track-title", "A",
+                                     "--track-title", "B"]),
+    ("--mode mux into .webm", ["@sdr.mp4", "-o", "OUT.webm", _PLAIN, "--srt", "p.srt", "--mode", "mux"]),
+    ("--mode mux into .mov", ["@sdr.mp4", "-o", "OUT.mov", _PLAIN, "--srt", "p.srt", "--mode", "mux"]),
+    ("--mode mux into .avi", ["@sdr.mp4", "-o", "OUT.avi", _PLAIN, "--srt", "p.srt", "--mode", "mux"]),
+    ("--mode mux over a subtitle track", ["@subs.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt:fr", "--mode", "mux", "--default-track", "fr"]),
+    ("--mode mux --text", ["@sdr.mp4", "-o", "OUT.mkv", "WRITE:t.txt=0-1 Hi\n1-1.5 There", "--text", "t.txt", "--mode", "mux"]),
+    ("--mode mux --ass", ["@sdr.mp4", "-o", "OUT.mkv", _ASS, "--ass", "c.ass", "--mode", "mux"]),
+    ("--mode mux --animate", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "--mode", "mux", "--animate", "fade"]),
+    ("--mode mux --max-lines", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "--mode", "mux", "--max-lines", "3"]),
+    ("--mode mux --wrap measured", ["@sdr.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "--mode", "mux", "--wrap", "measured"]),
+    ("--mode mux --lang bogus", ["@sdr.mp4", "-o", "OUT.mkv", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--mode", "mux", "--lang", "en_US"]),
+    ("--mode mux, a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mkv", _PLAIN, "--srt", "p.srt", "--mode", "mux", "--dry-run"]),
+    ("a dry run of a missing input", ["MISSING.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--dry-run"]),
+    ("a dry run of a missing input --platform", ["MISSING.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--platform", "reels", "--dry-run"]),
+    ("a dry run of a missing input --animate", ["MISSING.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--animate", "pop", "--dry-run"]),
+    ("a dry run, an existing sidecar", _K + [_PLAIN, "WRITE:out.ass=old", "--srt", "p.srt", "--animate", "pop", "--dry-run", "--no-overwrite"]),
+    ("an existing sidecar without --overwrite", _K + ["WRITE:t.txt=0-1 Hi", "WRITE:out.srt=old", "--text", "t.txt", "--no-overwrite"]),
+    ("--audio-stream 1 --karaoke", ["@twoaudio.mp4", "-o", "OUT.mp4", _PLAIN, "--srt", "p.srt", "--audio-stream", "1", "--karaoke"]),
+    ("a rotated clip --animate", ["@rotated.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--animate", "slide"]),
+    ("non-square pixels --animate", ["@sar.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--animate", "fade"]),
+    ("a VFR clip --karaoke", ["@vfr.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--karaoke", "--karaoke-timing", "even"]),
+    ("a BT.601 clip --karaoke", ["@bt601.mp4", "-o", "OUT.mp4", _SRT, "--srt", "a.srt", "--karaoke", "--karaoke-timing", "even"]),
+    ("--off shortened", _K + [_PLAIN, "--srt", "p.srt", "--off", "0.2"]),
+    ("--fit ambiguous", _K + [_PLAIN, "--srt", "p.srt", "--fit", "on"]),
+    ("--la ambiguous", _K + [_PLAIN, "--srt", "p.srt", "--la", "en"]),
 ]
 
 # grid takes several inputs: its own cases (small cells keep the encodes short)
@@ -2832,6 +3050,12 @@ WRITE_REFUSED = {
                 ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--words", "w.json", "WRITE:w.json={}"],
                 ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--transcribe"],
                 ["@pauses.mp4", "-o", "OUT.mp4", "--sentence-min-silence", "0.3", "--words", "w.json", "WRITE:w.json={}"]],
+    "caption": [["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--plan", "OUT.json"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--hw"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "--transcribe"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 \u3053\u3093\u306b\u3061\u306f", "--text", "t.txt"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Caf\u00e9 \U0001f389", "--text", "t.txt"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Xin chao", "--text", "t.txt", "--lang", "vi"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
     "sync": [["@camA.mp4", "@camB.mp4", "--plan", "OUT.json"], ["@camA.mp4", "@camB.mp4", "--trim-second", "-o", "OUT.mp4", "--hw"]],
@@ -2848,7 +3072,7 @@ WRITE_REFUSED = {
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
                "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll",
                "sync", "multicam", "waveform", "color", "fit", "export",
-               "join", "audio", "silence", "graphics", "overlay")
+               "join", "audio", "silence", "graphics", "overlay", "caption")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -2877,7 +3101,7 @@ def make_write_fixtures(fx: Path) -> None:
     frames("oddframes", "-f lavfi -i testsrc2=s=161x121:r=10:d=0.3")
     frames("sarframes", "-f lavfi -i testsrc2=s=352x240:r=10:d=0.3 -vf setsar=10/11")
     frames("jpgframes", "-f lavfi -i testsrc2=s=160x120:r=10:d=0.3", "f_%04d.jpg")
-    # graphics.py and overlay.py --font-file: a font file of the machine's own, copied in
+    # graphics.py and overlay.py --font-file, caption.py --fonts-dir and a brand's font_file: a font file of the machine's own, copied in
     for font in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"):
         if os.path.isfile(font):
             shutil.copy(font, fx / "font.ttf")
@@ -3035,9 +3259,10 @@ def run_write_case(base, argv, d: Path, fx: Path):
     o["inputs_unchanged"] = all((d / n).read_bytes() == b for n, b in before.items()
                                 if not (out and n == out.name) and (d / n).is_file()) and all((d / n).exists() for n in before)
     o["files"] = sorted(p.name for p in d.iterdir())
-    # the text of a side file the run wrote itself (multicam's --edl and --write-project)
+    # the text of a side file the run wrote itself (multicam's --edl and --write-project, caption's
+    # .srt/.ass)
     o["sidecars"] = {p.name: _normalise(p.read_text(encoding="utf-8", errors="replace"), d) for p in d.iterdir()
-                     if p.is_file() and p.suffix in (".edl", ".json") and p.name not in before}
+                     if p.is_file() and p.suffix in (".edl", ".json", ".srt", ".ass") and p.name not in before}
     return o
 
 
@@ -3065,6 +3290,8 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
     elif tool in ("graphics", "overlay"):
         extra = TOOL_EXTRA[tool]
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES] + (GRAPHICS_CASES if tool == "graphics" else OVERLAY_CASES)
+    elif tool == "caption":
+        cases = [(n, a + TOOL_EXTRA[tool]) for n, a in COMMON_WRITE_CASES] + CAPTION_CASES
     else:
         extra = TOOL_EXTRA.get(tool, [])
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
