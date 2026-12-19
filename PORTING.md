@@ -80,6 +80,6 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `export` | 1119 | not started |
 | `audio` | 1233 | not started |
 | `batch` | 1416 | not started |
-| `cut` | 2227 | partial (one-span stream copy): 21 cases |
+| `cut` | 2227 | partial (`--smart`, `--snap beats`, `--words`/`--word-segments`, `--audition`, `--plan`, `--hw` refused): 223 cases |
 | `caption` | 2239 | not started |
 | `render` | 2878 | not started |

@@ -613,6 +613,8 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         Some(extra.remove(i).1)
     };
     let expect_streams = take(&mut extra, "expect_streams");
+    let stream_reference = take(&mut extra, "stream_reference");
+    let stream_windows = take(&mut extra, "stream_windows");
     let own: Vec<Value> = match take(&mut extra, "verification") {
         Some(Value::Array(a)) => a,
         _ => vec![],
@@ -625,11 +627,16 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     steps.extend(own.into_iter().filter(|s| s["step"] != "probe"));
     if probed && let Some(Value::Object(expect)) = expect_streams.as_ref().filter(|e| truthy(e)) {
         steps.push(stream_inventory_step(&meta, expect));
-        let present: Vec<&str> = ["video", "audio"]
+        let kept: Vec<&str> = ["video", "audio"]
             .into_iter()
             .filter(|k| expected_count(expect.get(*k).unwrap_or(&json!(0))) > 0)
-            .filter(|k| truthy(&meta[*k]))
             .collect();
+        if let Some(Value::Array(refs)) = &stream_reference
+            && kept.len() == 2
+        {
+            steps.push(stream_lengths_step(&meta, refs, stream_windows.as_ref()));
+        }
+        let present: Vec<&str> = kept.into_iter().filter(|k| truthy(&meta[*k])).collect();
         if !present.is_empty() {
             steps.push(decode_step(output, &meta, &present));
         }
@@ -686,6 +693,90 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     };
     println!("{}", pretty(&out));
     crate::state::remove_temp_dirs();
+}
+
+/// emit.stream_lengths_step(meta, references, windows=...): where the picture and the sound of
+/// the output end against each other, allowing the gap the inputs (inside `windows`) already had.
+fn stream_lengths_step(meta: &Value, references: &[Value], windows: Option<&Value>) -> Value {
+    const TOLERANCE: f64 = 0.25;
+    let kinds = ["video", "audio"];
+    let lengths: Vec<Option<f64>> = kinds
+        .iter()
+        .map(|k| crate::analysis::own_length(&meta[*k]))
+        .collect();
+    let mut step = json!({"step": "stream_lengths", "property": "stream_end",
+        "measured": {"video": lengths[0], "audio": lengths[1]},
+        "tolerance": TOLERANCE, "provenance": "input_premeasurement"});
+    let unknown: Vec<&str> = kinds
+        .iter()
+        .zip(&lengths)
+        .filter(|(_, l)| l.is_none())
+        .map(|(k, _)| *k)
+        .collect();
+    if !unknown.is_empty() {
+        step["ok"] = json!(false);
+        step["reason"] = json!(format!(
+            "not_measured: no length for the {} stream",
+            unknown.join(" and ")
+        ));
+        return step;
+    }
+    let mut allowed = [0.0f64; 2];
+    let mut unread_input = false;
+    let wins: Vec<(f64, f64)> = windows
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|w| Some((w[0].as_f64()?, w[1].as_f64()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    for r in references {
+        if !kinds.iter().all(|k| truthy(&r[*k])) {
+            continue;
+        }
+        let ends: Vec<Option<f64>> = kinds.iter().map(|k| stream_end(r, k)).collect();
+        if ends.iter().any(Option::is_none) {
+            unread_input = true;
+            continue;
+        }
+        let origin = crate::decision::file_origin(r);
+        let rel: Vec<f64> = ends.iter().map(|e| e.unwrap() - origin).collect();
+        let whole = vec![(0.0, rel[0].max(rel[1]))];
+        let spans = if wins.is_empty() { &whole } else { &wins };
+        for (s, e) in spans {
+            let inside: Vec<f64> = rel.iter().map(|x| s.max(e.min(*x))).collect();
+            let top = inside[0].max(inside[1]);
+            for k in 0..2 {
+                allowed[k] += top - inside[k];
+            }
+        }
+    }
+    let ends: Vec<f64> = kinds
+        .iter()
+        .map(|k| stream_end(meta, k).unwrap_or(f64::NAN))
+        .collect();
+    let last = ends[0].max(ends[1]);
+    let raw: Vec<f64> = ends.iter().map(|e| last - e).collect();
+    let short: Vec<&str> = (0..2)
+        .filter(|k| raw[*k] > allowed[*k] + TOLERANCE)
+        .map(|k| kinds[k])
+        .collect();
+    let r3 = |x: f64| crate::round_to(x, 3);
+    step["ends"] = json!({"video": r3(ends[0]), "audio": r3(ends[1])});
+    step["shortfall"] = json!({"video": r3(raw[0]), "audio": r3(raw[1])});
+    step["input_shortfall"] = json!({"video": r3(allowed[0]), "audio": r3(allowed[1])});
+    step["ok"] = json!(short.is_empty());
+    if !short.is_empty() && unread_input {
+        step["input_shortfall"] = Value::Null;
+        step["reason"] = json!(format!(
+            "not_measured: an input's stream length cannot be read, so whether the {} gap was already in the input is unknown",
+            short.join(" and ")
+        ));
+    } else if !short.is_empty() {
+        step["short"] = json!(short);
+    }
+    step
 }
 
 /// emit._expected_count(want): a count, or true/false for "at least one" / "none".

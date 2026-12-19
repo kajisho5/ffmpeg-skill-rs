@@ -8,7 +8,7 @@ For the analysis tools (cropdetect, scenes, check, look, report, verify) a case 
 code, the whole document (or the text printed without --json), every stderr line, and the bytes of
 every file left (a report's own folder, and verify's step times, masked).
 For the writing tools (deinterlace, denoise, proxy, reverse, pad, straighten, sphere, background,
-speedramp, freeze, redact, stabilize, insert, crop, grid, sequence, loudness, metadata, loop, broll)
+speedramp, freeze, redact, stabilize, insert, crop, grid, sequence, loudness, metadata, loop, broll, cut)
 a case compares the exit code, the whole result or failure document (the run's folder, file
 mtimes, the ffmpeg path, pids and temporary names masked), what the tool says on stderr
 (wrote/error/hint/warning lines), the decoded output (each of `outputs` too), and the files left
@@ -27,40 +27,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-
-
-def make_clip(path: Path) -> None:
-    """5 s, 1920x1080 at 30 fps, H.264 with a keyframe every second, AAC: a stream copy that starts
-    between keyframes keeps a pre-roll in an MP4 edit list, as a phone clip does."""
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=5",
-                    "-f", "lavfi", "-i", "sine=f=440:duration=5", "-c:v", "libx264", "-preset", "veryfast", "-g", "30",
-                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)], check=True)
-
-
-# (name, arguments after the tool name); IN is the clip, OUT a fresh output path in the case's folder
-CASES = [
-    ("a span inside the clip", ["IN", "--start", "1", "--end", "3.5", "-o", "OUT.mp4"]),
-    ("a span from 0", ["IN", "--start", "0", "--end", "2", "-o", "OUT.mp4"]),
-    ("a time as m:s", ["IN", "--start", "0:01", "--end", "0:02.5", "-o", "OUT.mp4"]),
-    ("an end past the input", ["IN", "--start", "1", "--end", "999", "-o", "OUT.mp4"]),
-    ("an end of 1e308", ["IN", "--start", "0", "--end", "1e308", "-o", "OUT.mp4"]),
-    ("into .mkv", ["IN", "--start", "1", "--end", "2", "-o", "OUT.mkv"]),
-    ("a negative start", ["IN", "--start", "-1", "--end", "2", "-o", "OUT.mp4"]),
-    ("an end before the start", ["IN", "--start", "3", "--end", "2", "-o", "OUT.mp4"]),
-    ("a zero-length span", ["IN", "--start", "1", "--end", "1", "-o", "OUT.mp4"]),
-    ("a span shorter than a frame", ["IN", "--start", "1", "--end", "1.01", "-o", "OUT.mp4"]),
-    ("a start past the input", ["IN", "--start", "50", "--end", "60", "-o", "OUT.mp4"]),
-    ("nan", ["IN", "--start", "nan", "--end", "2", "-o", "OUT.mp4"]),
-    ("inf", ["IN", "--start", "0", "--end", "inf", "-o", "OUT.mp4"]),
-    ("the output is the input", ["IN", "--start", "0", "--end", "2", "-o", "IN"]),
-    ("the output is the input through a link", ["IN", "--start", "0", "--end", "2", "-o", "LINK"]),
-    ("an output with no extension", ["IN", "--start", "0", "--end", "2", "-o", "OUT"]),
-    ("an output that is not a container", ["IN", "--start", "0", "--end", "2", "-o", "OUT.txt"]),
-    ("an existing output without --overwrite", ["IN", "--start", "0", "--end", "2", "-o", "EXISTS.mp4", "--no-overwrite"]),
-    ("a missing input", ["MISSING.mp4", "--start", "0", "--end", "2", "-o", "OUT.mp4"]),
-    ("a misspelt flag", ["IN", "--start", "0", "--end", "2", "--strat", "1", "-o", "OUT.mp4"]),
-    ("a dry run", ["IN", "--start", "1", "--end", "3", "-o", "OUT.mp4", "--dry-run"]),
-]
 
 
 # probe reads only, so both versions read the same files; each is made here by ffmpeg
@@ -125,31 +91,6 @@ def compare_probe(py_tool, rs_tool, work):
             for line in list(difflib.unified_diff(got[0][1].splitlines(), got[1][1].splitlines(), "py", "rs", lineterm=""))[2:40]:
                 print("      " + line)
     return len(PROBE_CASES), failures
-
-
-def call(cmd, cwd):
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    try:
-        doc = json.loads(proc.stdout)
-    except ValueError:
-        doc = None  # a usage error (exit 2) prints no JSON in either version's contract
-    return proc.returncode, doc, proc.stderr
-
-
-def outcome(rc, doc, stderr, out):
-    if doc is None:
-        return {"status": "usage_error" if rc else "no_json", "suggests": "did you mean" in stderr}
-    err = doc.get("error") or {}
-    o = {"status": doc.get("status"), "kind": err.get("kind")}
-    if doc.get("status") == "completed" and not doc.get("dry_run"):
-        o["verified"] = doc.get("verified")
-        o["duration"] = round(float(doc.get("output_duration") or 0), 6)
-        o["notes"] = len(doc.get("notes") or [])
-        # the packets, not the file's bytes: Matroska writes a random segment ID into every file
-        o["packets"] = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0", "-c", "copy", "-f", "framemd5", "-"],
-                                      capture_output=True, text=True).stdout if out and out.is_file() else None
-    return o
-
 
 
 # The re-encoding tools (deinterlace, denoise, proxy) write files, so each case runs in a folder of
@@ -219,6 +160,16 @@ WRITE_FIXTURES = [
                  "-map [v] -map [a] -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac"),
     ("noise.wav", "-f lavfi -i anoisesrc=d=2:a=0.9:seed=1 -c:a pcm_s16le"),
     ("ラベル.mp4", "-i noaudio.mp4 -c copy"),
+    # cut: 5 s with a keyframe every second, with B-frames (frames that reorder), without, an open GOP
+    ("gop.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=5 -f lavfi -i sine=f=440:d=5 -c:v libx264 -preset veryfast "
+                "-g 30 -keyint_min 30 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -shortest"),
+    ("gopnob.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=5 -f lavfi -i sine=f=440:d=5 -c:v libx264 -preset veryfast "
+                   "-g 30 -keyint_min 30 -sc_threshold 0 -bf 0 -pix_fmt yuv420p -c:a aac -shortest"),
+    ("gop.mkv", "-i gop.mp4 -c copy"),
+    ("gop.ts", "-i gop.mp4 -c copy -f mpegts"),
+    ("opengop.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=5 -c:v libx264 -preset veryfast -x264-params "
+                    "keyint=30:min-keyint=30:scenecut=0:open-gop=1 -pix_fmt yuv420p"),
+    ("tone5.m4a", "-f lavfi -i sine=f=440:d=5 -c:a aac"),
 ]
 
 # what every one of the three tools is asked, then each tool's own options
@@ -700,6 +651,7 @@ TOOL_EXTRA = {
     "metadata": ["--title", "T"],
     "loop": ["--times", "2"],
     "broll": ["--insert", "@noaudio.mp4", "--at", "0.5", "--duration", "0.4"],
+    "cut": ["--start", "0.5", "--end", "1.5"],
 }
 
 # background makes its clip from ffmpeg's own sources: no input, its own cases
@@ -1202,6 +1154,155 @@ LOOP_CASES = [
     ("--tim shortened", ["@sdr.mp4", "-o", "OUT.mp4", "--tim", "2"]),
 ]
 
+_G = ["@gop.mp4", "-o", "OUT.mp4"]
+CUT_CASES = [
+    ("a span between keyframes", _G + ["--start", "1.5", "--end", "3.5"]),
+    ("a span on keyframes", _G + ["--start", "1", "--end", "3"]),
+    ("a span from 0", _G + ["--start", "0", "--end", "2"]),
+    ("a time as m:s", _G + ["--start", "0:01", "--end", "0:02.5"]),
+    ("a time as hh:mm:ss.ms", _G + ["--start", "00:00:01.200", "--end", "00:00:02.400"]),
+    ("a time as SMPTE hh:mm:ss:ff", _G + ["--start", "00:00:01:15", "--end", "00:00:03:00"]),
+    ("a time in ms on a frame", _G + ["--start", "1.033", "--end", "2.067"]),
+    ("--duration", _G + ["--start", "1", "--duration", "1.5"]),
+    ("--duration with --end", _G + ["--start", "1", "--end", "2", "--duration", "1"]),
+    ("--duration 0", _G + ["--start", "1", "--duration", "0"]),
+    ("--duration -1", _G + ["--start", "1", "--duration=-1"]),
+    ("--duration nan", _G + ["--start", "1", "--duration", "nan"]),
+    ("--duration 1e308", _G + ["--start", "1", "--duration", "1e308"]),
+    ("only --end", _G + ["--end", "2"]),
+    ("only --start", _G + ["--start", "4"]),
+    ("an end past the input", _G + ["--start", "1", "--end", "999"]),
+    ("an end of 1e308", _G + ["--start", "0", "--end", "1e308"]),
+    ("into Matroska", ["@gop.mp4", "-o", "OUT.mkv", "--start", "1.5", "--end", "3"]),
+    ("from Matroska", ["@gop.mkv", "-o", "OUT.mkv", "--start", "1.5", "--end", "3"]),
+    ("from MPEG-TS", ["@gop.ts", "-o", "OUT.mp4", "--start", "1.5", "--end", "3"]),
+    ("from MPEG-TS into TS", ["@gop.ts", "-o", "OUT.ts", "--start", "1", "--end", "3"]),
+    ("no B-frames", ["@gopnob.mp4", "-o", "OUT.mp4", "--start", "1.5", "--end", "3"]),
+    ("an open GOP", ["@opengop.mp4", "-o", "OUT.mp4", "--start", "1.5", "--end", "3"]),
+    ("a negative start", _G + ["--start", "-1", "--end", "2"]),
+    ("a negative end", _G + ["--start", "0", "--end=-2"]),
+    ("an end before the start", _G + ["--start", "3", "--end", "2"]),
+    ("a zero-length span", _G + ["--start", "1", "--end", "1"]),
+    ("a span shorter than a frame", _G + ["--start", "1", "--end", "1.01"]),
+    ("a start past the input", _G + ["--start", "50", "--end", "60"]),
+    ("a start at the end", _G + ["--start", "5"]),
+    ("--start nan", _G + ["--start", "nan", "--end", "2"]),
+    ("--end inf", _G + ["--start", "0", "--end", "inf"]),
+    ("--start abc", _G + ["--start", "abc", "--end", "2"]),
+    ("--start empty", _G + ["--start", "", "--end", "2"]),
+    ("--accurate", _G + ["--start", "1.2", "--end", "2.7", "--accurate"]),
+    ("--accurate --no-keep-hevc", _G + ["--start", "1.2", "--end", "2.7", "--accurate", "--no-keep-hevc"]),
+    ("--accurate --preset ultrafast", _G + ["--start", "1.2", "--end", "2.7", "--accurate", "--preset", "ultrafast"]),
+    ("--accurate into Matroska", ["@gop.mp4", "-o", "OUT.mkv", "--start", "0.5", "--end", "1.5", "--accurate"]),
+    ("--accurate from MPEG-TS", ["@gop.ts", "-o", "OUT.mp4", "--start", "1.5", "--end", "3", "--accurate"]),
+    ("--tolerance 0.1", _G + ["--start", "1.5", "--end", "3", "--tolerance", "0.1"]),
+    ("--tolerance 0.1 --no-edit-list", _G + ["--start", "1.5", "--end", "3", "--tolerance", "0.1", "--no-edit-list"]),
+    ("--tolerance 0", _G + ["--start", "1", "--end", "3", "--tolerance", "0"]),
+    ("--tolerance -1", _G + ["--start", "1.5", "--end", "3", "--tolerance", "-1", "--no-edit-list"]),
+    ("--tolerance -5", _G + ["--start", "1.5", "--end", "3", "--tolerance=-5"]),
+    ("--tolerance 1e9", _G + ["--start", "1.5", "--end", "3", "--tolerance", "1e9"]),
+    ("--tolerance nan", _G + ["--start", "1.5", "--end", "3", "--tolerance", "nan"]),
+    ("--no-edit-list", _G + ["--start", "1.5", "--end", "3", "--no-edit-list"]),
+    ("--no-edit-list on a keyframe", _G + ["--start", "2", "--end", "3", "--no-edit-list"]),
+    ("--edit-list", _G + ["--start", "1.5", "--end", "3", "--edit-list"]),
+    ("--edit-list and --no-edit-list", _G + ["--start", "1.5", "--end", "3", "--edit-list", "--no-edit-list"]),
+    ("--keep-hevc and --no-keep-hevc", _G + ["--start", "1.5", "--end", "3", "--keep-hevc", "--no-keep-hevc"]),
+    ("--vfr-guard average on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "1.5", "--vfr-guard", "average"]),
+    ("--vfr-guard off on a VFR clip", ["@vfr.mp4", "-o", "OUT.mp4", "--start", "0", "--end", "1.5", "--vfr-guard", "off"]),
+    ("--vfr-guard sampled on a VFR clip", ["@vfraudio.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "1.5"]),
+    ("--vfr-guard average on a constant clip", _G + ["--start", "1", "--end", "3", "--vfr-guard", "average"]),
+    ("--vfr-guard bogus", _G + ["--start", "1", "--end", "3", "--vfr-guard", "bogus"]),
+    ("a WAV span", ["@tone.wav", "-o", "OUT.wav", "--start", "0.5", "--end", "1.5"]),
+    ("a WAV span --accurate", ["@tone.wav", "-o", "OUT.wav", "--start", "0.5", "--end", "1.5", "--accurate"]),
+    ("a WAV into FLAC --accurate", ["@tone.wav", "-o", "OUT.flac", "--start", "0.25", "--end", "1.75", "--accurate"]),
+    ("AAC into WAV", ["@tone.m4a", "-o", "OUT.wav", "--start", "0.5", "--end", "1.5"]),
+    ("AAC span", ["@tone5.m4a", "-o", "OUT.m4a", "--start", "1", "--end", "3"]),
+    ("sound out of a video", ["@gop.mp4", "-o", "OUT.m4a", "--start", "1.2", "--end", "2.2"]),
+    ("sound out of a video into WAV", ["@gop.mp4", "-o", "OUT.wav", "--start", "1.2", "--end", "2.2"]),
+    ("sound out of a video into MP3", ["@gop.mp4", "-o", "OUT.mp3", "--start", "1.2", "--end", "2.2"]),
+    ("a late sound copied out", ["@late.mp4", "-o", "OUT.m4a", "--start", "0", "--end", "1"]),
+    ("a late sound copied out, a dry run", ["@late.mp4", "-o", "OUT.m4a", "--start", "0", "--end", "1", "--dry-run"]),
+    ("a late sound", ["@late.mp4", "-o", "OUT.mp4", "--start", "0.1", "--end", "1.2"]),
+    ("a late sound --accurate", ["@late.mp4", "-o", "OUT.mp4", "--start", "0.1", "--end", "1.2", "--accurate"]),
+    ("a late sound in MPEG-TS", ["@late.ts", "-o", "OUT.mp4", "--start", "0.5", "--end", "1.5"]),
+    ("a late sound in MPEG-TS into M4A --accurate", ["@late.ts", "-o", "OUT.m4a", "--start", "0.5", "--end", "1.5", "--accurate"]),
+    ("a sound longer than its picture", ["@longsound.mp4", "-o", "OUT.mp4", "--start", "0.5"]),
+    ("a timecode, copied", ["@tc.mov", "-o", "OUT.mov", "--start", "0.5", "--end", "1.5"]),
+    ("a timecode, re-encoded", ["@tc.mov", "-o", "OUT.mov", "--start", "0.5", "--end", "1.5", "--accurate"]),
+    ("a 25 fps timecode, re-encoded", ["@tc25.mov", "-o", "OUT.mov", "--start", "0.48", "--end", "1.5", "--accurate"]),
+    ("chapters, copied", ["@chapters.mp4", "-o", "OUT.mp4", "--start", "0.5", "--end", "1.8"]),
+    ("chapters, re-encoded", ["@chapters.mp4", "-o", "OUT.mp4", "--start", "0.5", "--end", "1.8", "--accurate"]),
+    ("subtitles into Matroska", ["@subs.mp4", "-o", "OUT.mkv", "--start", "0", "--end", "1.5"]),
+    ("two audio tracks, re-encoded", ["@twoaudio.mp4", "-o", "OUT.mp4", "--start", "0.5", "--end", "1.5", "--accurate"]),
+    ("--segments between keyframes", _G + ["--segments", "0.5-1.5,3.2-4"]),
+    ("--segments on keyframes", _G + ["--segments", "1-2,3-4"]),
+    ("--segments on keyframes, to the end", _G + ["--segments", "1-2,3-5"]),
+    ("--segments into Matroska", ["@gop.mp4", "-o", "OUT.mkv", "--segments", "1-2,3-4"]),
+    ("--segments from Matroska", ["@gop.mkv", "-o", "OUT.mkv", "--segments", "1-2,3-4"]),
+    ("--segments from MPEG-TS", ["@gop.ts", "-o", "OUT.mp4", "--segments", "1-2,3-4"]),
+    ("--segments with no B-frames", ["@gopnob.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4"]),
+    ("--segments with no B-frames between keyframes", ["@gopnob.mp4", "-o", "OUT.mp4", "--segments", "0.5-1.5,3.2-4"]),
+    ("--segments on an open GOP", ["@opengop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4"]),
+    ("--segments --tolerance 0.1", _G + ["--segments", "1.5-2,3-4", "--tolerance", "0.1"]),
+    ("--segments --tolerance -1", ["@gopnob.mp4", "-o", "OUT.mp4", "--segments", "1.5-2,3-4", "--tolerance", "-1"]),
+    ("--segments --accurate", _G + ["--segments", "0.5-1.5,3.2-4", "--accurate"]),
+    ("--segments --accurate --no-declick", _G + ["--segments", "0.5-1.5,3.2-4", "--accurate", "--no-declick"]),
+    ("--segments --accurate --declick-ms 50", _G + ["--segments", "0.5-1.5,3.2-4", "--accurate", "--declick-ms", "50"]),
+    ("--segments --accurate --declick-ms 0", _G + ["--segments", "0.5-1.5,3.2-4", "--accurate", "--declick-ms", "0"]),
+    ("--declick-ms and --no-declick", _G + ["--segments", "1-2,3-4", "--declick-ms", "50", "--no-declick"]),
+    ("--declick-ms -1", _G + ["--segments", "1-2,3-4", "--declick-ms=-1"]),
+    ("--declick-ms 1e9", _G + ["--segments", "1-2,3-4", "--declick-ms", "1e9"]),
+    ("--declick-ms on one span", _G + ["--start", "1", "--end", "2", "--declick-ms", "50"]),
+    ("--no-declick on one span", _G + ["--start", "1", "--end", "2", "--no-declick"]),
+    ("--segments repeated", _G + ["--segments", "1-2,1-2"]),
+    ("--segments out of order", _G + ["--segments", "3-4,1-2"]),
+    ("--segments with a timecode", ["@tc.mov", "-o", "OUT.mov", "--segments", "0-0.5,1-1.5", "--accurate"]),
+    ("--segments with chapters", ["@chapters.mp4", "-o", "OUT.mp4", "--segments", "0-0.5,1.2-1.8", "--accurate"]),
+    ("--segments past the picture's end (held)", ["@longsound.mp4", "-o", "OUT.mp4", "--segments", "0.5-1.4,0-0.5"]),
+    ("--segments just past the picture's end", ["@longsound.mp4", "-o", "OUT.mp4", "--segments", "0.5-1.02,0-0.5", "--accurate"]),
+    ("--segments of a WAV", ["@tone.wav", "-o", "OUT.wav", "--segments", "0-0.5,1-1.5"]),
+    ("--segments of AAC", ["@tone5.m4a", "-o", "OUT.m4a", "--segments", "0-1,2-3"]),
+    ("--segments of a WAV --accurate", ["@tone.wav", "-o", "OUT.wav", "--segments", "0-0.5,1-1.5", "--accurate"]),
+    ("--segments, sound out of a video", ["@gop.mp4", "-o", "OUT.m4a", "--segments", "0.5-1,2-3"]),
+    ("--segments with no audio", ["@opengop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--accurate"]),
+    ("33 segments (joined in chunks)", _G + ["--segments", "0.00-0.10,0.15-0.25,0.30-0.40,0.45-0.55,0.60-0.70,0.75-0.85,0.90-1.00,1.05-1.15,1.20-1.30,1.35-1.45,1.50-1.60,1.65-1.75,1.80-1.90,1.95-2.05,2.10-2.20,2.25-2.35,2.40-2.50,2.55-2.65,2.70-2.80,2.85-2.95,3.00-3.10,3.15-3.25,3.30-3.40,3.45-3.55,3.60-3.70,3.75-3.85,3.90-4.00,4.05-4.15,4.20-4.30,4.35-4.45,4.50-4.60,4.65-4.75,4.80-4.90", "--accurate"]),
+    ("33 segments of a WAV", ["@tone.wav", "-o", "OUT.wav", "--segments", "0.00-0.04,0.06-0.10,0.12-0.16,0.18-0.22,0.24-0.28,0.30-0.34,0.36-0.40,0.42-0.46,0.48-0.52,0.54-0.58,0.60-0.64,0.66-0.70,0.72-0.76,0.78-0.82,0.84-0.88,0.90-0.94,0.96-1.00,1.02-1.06,1.08-1.12,1.14-1.18,1.20-1.24,1.26-1.30,1.32-1.36,1.38-1.42,1.44-1.48,1.50-1.54,1.56-1.60,1.62-1.66,1.68-1.72,1.74-1.78,1.80-1.84,1.86-1.90,1.92-1.96", "--accurate"]),
+    ("--segments 1", _G + ["--segments", "1"]),
+    ("--segments 2-1", _G + ["--segments", "2-1"]),
+    ("--segments -1-2", _G + ["--segments=-1-2"]),
+    ("--segments ,", _G + ["--segments", ","]),
+    ("--segments abc-2", _G + ["--segments", "abc-2"]),
+    ("--segments past the end", _G + ["--segments", "1-2,9-10"]),
+    ("--segments with --start", _G + ["--segments", "1-2,3-4", "--start", "1"]),
+    ("--segments, a dry run", _G + ["--segments", "1-2,3-4", "--dry-run"]),
+    ("--segments --accurate, a dry run", _G + ["--segments", "1-2,3-4", "--accurate", "--dry-run"]),
+    ("--segments, without --json", _G + ["--segments", "1-2,3-4", "NOJSON"]),
+    ("--segments --json-brief", _G + ["--segments", "1-2,3-4", "--json-brief"]),
+    ("--remove", _G + ["--remove", "1-2"]),
+    ("--remove two ranges", _G + ["--remove", "0-1,2-3"]),
+    ("--remove overlapping", _G + ["--remove", "1-2.5,2-3"]),
+    ("--remove from before 0", _G + ["--remove=-1-1"]),
+    ("--remove the whole file", _G + ["--remove", "0-10"]),
+    ("--remove outside the file", _G + ["--remove", "20-30"]),
+    ("--remove with --start", _G + ["--remove", "1-2", "--start", "0"]),
+    ("--remove with --snap beats", _G + ["--remove", "1-2", "--snap", "beats"]),
+    ("--remove --accurate", _G + ["--remove", "1-2", "--accurate"]),
+    ("--remove of a sound past its picture", ["@longsound.mp4", "-o", "OUT.mp4", "--remove", "0.2-0.98"]),
+    ("--remove leaving sound only", ["@longsound.mp4", "-o", "OUT.mp4", "--remove", "0-1"]),
+    ("--remove, a dry run", _G + ["--remove", "1-2", "--dry-run"]),
+    ("--smart with --accurate", _G + ["--start", "1", "--end", "2", "--smart", "--accurate"]),
+    ("--words alone", _G + ["--words", "w.json"]),
+    ("--word-segments with --start", _G + ["--words", "w.json", "--word-segments", "0-1", "--start", "1"]),
+    ("--margin -1", _G + ["--words", "w.json", "--word-segments", "0-1", "--margin=-1"]),
+    ("--audition-seconds alone", _G + ["--start", "1", "--end", "2", "--audition-seconds", "1"]),
+    ("--snap-tolerance without --snap beats", _G + ["--start", "1", "--end", "2", "--snap-tolerance", "0.2"]),
+    ("--snap-source is the output", _G + ["--start", "1", "--end", "2", "--snap-source", "OUT.mp4"]),
+    ("a dry run", _G + ["--start", "1.5", "--end", "3", "--dry-run"]),
+    ("a dry run --accurate", _G + ["--start", "1.5", "--end", "3", "--accurate", "--dry-run"]),
+    ("--start shortened", _G + ["--sta", "1", "--end", "2"]),
+    ("a misspelt cut flag", _G + ["--start", "1", "--endd", "2"]),
+]
+
 _B = ["--insert", "@vertical.mp4"]
 BROLL_CASES = [
     ("a cutaway", ["@sdr.mp4", "-o", "OUT.mp4"] + _B + ["--at", "0.5", "--duration", "0.5"]),
@@ -1297,12 +1398,18 @@ WRITE_REFUSED = {
                  ["@tone.wav", "-o", "OUT.wma", "--title", "x"]],
     "loudness": [["@tone.wav", "--measure-only", "--bands", "octave"], ["@tone.wav", "--measure-only", "--stereo-width"],
                  ["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"]],
+    "cut": [["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--smart"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--snap", "beats"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--words", "WRITE:w.json={}", "w.json", "--word-segments", "0-1"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--audition", "ADIR"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--plan", "OUT.json"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--hw"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
 }
 
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
-               "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll")
+               "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll", "cut")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -1344,11 +1451,12 @@ def _normalise(value, d: Path):
     if isinstance(value, str):
         value = value.replace(str(d), "<dir>")
         value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
+        value = re.sub(r"ffskill-join-\d+", "ffskill-join-<pid>", value)
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
         value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
         value = re.sub(r"/tmp[a-z0-9_]{8}\.txt", "/tmp<tmp>.txt", value)
-        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -1502,7 +1610,8 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
     else:
         extra = TOOL_EXTRA.get(tool, [])
         cases = [(n, a + extra) for n, a in COMMON_WRITE_CASES]
-        for n, a in TOOL_WRITE_CASES.get(tool, []) + {"loudness": LOUDNESS_CASES, "metadata": METADATA_CASES, "loop": LOOP_CASES, "broll": BROLL_CASES}.get(tool, []):
+        for n, a in TOOL_WRITE_CASES.get(tool, []) + {"loudness": LOUDNESS_CASES, "metadata": METADATA_CASES, "loop": LOOP_CASES, "broll": BROLL_CASES,
+                                                    "cut": CUT_CASES}.get(tool, []):
             if tool == "straighten" and not {"--degrees", "--angle", "--deg", "NODEG"} & set(a):
                 a = a + extra
             elif tool == "sphere" and not {"--width", "--height"} & set(a):
@@ -2163,13 +2272,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
     ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
-    ap.add_argument("--tool", choices=["cut", "probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
+    ap.add_argument("--tool", choices=["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
     ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
     ap.add_argument("--py-twice", action="store_true",
                     help="run the Python version on both sides of the writing tools' cases: shows the comparison "
                          "itself is deterministic (x264, x265 and the masks)")
     args = ap.parse_args()
-    tools = ["cut", "probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
+    tools = ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
     for t in tools:
         for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t):
             if not p.exists():
@@ -2197,47 +2306,9 @@ def main() -> int:
                                          work, afx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f
-    if "cut" in tools:
-        n, f = compare_cut(Path(args.py).resolve() / "scripts" / "cut.py", Path(args.rs).resolve() / "cut", work)
-        total, failures = total + n, failures + f
     shutil.rmtree(work, ignore_errors=True)
     print(f"\n{total - failures} of {total} cases agree")
     return 1 if failures else 0
-
-
-def compare_cut(py_tool, rs_tool, work):
-    clip = work / "clip.mp4"
-    make_clip(clip)
-    failures = 0
-    for i, (name, argv) in enumerate(CASES):
-        results = {}
-        for side, base in (("py", [sys.executable, str(py_tool)]), ("rs", [str(rs_tool)])):
-            d = work / f"{i:02d}_{side}"
-            d.mkdir()
-            shutil.copy(clip, d / "in.mp4")
-            (d / "link.mp4").symlink_to(d / "in.mp4")
-            (d / "exists.mp4").write_bytes(b"x")
-            out = None
-            cmd = list(base)
-            overwrite = "--no-overwrite" not in argv
-            for a in argv:
-                if a == "--no-overwrite":
-                    continue
-                if a.startswith("OUT"):
-                    out = d / ("out" + a[3:])
-                    a = str(out)
-                a = {"IN": "in.mp4", "LINK": "link.mp4", "EXISTS.mp4": "exists.mp4", "MISSING.mp4": "missing.mp4"}.get(a, a)
-                cmd.append(a)
-            cmd += ["--json"] + (["--overwrite"] if overwrite else [])
-            rc, doc, stderr = call(cmd, d)
-            results[side] = outcome(rc, doc, stderr, out)
-            if (d / "in.mp4").read_bytes() != clip.read_bytes():
-                results[side]["input_changed"] = True
-        same = results["py"] == results["rs"]
-        failures += not same
-        shown = {k: {kk: (f"{len(vv.splitlines())} packet lines" if kk == "packets" and vv else vv) for kk, vv in v.items()} for k, v in results.items()}
-        print(f"{'same' if same else 'DIFF'}  {name}" + ("" if same else f"\n      py: {shown['py']}\n      rs: {shown['rs']}"))
-    return len(CASES), failures
 
 
 if __name__ == "__main__":

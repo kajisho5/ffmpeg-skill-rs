@@ -2225,6 +2225,48 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
     proc
 }
 
+/// runner.place_output(src, dst, move=True): a file the tool wrote beside `dst` (sibling_temp)
+/// renamed into place under the output guards and the output's lock, remembered as this run's
+/// (and as a stream copy when `src` was one).
+pub fn place_output_move(src: &str, dst: &str) {
+    let cmd = vec!["ffmpeg".to_string(), dst.to_string()];
+    check_output_path(&cmd);
+    check_existing_output(&cmd);
+    let _lock = Lock::take(dst);
+    let copied = st().stream_copy_outputs.contains(&realpath(src));
+    if std::fs::rename(src, dst).is_err() {
+        not_ported("ffmpeg-skill", "placing an output across filesystems");
+    }
+    remember_output(&cmd);
+    if copied {
+        st().stream_copy_outputs.insert(realpath(dst));
+    }
+}
+
+/// runner.sibling_temp(dst, tag): a hidden name beside `dst`, with its extension.
+pub fn sibling_temp(dst: &str, tag: &str) -> String {
+    let (d, base) = (dirname(dst), basename(dst));
+    let ext = ext_of(&base);
+    let stem = &base[..base.len() - ext.len()];
+    let pid = std::process::id();
+    let join = |name: String| {
+        if d.is_empty() {
+            name
+        } else if d.ends_with('/') {
+            format!("{d}{name}")
+        } else {
+            format!("{d}/{name}")
+        }
+    };
+    let mut path = join(format!(".{stem}.ffskill-{tag}-{pid}{ext}"));
+    let mut n = 1;
+    while std::fs::symlink_metadata(&path).is_ok() {
+        n += 1;
+        path = join(format!(".{stem}.ffskill-{tag}-{pid}-{n}{ext}"));
+    }
+    path
+}
+
 /// ffmpeg_base(): the absolute ffmpeg and the options every command starts with.
 pub fn ffmpeg_base() -> Vec<String> {
     let exe = require_tool("ffmpeg");
