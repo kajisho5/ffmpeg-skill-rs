@@ -1433,7 +1433,7 @@ pub fn conform_filter(samples: i64, rate: i64) -> String {
 }
 
 /// atempo_lead(sample_rate): the samples atempo leaves out at the start (half its window).
-fn atempo_lead(sample_rate: i64) -> i64 {
+pub fn atempo_lead(sample_rate: i64) -> i64 {
     let window = sample_rate.div_euclid(24);
     if window < 1 {
         return 0;
