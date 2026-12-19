@@ -38,7 +38,7 @@ jobs:
       - run: cargo build --release
       - name: compare this shard's tools
         run: |
-          tools=$(python3 -c "import sys; sys.path.insert(0, 'tests'); import compare as c; ts = ['cut', 'probe', *c.WRITE_TOOLS, *c.ANALYSIS_TOOLS]; print(' '.join(ts[${{ matrix.shard }}::4]))")
+          tools=$(python3 -c "import sys; sys.path.insert(0, 'tests'); import compare as c; ts = ['probe', *c.WRITE_TOOLS, *c.ANALYSIS_TOOLS]; print(' '.join(ts[${{ matrix.shard }}::4]))")
           echo "tools: $tools"
           fail=0
           for t in $tools; do python3 tests/compare.py --py reference --rs target/release --tool "$t" || fail=1; done

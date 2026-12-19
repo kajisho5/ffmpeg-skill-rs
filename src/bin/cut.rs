@@ -1,603 +1,1967 @@
-//! cut: a port of ffmpeg-skill's cut.py default path, the lossless stream copy of one --start/--end
-//! span. It makes the same ffmpeg command and the same 15 ffmpeg/ffprobe calls as cut.py: the
-//! build check, the probe, the file's start time, a frame-rate sample, the keyframe the copy lands
-//! on (and the pre-roll an edit list hides), the span's packets, the copy into a staging file,
-//! three probes of it, and a decode of the head and the tail of each stream before the rename.
+//! cut: a port of ffmpeg-skill's cut.py. One span (--start/--end/--duration) or several
+//! (--segments, or what --remove leaves), cut by stream copy where the keyframes allow it and
+//! re-encoded where they do not (--tolerance), always under --accurate, a VFR source (the
+//! --vfr-guard), --codec, or an audio output whose codec the sound cannot be copied into. A
+//! single .mp4/.mov copy keeps its edit list (--no-edit-list shifts it to zero instead); a
+//! --segments copy join is planned from the source's own packets (where each part's seek lands,
+//! its end keyframe, open GOPs, hidden pre-roll), joined by the concat demuxer and measured
+//! (packet count, every presentation step, each part's sound against its picture), and re-cut
+//! from the source in one re-encode when any of that fails. The result says how exact the cut
+//! is (precision, mode, reencode_reason, where the copy landed) and what the written file holds.
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
-//! Not ported yet: --duration, --segments, --remove, --smart/--accurate (re-encode), word and
-//! beat snapping, --audition, --plan, and the rest of cut.py's options.
+//! Not ported yet (refused, exit 2): --smart, --snap beats, --words/--word-segments (and their
+//! --onset-search, --margin*), --audition, --plan, --hw, and the environment variables listed in
+//! runner::refuse_env.
 
+use ffskill::analysis::{dry_run_input_pending, refuse_still, sound_clock};
+use ffskill::args::{
+    Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread, usage_error,
+};
+use ffskill::cutting::{
+    self as c, COPY_AUDIO_SLACK, COPY_DRIFT_WARN, EDIT_LIST_EXTS, Landing, Plan, TS_EXTS,
+    is_audio_output, num,
+};
+use ffskill::decision::{
+    PAD_SOUND_FROM_ZERO, X264_PRESETS, audio_codec_for, default_output, delivered_rate, fmt_secs,
+    frame_rate, grid_at_or_after, on_frame, stream_starts, time_arg, timecode_args, truthy,
+};
+use ffskill::emit::emit;
+use ffskill::probe::{Role, probe};
+use ffskill::py::{g, py_str, repr};
+use ffskill::round_to;
+use ffskill::runner::{
+    classify_ffmpeg_failure, declare_time_map, ext_of, fail_if_classified, ffmpeg_base,
+    make_temp_dir, place_output_move, refuse_env, refuse_output_is_input, refuse_unwritten_output,
+    remove_temp_dir, run_ffmpeg, sibling_temp, subtitle_codec_for, subtitle_container_holds,
+    with_mapped_chapters,
+};
+use ffskill::state::{DieOpts, die, die_with, info, not_ported, st, warn};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::process::{Command, exit};
 
-const KNOWN: [&str; 7] = [
-    "-o",
-    "--output",
-    "--start",
-    "--end",
-    "--overwrite",
-    "--dry-run",
-    "--json",
+const TOOL: &str = "cut";
+const BEAT_MIN_CONFIDENCE: f64 = 0.5;
+
+fn options() -> Vec<Opt> {
+    let mut o = vec![
+        opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
+        opt(&["--start"], "start", Ty::Str, "", Val::None),
+        opt(&["--end"], "end", Ty::Str, "", Val::None),
+        opt(&["--duration"], "duration", Ty::Str, "", Val::None),
+        opt(&["--segments"], "segments", Ty::Str, "", Val::None),
+        opt(&["--remove"], "remove", Ty::Str, "", Val::None),
+        opt(&["--smart"], "smart", Ty::Flag, "", Val::Bool(false)),
+        opt(&["--accurate"], "accurate", Ty::Flag, "", Val::Bool(false)),
+        opt(
+            &["--edit-list"],
+            "edit_list",
+            Ty::Flag,
+            "",
+            Val::Bool(false),
+        ),
+        opt(
+            &["--no-edit-list"],
+            "no_edit_list",
+            Ty::Flag,
+            "",
+            Val::Bool(false),
+        ),
+        opt(
+            &["--keep-hevc"],
+            "keep_hevc",
+            Ty::Flag,
+            "",
+            Val::Bool(false),
+        ),
+        opt(
+            &["--no-keep-hevc"],
+            "no_keep_hevc",
+            Ty::Flag,
+            "",
+            Val::Bool(false),
+        ),
+        choice(
+            &["--vfr-guard"],
+            "vfr_guard",
+            &["average", "sampled", "off"],
+            "sampled",
+        ),
+        opt(
+            &["--tolerance"],
+            "tolerance",
+            Ty::Float,
+            "max seconds a lossless cut may deviate before re-encoding kicks in (default 0.5, -1 = never for a keyframe snap; a --segments join is still re-cut for open GOPs, a later B-frame .mp4/.mov segment starting between keyframes, or a failed join check)",
+            Val::Float(0.5),
+        ),
+        opt(
+            &["--declick-ms"],
+            "declick_ms",
+            Ty::Float,
+            "--segments: fade the sound this many ms on each side of every join the re-encode makes, so butted cuts do not click (default %(default)g; a stream-copy join is not faded)",
+            Val::Float(20.0),
+        ),
+        opt(
+            &["--no-declick"],
+            "no_declick",
+            Ty::Flag,
+            "",
+            Val::Bool(false),
+        ),
+        choice(&["--snap"], "snap", &["none", "beats"], "none"),
+        opt(
+            &["--snap-tolerance"],
+            "snap_tolerance",
+            Ty::Float,
+            "most seconds a point may move with --snap beats (default 0.12, about a quarter of a beat at 120 BPM)",
+            Val::Float(0.12),
+        ),
+        opt(&["--snap-source"], "snap_source", Ty::Str, "", Val::None),
+        opt(
+            &["--min-confidence"],
+            "min_confidence",
+            Ty::Float,
+            "refuse to snap below this measured beat confidence (default 0.5)",
+            Val::Float(BEAT_MIN_CONFIDENCE),
+        ),
+        opt(&["--words"], "words", Ty::Str, "", Val::None),
+        opt(
+            &["--word-segments"],
+            "word_segments",
+            Ty::Str,
+            "",
+            Val::None,
+        ),
+        opt(
+            &["--onset-search"],
+            "onset_search",
+            Ty::Float,
+            "start each range at the sound's measured rise within this many seconds of the word's time",
+            Val::None,
+        ),
+        opt(
+            &["--margin"],
+            "margin",
+            Ty::Float,
+            "--word-segments: kept before and after the words (default 0)",
+            Val::None,
+        ),
+        opt(
+            &["--margin-lead"],
+            "margin_lead",
+            Ty::Float,
+            "--word-segments: kept before (default --margin)",
+            Val::None,
+        ),
+        opt(
+            &["--margin-tail"],
+            "margin_tail",
+            Ty::Float,
+            "--word-segments: kept after (default --margin)",
+            Val::None,
+        ),
+        opt(&["--audition"], "audition", Ty::Str, "", Val::None),
+        opt(
+            &["--audition-seconds"],
+            "audition_seconds",
+            Ty::Float,
+            "--audition: seconds on each side of a join, 0.5..10 (default 2)",
+            Val::None,
+        ),
+        choice(&["--preset"], "preset", &X264_PRESETS, "medium"),
+    ];
+    o.extend(common(18));
+    o
+}
+
+/// One segment's outcome (cut._outcome).
+#[derive(Clone, Debug)]
+struct Outcome {
+    reencoded: bool,
+    reasons: Vec<String>,
+    precision: &'static str,
+    start_snapped: Option<bool>,
+    edit_list: bool,
+    stored_preroll: Option<f64>,
+    notes: Vec<String>,
+    landed_pts: Option<f64>,
+    length_unjudged: bool,
+    audio_lead: Option<f64>,
+}
+
+const LOSSLESS_AUDIO: [&str; 6] = [
+    "pcm_s16le",
+    "pcm_s16be",
+    "pcm_s24le",
+    "pcm_s32le",
+    "pcm_f32le",
+    "flac",
 ];
 
-fn edit_distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut prev = row[0];
-        row[0] = i;
-        for j in 1..=b.len() {
-            let cur = row[j];
-            row[j] = (row[j] + 1)
-                .min(row[j - 1] + 1)
-                .min(prev + usize::from(a[i - 1] != b[j - 1]));
-            prev = cur;
-        }
+/// cut.precision_of(meta, dst, reencoded)
+fn precision_of(meta: &Value, dst: &str, reencoded: bool) -> &'static str {
+    if !reencoded {
+        return "packet";
     }
-    row[b.len()]
+    if is_audio_output(dst) || !truthy(&meta["video"]) {
+        let codec = audio_codec_for(dst, None)[1].clone();
+        return if LOSSLESS_AUDIO.contains(&codec.as_str()) {
+            "sample"
+        } else {
+            "codec_frame"
+        };
+    }
+    "frame"
 }
 
-/// Extensions a cut writes without asking the build (cut.py's _COMMON_OUTPUT_EXT, video part).
-const OUTPUT_EXTS: [&str; 8] = ["mp4", "mov", "m4v", "mkv", "webm", "ts", "mts", "avi"];
+fn outcome(meta: &Value, dst: &str, reencoded: bool, reasons: Vec<String>) -> Outcome {
+    Outcome {
+        reencoded,
+        reasons,
+        precision: precision_of(meta, dst, reencoded),
+        start_snapped: Some(false),
+        edit_list: false,
+        stored_preroll: None,
+        notes: vec![],
+        landed_pts: None,
+        length_unjudged: false,
+        audio_lead: None,
+    }
+}
 
-struct Args {
-    input: String,
-    output: String,
+const PRECISION_ORDER: [&str; 4] = ["packet", "codec_frame", "frame", "sample"];
+
+/// cut._with_notes(outcome, notes)
+fn with_notes(mut o: Outcome, notes: &[String]) -> Outcome {
+    let mut n = notes.to_vec();
+    n.extend(o.notes);
+    o.notes = n;
+    o
+}
+
+fn strs(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// cut.copy_args(meta, dst)
+fn copy_args(meta: &Value, dst: &str) -> Vec<String> {
+    if is_audio_output(dst) && truthy(&meta["video"]) {
+        return strs(&["-vn", "-c:a", "copy"]);
+    }
+    let mut a = strs(&["-c", "copy"]);
+    if EDIT_LIST_EXTS.contains(&ext_of(dst).to_lowercase().as_str()) {
+        a.extend(strs(&["-movflags", "+faststart"]));
+    }
+    a
+}
+
+/// cut.stream_maps(meta, dst, copy)
+fn stream_maps(meta: &Value, dst: &str, copy: bool) -> Vec<String> {
+    let audio_only = is_audio_output(dst) || !truthy(&meta["video"]);
+    let counts = &meta["stream_counts"];
+    let several =
+        counts["video"].as_i64().unwrap_or(0) > 1 || counts["audio"].as_i64().unwrap_or(0) > 1;
+    if copy && !several {
+        return vec![];
+    }
+    let mut maps = vec![];
+    if !audio_only && truthy(&meta["video"]) {
+        maps.extend(strs(&["-map", "0:V:0"]));
+    }
+    if truthy(&meta["audio"]) {
+        maps.extend(strs(&["-map", "0:a:0"]));
+    }
+    let subs = meta["subtitle_stream_details"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if copy && !audio_only && !subs.is_empty() {
+        let codec = subs[0]["codec"].as_str().unwrap_or("").to_string();
+        let ext = ext_of(dst).trim_start_matches('.').to_lowercase();
+        if subtitle_container_holds(&codec, &ext) && subtitle_codec_for(&codec, &ext) == "copy" {
+            maps.extend(strs(&["-map", "0:s:0"]));
+        } else {
+            c::g().dropped.push(dst.to_string());
+        }
+    }
+    maps
+}
+
+/// cut.first_frame_from(src, meta, start, reencode, edit_list)
+fn first_frame_from(
+    src: &str,
+    meta: &Value,
+    start: f64,
+    reencode: bool,
+    edit_list: bool,
+) -> Option<f64> {
+    let (v0, rate) = (stream_starts(meta).0, frame_rate(meta));
+    if reencode {
+        return Some(grid_at_or_after(start.max(v0), v0, rate) - v0);
+    }
+    let (k0, _, k2) = c::seek_keyframe(src, start)?;
+    if edit_list && k0 <= start + 1e-6 {
+        return k2.map(|k| k - v0);
+    }
+    Some(k0 - v0)
+}
+
+struct Cfg<'a> {
+    src: &'a str,
+    meta: &'a Value,
+    crf: i64,
+    preset: &'a str,
+    tolerance: f64,
+}
+
+fn retry(
+    cf: &Cfg,
     start: f64,
     end: f64,
-    overwrite: bool,
-    dry_run: bool,
+    dst: &str,
+    reasons: &[String],
+    why: &str,
+    el: bool,
+) -> Outcome {
+    let mut r = reasons.to_vec();
+    r.push(why.into());
+    cut_one(cf, start, end, dst, true, &r, el, None)
 }
 
-/// A call the parser cannot read: exit 2 with the message on stderr and no JSON, as cut.py's
-/// argparse does (an unknown or misspelt flag, a flag without its value, an extra argument).
-fn usage(msg: &str) -> ! {
-    eprintln!(
-        "usage: cut [-o OUTPUT] [--start START] [--end END] [--dry-run] [--json] [--overwrite] input"
-    );
-    eprintln!("cut: error: {msg}");
-    exit(2)
-}
-
-fn fail(kind: &str, reason: &str, msg: &str) -> ! {
-    let doc = json!({"status": "failed", "exit_code": 1,
-                     "error": {"kind": kind, "reason": reason, "message": msg}});
-    println!("{}", serde_json::to_string_pretty(&doc).unwrap());
-    eprintln!("error: {msg}");
-    exit(1)
-}
-
-/// A time as cut.py takes it: seconds ("12.5") or [[h:]m:]s ("1:02.5"). Finite and >= 0.
-fn parse_time(flag: &str, s: &str) -> f64 {
-    let mut total = 0.0;
-    for part in s.split(':') {
-        let v: f64 = part
-            .trim()
-            .parse()
-            .unwrap_or_else(|_| fail("input", "bad_time", &format!("{flag}: not a time: {s:?}")));
-        total = total * 60.0 + v;
-    }
-    if !total.is_finite() || total < 0.0 {
-        fail(
-            "input",
-            "bad_time",
-            &format!("{flag}: {s:?} must be a finite time of 0 or more"),
-        );
-    }
-    total
-}
-
-fn parse_args() -> Args {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let (mut input, mut output, mut start, mut end) = (None, None, None, None);
-    let (mut overwrite, mut dry_run) = (false, false);
-    let mut i = 0;
-    while i < argv.len() {
-        let a = argv[i].as_str();
-        let mut value = |name: &str| -> String {
-            i += 1;
-            argv.get(i)
-                .cloned()
-                .unwrap_or_else(|| usage(&format!("argument {name}: expected one argument")))
-        };
-        match a {
-            "-o" | "--output" => output = Some(value(a)),
-            "--start" => start = Some(value(a)),
-            "--end" => end = Some(value(a)),
-            "--overwrite" => overwrite = true,
-            "--dry-run" => dry_run = true,
-            "--json" => {}
-            _ if a.starts_with('-') && a != "-" => {
-                let near = KNOWN
-                    .iter()
-                    .min_by_key(|k| edit_distance(a, k))
-                    .filter(|k| edit_distance(a, k) <= 2);
-                let msg = match near {
-                    Some(k) => {
-                        let fixed: Vec<String> = std::env::args()
-                            .skip(1)
-                            .map(|x| if x == a { k.to_string() } else { x })
-                            .collect();
-                        format!(
-                            "{a} is not an option of this tool; did you mean {k}?\ntry: cut {}",
-                            fixed.join(" ")
-                        )
-                    }
-                    None => format!("{a} is not an option of this tool"),
-                };
-                usage(&format!("unrecognized arguments: {a}\n{msg}"))
-            }
-            _ if input.is_none() => input = Some(a.to_string()),
-            _ => usage(&format!("unrecognized arguments: {a}")),
-        }
-        i += 1;
-    }
-    let input = input.unwrap_or_else(|| fail("input", "missing_input", "give an input file"));
-    let start = parse_time("--start", &start.unwrap_or_else(|| "0".into()));
-    let end = parse_time(
-        "--end",
-        &end.unwrap_or_else(|| fail("input", "missing_end", "give --end")),
-    );
-    if end <= start {
-        fail(
-            "input",
-            "empty_span",
-            &format!("--end {end} is not after --start {start}"),
-        );
-    }
-    let output = output.unwrap_or_else(|| {
-        let p = Path::new(&input);
-        let stem = p
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let ext = p
-            .extension()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "mp4".into());
-        p.with_file_name(format!("{stem}_cut.{ext}"))
-            .to_string_lossy()
-            .into_owned()
-    });
-    Args {
-        input,
-        output,
-        start,
-        end,
-        overwrite,
-        dry_run,
-    }
-}
-
-fn run(cmd: &[&str]) -> (bool, String, String) {
-    let out = Command::new(cmd[0])
-        .args(&cmd[1..])
-        .output()
-        .unwrap_or_else(|e| fail("missing_tool", "tool_missing", &format!("{}: {e}", cmd[0])));
-    (
-        out.status.success(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
-/// One ffprobe call: format and streams as JSON.
-fn probe(path: &str) -> Value {
-    let (ok, out, err) = run(&[
-        "ffprobe",
-        "-v",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-print_format",
-        "json",
-        "-show_format",
-        "-show_streams",
-        path,
-    ]);
-    if !ok {
-        fail(
-            "input",
-            "unreadable_input",
-            &format!("ffprobe cannot read {path}: {}", err.trim()),
-        );
-    }
-    serde_json::from_str(&out)
-        .unwrap_or_else(|_| fail("ffmpeg", "probe_unparsed", "ffprobe printed no JSON"))
-}
-
-fn num(v: &Value) -> Option<f64> {
-    v.as_str()
-        .and_then(|s| s.parse().ok())
-        .or_else(|| v.as_f64())
-}
-
-fn count(meta: &Value, kind: &str) -> usize {
-    meta["streams"]
-        .as_array()
-        .map(|a| a.iter().filter(|s| s["codec_type"] == kind).count())
-        .unwrap_or(0)
-}
-
-fn real(p: &str) -> PathBuf {
-    // resolve what exists; a path not written yet resolves through its folder
-    let path = Path::new(p);
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
-        let parent = path
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::canonicalize(parent)
-            .map(|d| d.join(path.file_name().unwrap_or_default()))
-            .unwrap_or_else(|_| path.to_path_buf())
-    })
-}
-
-/// Decode the first and the last second of one stream: frames decoded in each window.
-fn decodes(path: &str, map: &str, dur: f64) -> (usize, usize) {
-    let frames = |extra: &[&str]| -> usize {
-        let mut cmd = vec![
-            "ffmpeg",
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-        ];
-        cmd.extend_from_slice(extra);
-        let (_, out, _) = run(&cmd);
-        out.lines().filter(|l| !l.starts_with('#')).count()
+/// cut.cut_one(): cut one segment and return its outcome.
+#[allow(clippy::too_many_arguments)]
+fn cut_one(
+    cf: &Cfg,
+    start: f64,
+    end: f64,
+    dst: &str,
+    mut reencode: bool,
+    given: &[String],
+    edit_list_ok: bool,
+    copy_t: Option<f64>,
+) -> Outcome {
+    let (src, meta, tolerance) = (cf.src, cf.meta, cf.tolerance);
+    let mut reasons: Vec<String> = given.to_vec();
+    let dur = end - start;
+    let audio_only = is_audio_output(dst) || !truthy(&meta["video"]);
+    let dry = st().dry_run;
+    let audio = &meta["audio"];
+    let src_codec = if audio.is_object() {
+        audio.get("codec").map(py_str).unwrap_or_default()
+    } else {
+        String::new()
     };
-    let until = format!("{:.5}", dur + 1.0);
-    let head = frames(&[
-        "-ss", "0.000", "-i", path, "-t", "1", "-map", map, "-f", "framecrc", "-",
-    ]);
-    let tail = frames(&[
-        "-copyts", "-ss", "0.000", "-t", &until, "-i", path, "-map", map, "-f", "framecrc", "-",
-    ]);
-    (head, tail)
+    if !reencode
+        && audio_only
+        && audio_codec_for(dst, None)[1].starts_with("pcm")
+        && !src_codec.starts_with("pcm")
+    {
+        info(&format!(
+            "{} packets cannot be copied into a PCM container; decoding to PCM",
+            py_str(&audio["codec"])
+        ));
+        reencode = true;
+        reasons.push("pcm_container".into());
+    }
+    let mut edit_list = false;
+    let mut notes: Vec<String> = vec![];
+    let ext = ext_of(dst).to_lowercase();
+    if reencode && ext == ".wma" {
+        if let Some(last) = given.last()
+            && (last == "stream_lost" || last == "tolerance")
+            && !dry
+            && std::path::Path::new(dst).is_file()
+        {
+            let _ = std::fs::remove_file(dst);
+        }
+        if reasons.iter().any(|r| r == "tolerance") {
+            info(&format!(
+                "the stream copy into {dst} is re-encoded for its length, and a .wma cannot be encoded; --tolerance -1 keeps the copy as it lands"
+            ));
+        }
+        refuse_unwritten_output(dst);
+    }
+    let mut cmd: Vec<String> = ffmpeg_base();
+    if reencode {
+        if audio_only {
+            let clock = truthy(&meta["start_time"]);
+            if clock {
+                cmd.push("-copyts".into());
+            }
+            cmd.extend([
+                "-ss".into(),
+                format!("{start:.6}"),
+                "-i".into(),
+                src.to_string(),
+                "-t".into(),
+                format!("{dur:.6}"),
+            ]);
+            cmd.extend(stream_maps(meta, dst, false));
+            let pad = if audio_codec_for(dst, None)[1] == "flac" {
+                PAD_SOUND_FROM_ZERO
+            } else {
+                "aresample=async=1:first_pts=0"
+            };
+            let head = if clock {
+                format!("{},", sound_clock(meta, start, true))
+            } else {
+                String::new()
+            };
+            cmd.extend(["-af".into(), format!("{head}atrim=end={dur:.6},{pad}")]);
+        } else {
+            let m = c::seek_margin(meta, start);
+            cmd.extend([
+                "-ss".into(),
+                format!("{:.6}", start - m),
+                "-i".into(),
+                src.to_string(),
+                "-ss".into(),
+                format!("{m:.6}"),
+                "-t".into(),
+                format!("{dur:.6}"),
+            ]);
+            cmd.extend(stream_maps(meta, dst, false));
+            if !c::cfr_filter_seek(meta, 0.0).is_empty() {
+                cmd.extend(["-vf".into(), c::cfr_filter_seek(meta, m)]);
+            }
+        }
+        cmd.extend(strs(&["-sn", "-dn"]));
+        if truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"]) {
+            c::g().dropped.push(dst.to_string());
+        }
+        cmd.extend(c::encode_args(meta, dst, cf.crf, cf.preset));
+        if audio_only {
+            cmd.extend(strs(&["-avoid_negative_ts", "make_zero"]));
+        }
+    } else if audio_only {
+        cmd.extend([
+            "-i".into(),
+            src.to_string(),
+            "-ss".into(),
+            format!("{start:.6}"),
+            "-t".into(),
+            format!("{dur:.6}"),
+        ]);
+        cmd.extend(stream_maps(meta, dst, true));
+        cmd.extend(copy_args(meta, dst));
+        cmd.extend(strs(&["-avoid_negative_ts", "make_zero"]));
+    } else {
+        edit_list = (edit_list_ok || copy_t.is_some()) && EDIT_LIST_EXTS.contains(&ext.as_str());
+        cmd.extend([
+            "-ss".into(),
+            format!("{start:.6}"),
+            "-i".into(),
+            src.to_string(),
+            "-t".into(),
+            format!("{:.6}", copy_t.unwrap_or(dur)),
+        ]);
+        cmd.extend(stream_maps(meta, dst, true));
+        cmd.extend(copy_args(meta, dst));
+        if !edit_list {
+            cmd.extend(strs(&["-avoid_negative_ts", "make_zero"]));
+        }
+    }
+    cmd.push(dst.to_string());
+    if !audio_only && truthy(&meta["timecode"]["value"]) {
+        let ff = first_frame_from(src, meta, start, reencode, edit_list && copy_t.is_none());
+        let rate = if reencode { delivered_rate(meta) } else { None };
+        let tc = timecode_args(meta, ff, rate);
+        let at = cmd.len() - 1;
+        cmd.splice(at..at, tc);
+    }
+    let shown = cmd.clone();
+    let proc = run_ffmpeg(cmd, false);
+    if proc.code != 0 {
+        if !reencode {
+            fail_if_classified(&proc, &shown);
+            info("stream copy failed, falling back to re-encode");
+            return retry(cf, start, end, dst, &reasons, "copy_failed", edit_list_ok);
+        }
+        let mut opts = DieOpts::default();
+        if let Some((reason, hint, details)) = classify_ffmpeg_failure(&proc.stderr) {
+            opts.hint = Some(hint);
+            opts.reason = Some(reason);
+            opts.details = Some(details);
+        }
+        die_with(
+            "ffmpeg",
+            format!(
+                "ffmpeg failed:\n{}",
+                ffskill::analysis::py_strip(&proc.stderr)
+            ),
+            opts,
+        );
+    }
+    let out_meta = (!reencode && !dry && copy_t.is_none()).then(|| probe(dst, Role::Output));
+    if let Some(om) = &out_meta {
+        let lost: Vec<&str> = ["video", "audio"]
+            .into_iter()
+            .filter(|k| truthy(&meta[*k]) && !truthy(&om[*k]) && !(*k == "video" && audio_only))
+            .collect();
+        if !lost.is_empty() {
+            info(&format!(
+                "the stream copy wrote no {} stream (no keyframe to start it from); re-encoding this segment",
+                lost.join(" or ")
+            ));
+            let o = retry(cf, start, end, dst, &reasons, "stream_lost", edit_list_ok);
+            return with_notes(o, &notes);
+        }
+    }
+    if let Some(om) = &out_meta
+        && tolerance >= 0.0
+    {
+        let mut got = om["duration"].as_f64().unwrap_or(0.0);
+        let vdur = om["video"]["duration"].as_f64().filter(|x| *x != 0.0);
+        let fps = meta["video"]["fps"].as_f64().filter(|x| *x != 0.0);
+        if edit_list
+            && !audio_only
+            && let (Some(vdur), Some(fps)) = (vdur, fps)
+            && (got - vdur).abs() > 1.0 / fps
+        {
+            let msg = format!(
+                "the container is {got:.3}s but its video {vdur:.3}s; the cut was judged by the video"
+            );
+            info(&msg);
+            notes.push(msg);
+            got = vdur;
+        }
+        if (got - dur).abs() >= tolerance
+            && edit_list
+            && c::copy_presentation(start, c::seek_keyframe(src, start), true, fps)
+                .1
+                .is_some()
+        {
+            info(&format!(
+                "the stream copy starts where asked but its end landed {:+.2}s from the requested length (> {tolerance:.2}s tolerance); re-encoding this segment for accuracy",
+                got - dur
+            ));
+            let o = retry(cf, start, end, dst, &reasons, "tolerance", edit_list_ok);
+            return with_notes(o, &notes);
+        }
+        if (got - dur).abs() >= tolerance {
+            let near = c::keyframes_near(src, start);
+            let mut alt = String::new();
+            if !near.is_empty() {
+                let mut closest = near[0];
+                for k in &near[1..] {
+                    if (k - start).abs() < (closest - start).abs() {
+                        closest = *k;
+                    }
+                }
+                alt = format!(
+                    "; for a lossless cut move --start to a keyframe (nearest: {closest:.3}s"
+                );
+                if near.len() > 1 {
+                    let others: Vec<String> = near
+                        .iter()
+                        .filter(|k| **k != closest)
+                        .map(|k| format!("{k:.3}"))
+                        .collect();
+                    alt.push_str(&format!(", others within 5 s: {}", others.join(", ")));
+                }
+                alt.push(')');
+                let mut gl = c::g();
+                for k in near {
+                    if !gl.nearest.contains(&k) {
+                        gl.nearest.push(k);
+                    }
+                }
+            }
+            info(&format!(
+                "stream copy landed on a keyframe {:.2}s away from the requested cut (> {tolerance:.2}s tolerance); re-encoding this segment for accuracy{alt}",
+                (got - dur).abs()
+            ));
+            let o = retry(cf, start, end, dst, &reasons, "tolerance", edit_list_ok);
+            return with_notes(o, &notes);
+        }
+    }
+    if audio_only && !reencode {
+        let pending = dry && copy_t.is_none() && tolerance >= 0.0;
+        if pending && ext == ".wma" {
+            notes.push("a run judges the copy by its written length: one that comes out --tolerance or more off is refused (output_extension_unsupported), since a .wma cannot be encoded; --tolerance -1 keeps the copy as it lands".into());
+        }
+        let lead = c::copied_lead(meta, start, end).filter(|l| *l != 0.0);
+        if let Some(lead) = lead {
+            let unsure = dry && 0.0 <= tolerance && tolerance <= lead;
+            notes.push(format!(
+                "the sound starts {lead:.3}s after {start:.3}s in the source; a stream copy cannot add silence, so the extraction starts with the sound, {lead:.3}s early against the picture (--accurate pads it from the start{}",
+                if unsure {
+                    "; a run re-encodes and pads it instead when the copy comes out --tolerance or more short)"
+                } else {
+                    ")"
+                }
+            ));
+        }
+        let mut o = outcome(meta, dst, false, reasons);
+        o.notes = notes;
+        o.audio_lead = lead;
+        o.length_unjudged = pending;
+        return o;
+    }
+    if reencode {
+        return outcome(meta, dst, true, reasons);
+    }
+    if dry {
+        let mut o = outcome(meta, dst, false, reasons);
+        o.edit_list = edit_list && edit_list_ok;
+        o.start_snapped = None;
+        o.length_unjudged = copy_t.is_none() && tolerance >= 0.0;
+        return o;
+    }
+    let fps = meta["video"]["fps"].as_f64().filter(|x| *x != 0.0);
+    let shown_el = edit_list && edit_list_ok;
+    let key = c::seek_keyframe(src, start);
+    let (snapped, stored) = c::copy_presentation(start, key, shown_el, fps);
+    let mut o = outcome(meta, dst, false, reasons);
+    o.edit_list = shown_el;
+    o.notes = notes;
+    o.landed_pts = key.map(|k| k.0);
+    o.start_snapped = Some(snapped);
+    o.stored_preroll = stored;
+    o
+}
+
+/// cut.keep_ranges_after_removing(removed, total, fps, picture, dropped)
+fn keep_ranges_after_removing(
+    removed: &[(f64, f64)],
+    total: f64,
+    fps: Option<f64>,
+    picture: Option<(f64, f64)>,
+    dropped: &mut Vec<(f64, f64)>,
+) -> Vec<(f64, f64)> {
+    let least = fps.filter(|f| *f != 0.0).map_or(0.01, |f| 1.0 / f);
+    let mut keep: Vec<(f64, f64)> = vec![];
+    let mut add = |a: f64, b: f64, keep: &mut Vec<(f64, f64)>| {
+        if b - a < least {
+            return;
+        }
+        if let Some((p0, p1)) = picture
+            && b.min(p1) - a.max(p0) < least - 1e-6
+        {
+            dropped.push((a, b));
+            return;
+        }
+        keep.push((a, b));
+    };
+    let outside: Vec<&(f64, f64)> = removed
+        .iter()
+        .filter(|(s, e)| total.min(*e) <= total.min(0.0f64.max(*s)))
+        .collect();
+    if !outside.is_empty() {
+        let list: Vec<String> = outside
+            .iter()
+            .map(|(s, e)| format!("{}-{}", g(*s), g(*e)))
+            .collect();
+        die(format!(
+            "--remove {} lies outside the file (0-{total:.3}s), so it removes nothing; check the units (seconds, mm:ss)",
+            list.join(", ")
+        ));
+    }
+    let mut clamped: Vec<(f64, f64)> = removed
+        .iter()
+        .map(|(s, e)| (total.min(0.0f64.max(*s)), total.min(*e)))
+        .collect();
+    clamped.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut cursor = 0.0f64;
+    for (s, e) in clamped {
+        if e <= cursor {
+            continue;
+        }
+        add(cursor, s, &mut keep);
+        cursor = cursor.max(e);
+    }
+    add(cursor, total, &mut keep);
+    if keep.is_empty() {
+        if !dropped.is_empty() {
+            let (p0, p1) = picture.unwrap_or((0.0, 0.0));
+            let list: Vec<String> = dropped
+                .iter()
+                .map(|(a, b)| format!("{a:.3}-{b:.3}s"))
+                .collect();
+            die(format!(
+                "--remove leaves only sound with no picture ({}, outside the video's {p0:.3}-{p1:.3}s); nothing with a picture would be left to keep. Write the sound out with an audio -o (e.g. -o part.wav) instead",
+                list.join(", ")
+            ));
+        }
+        die(format!(
+            "--remove drops the whole file ({total:.3}s); nothing would be left to keep"
+        ));
+    }
+    keep
+}
+
+/// cut.parse_segments(spec, fps, clamp)
+fn parse_segments(spec: &str, fps: Option<f64>, clamp: bool) -> Vec<(f64, f64)> {
+    let mut segs = vec![];
+    for raw in spec.split(',') {
+        let raw = ffskill::analysis::py_strip(raw);
+        if raw.is_empty() {
+            continue;
+        }
+        if !raw.contains('-') {
+            die(format!(
+                "segment '{raw}' must look like START-END (e.g. 0:05-0:12)"
+            ));
+        }
+        let (a, b) = raw.rsplit_once('-').unwrap();
+        let (start, end) = (
+            time_arg(a, "--segments", fps),
+            time_arg(b, "--segments", fps),
+        );
+        if start < 0.0 && !clamp {
+            die(format!("segment '{raw}': start must be >= 0"));
+        }
+        if end <= start {
+            die(format!("segment '{raw}': end must be after start"));
+        }
+        segs.push((start, end));
+    }
+    if segs.is_empty() {
+        die("no segments given");
+    }
+    segs
+}
+
+/// The mutually exclusive groups: argparse's refusal of the second of two given.
+fn exclusive(argv: &[String], opts: &[Opt]) {
+    let groups: [[&str; 2]; 3] = [
+        ["--edit-list", "--no-edit-list"],
+        ["--keep-hevc", "--no-keep-hevc"],
+        ["--declick-ms", "--no-declick"],
+    ];
+    let all: Vec<&str> = opts.iter().flat_map(|o| o.names.iter().copied()).collect();
+    let mut seen: Vec<&str> = vec![];
+    let mut skip = false;
+    for a in argv {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if a == "--" {
+            break;
+        }
+        if !a.starts_with("--") {
+            if let Some(o) = opts.iter().find(|o| o.names.contains(&a.as_str()))
+                && o.ty != Ty::Flag
+            {
+                skip = true;
+            }
+            continue;
+        }
+        let flag = a.split('=').next().unwrap();
+        let full = if all.contains(&flag) {
+            Some(flag)
+        } else {
+            let hits: Vec<&str> = all
+                .iter()
+                .copied()
+                .filter(|n| n.starts_with(flag))
+                .collect();
+            (hits.len() == 1).then(|| hits[0])
+        };
+        let Some(full) = full else { continue };
+        if let Some(o) = opts.iter().find(|o| o.names.contains(&full))
+            && o.ty != Ty::Flag
+            && !a.contains('=')
+        {
+            skip = true;
+        }
+        for grp in &groups {
+            if grp.contains(&full) {
+                let other = if grp[0] == full { grp[1] } else { grp[0] };
+                if seen.contains(&other) {
+                    usage_error(
+                        TOOL,
+                        &format!("argument {full}: not allowed with argument {other}"),
+                    );
+                }
+            }
+        }
+        seen.push(full);
+    }
+}
+
+fn add_nearest(ks: Vec<f64>) {
+    let mut gl = c::g();
+    for k in ks {
+        if !gl.nearest.contains(&k) {
+            gl.nearest.push(k);
+        }
+    }
 }
 
 fn main() {
-    let a = parse_args();
-    // output guards, before anything runs
-    if !Path::new(&a.input).is_file() {
-        fail(
-            "input",
-            "input_missing",
-            &format!("no such file: {}", a.input),
-        );
-    }
-    if Path::new(&a.output).extension().is_none() {
-        fail(
-            "input",
-            "output_no_extension",
-            &format!(
-                "{}: give the output a container extension (.mp4, .mov, .mkv)",
-                a.output
-            ),
-        );
-    }
-    let ext = Path::new(&a.output)
-        .extension()
-        .unwrap()
-        .to_string_lossy()
-        .to_lowercase();
-    if !OUTPUT_EXTS.contains(&ext.as_str()) {
-        fail(
-            "input",
-            "output_extension_unknown",
-            &format!(
-                "output {:?}: .{ext} is not a container a cut writes; use .mp4, .mov or .mkv",
-                a.output
-            ),
-        );
-    }
-    if real(&a.output) == real(&a.input) {
-        fail(
-            "input",
-            "output_is_input",
-            "the output is the input file; choose another -o",
-        );
-    }
-    if Path::new(&a.output).exists() && !a.overwrite {
-        fail(
-            "input",
-            "output_exists",
-            &format!("{} exists; pass --overwrite to replace it", a.output),
-        );
-    }
-    // the build answers before anything runs (cut.py: ffprobe -version)
-    let (ok, ver, _) = run(&["ffprobe", "-version"]);
-    if !ok || !ver.starts_with("ffprobe version") {
-        fail(
-            "missing_tool",
-            "tool_missing",
-            "ffprobe does not answer -version",
-        );
-    }
-    let meta = probe(&a.input);
-    // where the file's timeline starts: --start counts from here
-    let (_, st, _) = run(&[
-        "ffprobe",
-        "-v",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-show_entries",
-        "format=start_time",
-        "-of",
-        "csv=p=0",
-        &a.input,
-    ]);
-    let origin: f64 = st.trim().parse().unwrap_or(0.0);
-    // a variable frame rate shows in the first 6 s of packet times
-    let (_, pk, _) = run(&[
-        "ffprobe",
-        "-v",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-select_streams",
-        "V:0",
-        "-show_packets",
-        "-show_entries",
-        "packet=pts,dts,flags:stream=time_base",
-        "-of",
-        "json",
-        "-read_intervals",
-        "%6.000",
-        &a.input,
-    ]);
-    let pk: Value = serde_json::from_str(&pk).unwrap_or(json!({}));
-    let mut pts: Vec<i64> = pk["packets"]
-        .as_array()
-        .map(|v| v.iter().filter_map(|p| p["pts"].as_i64()).collect())
-        .unwrap_or_default();
-    pts.sort_unstable();
-    let deltas: Vec<i64> = pts
-        .windows(2)
-        .map(|w| w[1] - w[0])
-        .filter(|d| *d > 0)
-        .collect();
-    let vfr = match (deltas.iter().min(), deltas.iter().max()) {
-        (Some(lo), Some(hi)) => (*hi as f64) > (*lo as f64) * 1.5,
-        _ => false,
-    };
-    let in_dur = num(&meta["format"]["duration"]).unwrap_or(0.0);
-    if a.start >= in_dur {
-        fail(
-            "input",
-            "start_past_end",
-            &format!(
-                "--start {} is at or past the input's end ({in_dur:.3}s)",
-                a.start
-            ),
-        );
-    }
-    let end = a.end.min(in_dur);
-    let span = end - a.start;
-    let fps_in = meta["streams"]
-        .as_array()
-        .and_then(|s| s.iter().find(|s| s["codec_type"] == "video"))
-        .and_then(|v| v["avg_frame_rate"].as_str())
-        .and_then(|r| r.split_once('/'))
-        .and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?))
-        .filter(|f| f.is_finite() && *f > 0.0);
-    if let Some(f) = fps_in
-        && span < 1.0 / f
-    {
-        fail(
-            "input",
-            "span_shorter_than_a_frame",
-            &format!(
-                "segment {:.3}-{end:.3}s is shorter than one frame ({:.4}s at {f:.0} fps); give every segment at least one frame",
-                a.start,
-                1.0 / f
-            ),
-        );
-    }
-    // where the copy really starts: the keyframe ffmpeg's -ss lands on, measured as ffmpeg seeks
-    let (_, bf, _) = run(&[
-        "ffprobe",
-        "-v",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-show_entries",
-        "format=format_name:stream=has_b_frames",
-        "-of",
-        "json",
-        &a.input,
-    ]);
-    let bf: Value = serde_json::from_str(&bf).unwrap_or(json!({}));
-    let by_pts = bf["format"]["format_name"]
-        .as_str()
-        .map(|n| n.split(',').any(|x| x == "mov" || x == "mxf"))
-        .unwrap_or(false);
-    let delay = bf["streams"]
-        .as_array()
-        .map(|v| {
-            v.iter()
-                .any(|s| s["has_b_frames"].as_i64().unwrap_or(0) > 0)
-        })
-        .unwrap_or(false);
-    let shift = if by_pts || !delay { 0.0 } else { 3.0 / 23.0 };
-    let window = format!(
-        "{:.6}%{:.6}",
-        origin + a.start - shift,
-        origin + a.start + 1.0
+    refuse_env(TOOL);
+    let opts = options();
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut a = parse_opts(TOOL, &opts, true, &[]);
+    exclusive(&argv, &opts);
+    a.vals.insert("crf", Val::Int(18));
+    apply_common(TOOL, &opts, &mut a);
+    let crf = a.int("crf").unwrap_or(18) as i64;
+    let preset = a.str("preset").unwrap();
+    let s = |k: &str| a.str(k);
+    let input = a.input.clone();
+    c::g().keep_hevc = !a.flag("no_keep_hevc");
+    let tolerance = a.float("tolerance").unwrap_or(0.5);
+    let vfr_guard = s("vfr_guard").unwrap();
+    let mut accurate = a.flag("accurate");
+
+    let meta = probe(&input, Role::Input);
+    refuse_still(
+        &meta,
+        &input,
+        "cut.py keeps a stretch of a clip's time, and a still has none",
     );
-    let (_, kf, _) = run(&[
-        "ffprobe",
-        "-v",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "packet=pts_time,dts_time,flags",
-        "-of",
-        "json",
-        "-read_intervals",
-        &window,
-        &a.input,
-    ]);
-    let kf: Value = serde_json::from_str(&kf).unwrap_or(json!({}));
-    let landed = kf["packets"]
-        .as_array()
-        .and_then(|v| {
-            v.iter()
-                .find(|p| p["flags"].as_str().unwrap_or("").contains('K'))
-        })
-        .and_then(|p| num(&p["pts_time"]))
-        .map(|t| t - origin);
-    let preroll = landed.map(|k| (a.start - k).max(0.0)).unwrap_or(0.0);
-    // the packets of the whole span: the last one presented is where a copy can end
-    let span_window = format!("{:.6}%{:.6}", origin + a.start, origin + end);
-    let (_, sp, _) = run(&[
-        "ffprobe",
-        "-v",
-        "error",
-        "-protocol_whitelist",
-        "file",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "packet=pts_time,dts_time,flags",
-        "-of",
-        "csv=p=0",
-        "-read_intervals",
-        &span_window,
-        &a.input,
-    ]);
-    let last_pts = sp
-        .lines()
-        .filter_map(|l| l.split(',').next()?.parse::<f64>().ok())
-        .fold(f64::NAN, f64::max)
-        - origin;
-    let (start_s, span_s) = (format!("{:.6}", a.start), format!("{:.6}", span));
-    let cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-y",
-        "-protocol_whitelist",
-        "file",
-        "-ss",
-        &start_s,
-        "-i",
-        &a.input,
-        "-t",
-        &span_s,
-        "-c",
-        "copy",
-        "-movflags",
-        "+faststart",
-        &a.output,
-    ];
-    let line = cmd.join(" ");
-    eprintln!("$ {line}");
-    let mut doc = json!({"output": a.output, "dry_run": a.dry_run, "commands": [line], "requested_start": a.start,
-                         "requested_end": end, "expected_duration": span, "encoder": "copy", "mode": "copy"});
-    let mut notes: Vec<String> = Vec::new();
-    if preroll > 0.0 {
-        notes.push(format!("{preroll:.3}s of pre-roll is stored, hidden by the MP4 edit list; a player or tool that ignores edit lists will show it"));
+    let total = meta["duration"].as_f64().unwrap_or(0.0);
+    if a.flag("smart") && accurate {
+        die(
+            "--smart re-encodes only the partial GOPs at each cut and copies the rest; --accurate re-encodes all of it: choose one",
+        );
     }
-    if !notes.is_empty() {
-        doc["notes"] = json!(notes);
-    }
-    doc["vfr_check"] =
-        json!({"measured": if vfr { "vfr" } else { "sampled_cfr" }, "deltas": deltas.len()});
-    doc["stored_preroll_seconds"] = json!(preroll);
-    doc["span_last_packet"] = json!(if last_pts.is_finite() {
-        Some(last_pts)
+    let mut forced: Vec<String> = if accurate {
+        vec!["requested".into()]
     } else {
-        None
-    });
-    if a.dry_run {
-        doc["status"] = json!("completed");
-        doc["verified"] = json!(false);
-        println!("{}", serde_json::to_string_pretty(&doc).unwrap());
-        return;
+        vec![]
+    };
+    let codec = st().codec.clone();
+    if let Some(codec) = codec {
+        if !accurate {
+            info(&format!(
+                "--codec {codec} asks for a re-encode; the lossless copy path keeps the source codec, switching to --accurate"
+            ));
+        }
+        accurate = true;
+        forced.push("codec".into());
     }
-    // write beside the output, then rename: a failed copy never leaves a half file under the name
-    let out = Path::new(&a.output);
-    let staging = out.with_file_name(format!(
-        ".{}.part.{}",
-        out.file_name().unwrap().to_string_lossy(),
-        out.extension().unwrap().to_string_lossy()
-    ));
-    let staging_s = staging.to_string_lossy().into_owned();
-    let mut staged = cmd.to_vec();
-    *staged.last_mut().unwrap() = &staging_s;
-    let (ok, _, err) = run(&staged);
-    if !ok {
-        let _ = std::fs::remove_file(&staging);
-        fail("ffmpeg", "ffmpeg_failed", err.trim());
+    let video = meta["video"].clone();
+    let fps = video["fps"].as_f64();
+    let fps_nz = fps.filter(|f| *f != 0.0);
+    let mut remove_notes: Vec<String> = vec![];
+    let word_given = [
+        "words",
+        "word_segments",
+        "onset_search",
+        "margin",
+        "margin_lead",
+        "margin_tail",
+    ]
+    .iter()
+    .any(|k| !matches!(a.get(k), Val::None));
+    let mut segments_spec = s("segments");
+    let (start_s, end_s, dur_s) = (s("start"), s("end"), s("duration"));
+    let nonempty = |v: &Option<String>| v.as_deref().is_some_and(|x| !x.is_empty());
+    if word_given {
+        if !(nonempty(&s("words")) && nonempty(&s("word_segments"))) {
+            die(
+                "--words (the transcript) and --word-segments (which of its words to keep) go together, and are what --onset-search, --margin, --margin-lead and --margin-tail act on",
+            );
+        }
+        if nonempty(&s("remove"))
+            || nonempty(&segments_spec)
+            || nonempty(&end_s)
+            || nonempty(&dur_s)
+            || start_s.is_some()
+        {
+            die(
+                "--word-segments names what to keep by word: it does not combine with --segments, --remove, --start, --end or --duration",
+            );
+        }
+        for (flag, dest) in [
+            ("--onset-search", "onset_search"),
+            ("--margin", "margin"),
+            ("--margin-lead", "margin_lead"),
+            ("--margin-tail", "margin_tail"),
+        ] {
+            if let Some(v) = a.float(dest)
+                && !(v.is_finite() && v >= 0.0)
+            {
+                die(format!(
+                    "{flag} must be a finite number of seconds, 0 or more (got {})",
+                    g(v)
+                ));
+            }
+        }
+        if let Some(os) = a.float("onset_search")
+            && !(truthy(&meta["audio"]) && os > 0.0)
+        {
+            die(format!(
+                "--onset-search measures the sound ({input} has {}) and looks more than 0 seconds either side",
+                if truthy(&meta["audio"]) {
+                    "some"
+                } else {
+                    "none"
+                }
+            ));
+        }
+        not_ported(TOOL, "--words/--word-segments");
     }
-    // verify on the staged file, then move it into place
-    let got = probe(&staging_s);
-    let _ = probe(&staging_s); // stream lengths, read afresh (cut.py's stream_lengths_step)
-    let _ = probe(&staging_s); // the inventory, read afresh (cut.py's streams step)
-    let out_dur = num(&got["format"]["duration"]).unwrap_or(0.0);
-    let fps = meta["streams"]
-        .as_array()
-        .and_then(|s| s.iter().find(|s| s["codec_type"] == "video"))
-        .and_then(|v| v["avg_frame_rate"].as_str())
-        .and_then(|r| r.split_once('/'))
-        .and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?))
-        .filter(|f| f.is_finite() && *f > 0.0)
-        .unwrap_or(30.0);
-    // a copy cut starts on a keyframe: it may run up to about a GOP long; 7 frames is cut.py's floor
-    let tolerance = (7.0 / fps).max(0.25);
-    let delta = out_dur - span;
-    let len_ok = delta.abs() <= tolerance.max(span * 0.1);
-    let (want_v, want_a) = (count(&meta, "video"), count(&meta, "audio"));
-    let (got_v, got_a) = (count(&got, "video"), count(&got, "audio"));
-    let streams_ok = (want_v.min(1), want_a.min(1)) == (got_v.min(1), got_a.min(1));
-    let mut decode = json!({});
-    let mut decode_ok = true;
-    for (kind, map, n) in [("video", "0:V:0", got_v), ("audio", "0:a:0", got_a)] {
-        if n > 0 {
-            let (h, t) = decodes(&staging_s, map, out_dur);
-            decode_ok &= h > 0 && t > 0;
-            decode[kind] = json!({"head": h, "tail": t});
+    let out_arg = s("output").filter(|o| !o.is_empty());
+    let out_for_check = out_arg.clone().unwrap_or_default();
+    if nonempty(&s("remove")) {
+        if nonempty(&segments_spec) || nonempty(&end_s) || nonempty(&dur_s) || start_s.is_some() {
+            die(
+                "--remove names what to drop from the whole file: it does not combine with --segments, --start, --end or --duration",
+            );
+        }
+        if s("snap").as_deref() == Some("beats") {
+            die(
+                "--remove drops exactly the ranges given: --snap beats would move the kept edges, possibly into them; snap the ranges first (scenes.py --beats) or cut with --segments --snap beats",
+            );
+        }
+        if total == 0.0 {
+            let pending = dry_run_input_pending(&input);
+            die(format!(
+                "--remove needs the input's duration, which {input} does not report{}",
+                if pending {
+                    " yet (it is an earlier step's output)"
+                } else {
+                    ""
+                }
+            ));
+        }
+        let mut picture = None;
+        if fps_nz.is_some()
+            && !is_audio_output(&out_for_check)
+            && !dry_run_input_pending(&input)
+            && let Some(vend) = c::video_end(&input, &meta)
+        {
+            picture = Some((
+                num(&video["start_time"]).unwrap_or(0.0) - c::file_origin(&input),
+                vend,
+            ));
+        }
+        let mut sound_only: Vec<(f64, f64)> = vec![];
+        let removed = parse_segments(&s("remove").unwrap(), fps, true);
+        let kept = keep_ranges_after_removing(&removed, total, fps, picture, &mut sound_only);
+        segments_spec = Some(
+            kept.iter()
+                .map(|(s, e)| format!("{s:.6}-{e:.6}"))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        for (x, y) in sound_only {
+            let (p0, p1) = picture.unwrap();
+            remove_notes.push(format!(
+                "--remove left {x:.3}-{y:.3}s, which holds sound but no frame of the picture (the video runs {p0:.3}-{p1:.3}s); it is not kept"
+            ));
+            info(remove_notes.last().unwrap());
+        }
+    } else if nonempty(&segments_spec)
+        && (nonempty(&end_s) || nonempty(&dur_s) || start_s.is_some())
+    {
+        die(
+            "--segments names every range to keep: it does not combine with --start, --end or --duration (give the one range as --segments A-B, or drop --segments)",
+        );
+    }
+    let joins = nonempty(&segments_spec) || nonempty(&s("remove"));
+    let mut segments: Vec<(f64, f64)> = if nonempty(&segments_spec) {
+        parse_segments(segments_spec.as_deref().unwrap(), fps, false)
+    } else {
+        let st_txt = start_s
+            .clone()
+            .filter(|x| !x.is_empty())
+            .unwrap_or_else(|| "0".into());
+        let start = time_arg(&st_txt, "--start", fps);
+        if start < 0.0 {
+            die(format!(
+                "--start must not be negative, got {}",
+                start_s
+                    .as_deref()
+                    .map(repr)
+                    .unwrap_or_else(|| "None".into())
+            ));
+        }
+        if nonempty(&end_s) && nonempty(&dur_s) {
+            die("use --end or --duration, not both");
+        }
+        let end = if nonempty(&end_s) {
+            let e = time_arg(end_s.as_deref().unwrap(), "--end", fps);
+            if e < 0.0 {
+                die(format!(
+                    "--end must not be negative, got {}",
+                    repr(end_s.as_deref().unwrap())
+                ));
+            }
+            e
+        } else if nonempty(&dur_s) {
+            start + time_arg(dur_s.as_deref().unwrap(), "--duration", fps)
+        } else {
+            total
+        };
+        if end <= start {
+            die("end must be after start");
+        }
+        vec![(start, end)]
+    };
+    if s("snap").as_deref() == Some("beats") {
+        not_ported(TOOL, "--snap beats");
+    }
+    for (s0, _) in &segments {
+        if total != 0.0 && *s0 >= total {
+            die(format!(
+                "segment start {s0:.3}s is beyond the media duration {total:.3}s"
+            ));
         }
     }
-    let verification = json!([
-        {"step": "copy_span", "property": "output_duration", "expected": span, "measured": out_dur,
-         "delta": delta, "tolerance": tolerance, "ok": len_ok},
-        {"step": "streams", "expected": {"video": want_v > 0, "audio": want_a > 0},
-         "measured": {"video": got_v > 0, "audio": got_a > 0}, "ok": streams_ok},
-        {"step": "decode", "frames": decode, "window": 1.0, "ok": decode_ok}]);
-    let verified = len_ok && streams_ok && decode_ok;
-    if !verified {
-        let _ = std::fs::remove_file(&staging);
-        doc["verification"] = verification;
-        fail(
-            "verification",
-            "output_check_failed",
-            "the cut did not pass its checks; nothing was written under the output name",
+    let requested: Vec<(f64, f64)> = segments
+        .iter()
+        .map(|(s0, e)| (*s0, if total != 0.0 { e.min(total) } else { *e }))
+        .collect();
+    let grid_rate =
+        if is_audio_output(&out_for_check) || truthy(&video["variable_frame_rate_suspected"]) {
+            0.0
+        } else {
+            frame_rate(&meta)
+        };
+    let v0 = stream_starts(&meta).0;
+    let cap = if total != 0.0 { total } else { f64::INFINITY };
+    segments = requested
+        .iter()
+        .map(|(s0, e)| {
+            (
+                on_frame(*s0, v0, grid_rate),
+                on_frame(*e, v0, grid_rate).min(cap),
+            )
+        })
+        .collect();
+    if segments.len() == 1 {
+        declare_time_map("input seek");
+    }
+    if let Some(vf) = fps_nz
+        && !is_audio_output(&out_for_check)
+    {
+        let frame = 1.0 / vf;
+        let ve = if dry_run_input_pending(&input) {
+            None
+        } else {
+            c::video_end(&input, &meta)
+        };
+        let vend = ve.filter(|v| *v != 0.0).unwrap_or(total);
+        for (s0, e) in &segments {
+            let top = if vend != 0.0 { e.min(vend) } else { *e };
+            if top - s0 < frame - 1e-6 {
+                die(format!(
+                    "segment {s0:.3}-{e:.3}s is shorter than one frame ({frame:.4}s at {} fps){}; give every segment at least one frame",
+                    g(vf),
+                    if vend != 0.0 && *e > vend {
+                        " inside the video stream"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+    }
+    let output = out_arg
+        .clone()
+        .unwrap_or_else(|| default_output(&input, "cut"));
+    let mut others = vec![input.clone()];
+    for k in ["snap_source", "words"] {
+        if let Some(p) = s(k).filter(|p| !p.is_empty()) {
+            others.push(p);
+        }
+    }
+    refuse_output_is_input(&output, &others, "the result would replace the source");
+    let ext = {
+        let e = ext_of(&output).to_lowercase();
+        if e.is_empty() { ".mp4".to_string() } else { e }
+    };
+    if a.float("audition_seconds").is_some() && s("audition").is_none() {
+        die("--audition-seconds sizes the --audition clips: pass --audition DIR as well");
+    }
+    if s("audition").is_some() {
+        not_ported(TOOL, "--audition");
+    }
+    let mut join_notes: Vec<String> = remove_notes.clone();
+    let mut hold_needed = false;
+    let vend_multi = if segments.len() > 1
+        && fps_nz.is_some()
+        && !is_audio_output(&output)
+        && !dry_run_input_pending(&input)
+    {
+        c::video_end(&input, &meta)
+    } else {
+        None
+    };
+    if let Some(vend) = vend_multi {
+        let frame = 1.0 / fps_nz.unwrap();
+        let n = segments.len();
+        for (i, seg) in segments.iter_mut().enumerate().take(n - 1) {
+            let (s0, e) = *seg;
+            if e <= vend + 1e-6 {
+                continue;
+            }
+            if e - vend <= frame + 1e-6 {
+                *seg = (s0, vend);
+                join_notes.push(format!(
+                    "segment {} ends with the video at {vend:.3}s: the {:.0} ms of sound after its last frame is trimmed",
+                    i + 1,
+                    (e - vend) * 1000.0
+                ));
+            } else {
+                hold_needed = true;
+                join_notes.push(format!(
+                    "segment {} runs {:.3}s past the end of the video; its last frame is held for the sound, which a stream-copy join cannot do, so every segment was re-cut",
+                    i + 1,
+                    e - vend
+                ));
+            }
+        }
+    }
+    for n in &join_notes {
+        info(n);
+    }
+
+    // the VFR guard
+    let mut vfr_check: Option<Value> = None;
+    let mut vfr_notes: Vec<String> = vec![];
+    let could_copy = truthy(&video)
+        && !accurate
+        && !hold_needed
+        && !is_audio_output(&output)
+        && !dry_run_input_pending(&input);
+    let sample_timing = || -> Value {
+        let m = c::measure_frame_timing(&input, total, num(&video["start_time"]).unwrap_or(0.0));
+        let mut d = serde_json::Map::new();
+        d.insert("heuristic".into(), json!(true));
+        if let Value::Object(mm) = m {
+            for (k, v) in mm {
+                d.insert(k, v);
+            }
+        }
+        d.insert("method".into(), json!("sampled"));
+        d.insert("guard".into(), json!(vfr_guard));
+        Value::Object(d)
+    };
+    if vfr_guard == "average" {
+        if truthy(&video["variable_frame_rate_suspected"]) && !accurate {
+            info(
+                "source looks variable-frame-rate; lossless cuts on VFR are unreliable, switching to --accurate",
+            );
+            if could_copy {
+                let vc = sample_timing();
+                if vc["measured"] == "sampled_cfr" {
+                    vfr_notes.push("the nominal and average frame rates differ, so the source was taken for VFR and re-encoded, but its sampled frame timing is constant: --vfr-guard sampled keeps the lossless copy".into());
+                    info(vfr_notes.last().unwrap());
+                }
+                vfr_check = Some(vc);
+            }
+            accurate = true;
+            forced.push("vfr".into());
+        }
+    } else if could_copy {
+        let vc = sample_timing();
+        let measured = vc["measured"].as_str().unwrap_or("").to_string();
+        let what = if measured == "vfr" {
+            "the sampled frame timing is variable"
+        } else {
+            "the frame timing could not be measured"
+        };
+        if measured != "sampled_cfr" && vfr_guard == "off" {
+            vfr_notes.push(format!(
+                "{what}; --vfr-guard off skipped the re-encode that forces, so a stream copy of this source may land off its frames"
+            ));
+            info(vfr_notes.last().unwrap());
+        } else if measured != "sampled_cfr" {
+            info(&format!(
+                "{what}; lossless cuts on VFR are unreliable, switching to --accurate (--vfr-guard off keeps the copy)"
+            ));
+            accurate = true;
+            forced.push(
+                if measured == "vfr" {
+                    "vfr"
+                } else {
+                    "vfr_inconclusive"
+                }
+                .into(),
+            );
+        }
+        vfr_check = Some(vc);
+    }
+
+    let declick_ms = a.float("declick_ms").unwrap_or(20.0);
+    if !declick_ms.is_finite() || declick_ms < 0.0 {
+        die(format!(
+            "--declick-ms must be a finite number of ms, 0 or more, got {}",
+            g(declick_ms)
+        ));
+    }
+    let beats = s("snap").as_deref() == Some("beats");
+    let joined_need = "where pieces are joined (--segments, --remove, --word-segments)";
+    refuse_unread(
+        &a,
+        &opts,
+        &[
+            ("snap_source", beats, "with --snap beats"),
+            ("snap_tolerance", beats, "with --snap beats"),
+            ("min_confidence", beats, "with --snap beats"),
+            ("declick_ms", joins, joined_need),
+            ("no_declick", joins, joined_need),
+        ],
+    );
+    let declick = if a.flag("no_declick") {
+        0.0
+    } else {
+        declick_ms / 1000.0
+    };
+    c::g().declick = declick;
+    if a.flag("smart") {
+        not_ported(TOOL, "--smart");
+    }
+
+    let cf = Cfg {
+        src: &input,
+        meta: &meta,
+        crf,
+        preset: &preset,
+        tolerance,
+    };
+    let mut outcomes: Vec<Outcome> = vec![];
+    let mut join_reencoded = false;
+    let mut join_check: Option<Value> = None;
+    let mut plans: Option<Vec<Plan>> = None;
+    let mut packets: Option<c::Packets> = None;
+    let dry = st().dry_run;
+    if segments.len() == 1 {
+        outcomes.push(cut_one(
+            &cf,
+            segments[0].0,
+            segments[0].1,
+            &output,
+            accurate,
+            &[],
+            !a.flag("no_edit_list"),
+            None,
+        ));
+    } else if hold_needed || accurate {
+        let tmp = make_temp_dir("ffskill_cut_");
+        c::join_from_source(&input, &segments, &output, &meta, crf, &preset, &tmp);
+        remove_temp_dir(&tmp);
+        join_reencoded = hold_needed;
+        outcomes = segments
+            .iter()
+            .map(|_| outcome(&meta, &output, true, vec![]))
+            .collect();
+    } else {
+        let tmp = make_temp_dir("ffskill_cut_");
+        let mut temps: Vec<String> = vec![];
+        let join_video =
+            truthy(&video) && !is_audio_output(&output) && !dry_run_input_pending(&input);
+        let landings: Option<Vec<Landing>> = join_video.then(|| {
+            segments
+                .iter()
+                .map(|(s0, _)| c::seek_keyframe(&input, *s0))
+                .collect()
+        });
+        if let Some(ls) = &landings {
+            let spans: Vec<(f64, f64)> = segments
+                .iter()
+                .zip(ls)
+                .map(|((s0, e), k)| (k.map_or(*s0, |k| s0.min(k.0)), *e))
+                .collect();
+            packets = c::video_packets(
+                &input,
+                Some(&spans),
+                tolerance,
+                Some(total).filter(|t| *t != 0.0),
+            );
+        }
+        let snap_end =
+            packets.as_ref().is_some_and(c::reorders) && EDIT_LIST_EXTS.contains(&ext.as_str());
+        if let (Some(p), Some(ls)) = (&packets, &landings) {
+            let ve = c::video_end(&input, &meta);
+            plans = Some(
+                segments
+                    .iter()
+                    .zip(ls)
+                    .map(|((s0, e), k)| c::plan_part(p, *s0, *e, tolerance, ve, fps, snap_end, *k))
+                    .collect(),
+            );
+        }
+        let open_key = match (&packets, &plans) {
+            (Some(p), Some(pl)) => c::open_join_key(p, pl),
+            _ => None,
+        };
+        let preroll = plans
+            .as_ref()
+            .and_then(|pl| c::hidden_preroll_start(pl, snap_end));
+        let mut recut: Option<String> = None;
+        if join_video && packets.is_none() {
+            recut = Some("the source's video packets could not be read, so a stream-copy join could not be checked; every segment was re-cut from the source".into());
+        } else if let Some(k) = open_key {
+            recut = Some(format!(
+                "the source uses open GOPs: frames before the keyframe at {k:.3}s decode after it, so a stream-copy join would drop them; every segment was re-cut from the source"
+            ));
+        } else if let Some(pr) = preroll
+            && !plans.as_ref().unwrap().iter().any(|p| p.reason.is_some())
+        {
+            recut = Some(format!(
+                "segment {pr} starts between keyframes of a source whose frames reorder: its copy would hide the frames before its start, which a stream-copy join cannot do; every segment was re-cut from the source"
+            ));
+        }
+        let mut compatible = false;
+        if let Some(r) = &recut {
+            info(r);
+            join_notes.push(r.clone());
+        } else if let Some(pl) = plans
+            .as_ref()
+            .filter(|pl| pl.iter().any(|p| p.reason.is_some()))
+        {
+            let late: Vec<String> = pl
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.reason.is_some())
+                .map(|(i, _)| (i + 1).to_string())
+                .collect();
+            for ((s0, _), p) in segments.iter().zip(pl) {
+                if p.reason.is_some() {
+                    add_nearest(c::keyframes_near(&input, *s0));
+                }
+            }
+            let many = late.len() > 1;
+            info(&format!(
+                "segment{} {} {} no keyframe within {tolerance:.2}s of {} start or end to copy from; re-cutting every segment from the source into one re-encode",
+                if many { "s" } else { "" },
+                late.join(", "),
+                if many { "have" } else { "has" },
+                if many { "their" } else { "its" }
+            ));
+            recut = Some("tolerance".into());
+        }
+        if recut.is_some() {
+            outcomes = (0..segments.len())
+                .map(|i| {
+                    let tol = plans.as_ref().is_some_and(|pl| pl[i].reason.is_some());
+                    let why = if tol {
+                        vec!["tolerance".into()]
+                    } else {
+                        vec![]
+                    };
+                    outcome(&meta, &output, true, why)
+                })
+                .collect();
+        } else {
+            let mut parts: Vec<String> = vec![];
+            for (i, (s0, e)) in segments.iter().enumerate() {
+                let part = c::os_path_join(&tmp, &format!("part{i:03}{ext}"));
+                let copy_t = plans.as_ref().filter(|_| snap_end).map(|pl| pl[i].t);
+                outcomes.push(cut_one(&cf, *s0, *e, &part, false, &[], false, copy_t));
+                parts.push(part);
+            }
+            compatible = !(join_video && outcomes.iter().any(|o| o.reencoded))
+                && (dry || {
+                    let sigs: Vec<_> = parts.iter().map(|p| c::join_signature(p)).collect();
+                    c::signatures_match(&sigs, &ext)
+                });
+            if compatible {
+                let listfile = c::os_path_join(&tmp, "list.txt");
+                let body: String = parts
+                    .iter()
+                    .map(|p| ffskill::decision::concat_list_line(p) + "\n")
+                    .collect();
+                let _ = std::fs::write(&listfile, body);
+                let checked = plans.is_some() && !dry;
+                let joined = if checked {
+                    sibling_temp(&output, "join")
+                } else {
+                    output.clone()
+                };
+                if checked {
+                    temps.push(joined.clone());
+                    st().temp_files.push(joined.clone());
+                }
+                let mut base = ffmpeg_base();
+                base.extend(strs(&["-f", "concat", "-safe", "0", "-i", &listfile]));
+                let mut cmd =
+                    with_mapped_chapters(base, &meta, |t| c::segments_map(&segments, t), None);
+                cmd.extend(strs(&["-c", "copy"]));
+                if EDIT_LIST_EXTS.contains(&ext.as_str()) {
+                    cmd.extend(strs(&["-movflags", "+faststart"]));
+                }
+                if !is_audio_output(&output) {
+                    cmd.extend(timecode_args(&meta, None, None));
+                }
+                cmd.push(joined.clone());
+                let shown = cmd.clone();
+                let proc = run_ffmpeg(cmd, false);
+                fail_if_classified(&proc, &shown);
+                if proc.code != 0 {
+                    info(
+                        "concat with stream copy failed; re-cutting every segment from the source into one re-encode",
+                    );
+                    compatible = false;
+                } else if checked {
+                    let pl = plans.as_ref().unwrap();
+                    let p = packets.as_ref().unwrap();
+                    let cfr = match &vfr_check {
+                        Some(vc) => vc["measured"] == "sampled_cfr",
+                        None => vfr_guard == "average",
+                    };
+                    let counts: Vec<usize> = pl
+                        .iter()
+                        .map(|x| c::expected_packets(p, &[(x.start_pts, x.end_bound)]))
+                        .collect();
+                    let out_pts = c::stream_packet_times(&joined, "v", "pts_time");
+                    let predicted = c::predicted_join_steps(&parts);
+                    let mut jc = c::check_join(&out_pts, &counts, fps, cfr, &predicted);
+                    let video_ok = jc["ok"] == true;
+                    let (offsets, checked_n, audio_ok) = if video_ok && truthy(&meta["audio"]) {
+                        let fmt = py_str(&meta["format"]);
+                        let strip = fmt.split(',').any(|f| f == "mpegts")
+                            && !TS_EXTS.contains(&ext.as_str());
+                        let starts: Vec<f64> = pl.iter().map(|x| x.start_pts.unwrap()).collect();
+                        let streams = c::copied_audio_streams(&meta, &joined);
+                        c::check_join_audio(
+                            &input, &joined, &starts, &counts, &out_pts, &streams, strip,
+                        )
+                    } else {
+                        (Value::Null, 0, true)
+                    };
+                    jc["ok"] = json!(video_ok && audio_ok);
+                    jc["audio_offset_ms"] = offsets;
+                    jc["audio_parts_checked"] = json!(checked_n);
+                    if jc["ok"] != true {
+                        let why = if video_ok {
+                            let all = jc["audio_offset_ms"].as_array().unwrap().clone();
+                            let offs: Vec<f64> = all.iter().filter_map(Value::as_f64).collect();
+                            let mut off = offs[0];
+                            for o in &offs[1..] {
+                                if o.abs() > off.abs() {
+                                    off = *o;
+                                }
+                            }
+                            let idx = all.iter().position(|v| v.as_f64() == Some(off)).unwrap();
+                            format!(
+                                "segment {}'s sound is {:.1} ms {} against its picture",
+                                idx + 1,
+                                off.abs(),
+                                if off > 0.0 { "late" } else { "early" }
+                            )
+                        } else {
+                            let step = jc["max_step_seconds"].as_f64();
+                            format!(
+                                "{} video packets where the segments hold {} in the source{}",
+                                py_str(&jc["packets"]),
+                                py_str(&jc["expected_packets"]),
+                                step.map(|x| format!(", largest step {x:.3}s"))
+                                    .unwrap_or_default()
+                            )
+                        };
+                        let msg = format!(
+                            "the stream-copy join was checked and failed: {why}; every segment was re-cut from the source"
+                        );
+                        info(&msg);
+                        join_notes.push(msg);
+                        compatible = false;
+                    } else {
+                        place_output_move(&joined, &output);
+                    }
+                    join_check = Some(jc);
+                }
+            } else {
+                info(
+                    "the cut parts cannot be joined by stream copy (a segment re-encoded, or the parts differ in codec parameters); re-cutting every segment from the source into one re-encode",
+                );
+            }
+        }
+        if !compatible {
+            c::join_from_source(&input, &segments, &output, &meta, crf, &preset, &tmp);
+            join_reencoded = true;
+            outcomes = outcomes
+                .iter()
+                .map(|o| outcome(&meta, &output, true, o.reasons.clone()))
+                .collect();
+        }
+        for t in &temps {
+            let _ = std::fs::remove_file(t);
+            st().temp_files.retain(|x| x != t);
+        }
+        remove_temp_dir(&tmp);
+    }
+
+    let result = probe(&output, Role::Output);
+    let expected: f64 = requested.iter().map(|(s0, e)| e - s0).sum();
+    let reencoded = join_reencoded || outcomes.iter().any(|o| o.reencoded);
+    // report_precision
+    let snaps: Vec<Option<bool>> = outcomes.iter().map(|o| o.start_snapped).collect();
+    let start_snapped: Option<bool> = if snaps.contains(&Some(true)) {
+        Some(true)
+    } else if snaps.iter().any(Option::is_none) {
+        None
+    } else {
+        Some(false)
+    };
+    let least = outcomes
+        .iter()
+        .map(|o| o.precision)
+        .min_by_key(|p| PRECISION_ORDER.iter().position(|x| x == p).unwrap())
+        .unwrap();
+    let segment_precision: Value = if outcomes.len() > 1 {
+        json!(outcomes.iter().map(|o| o.precision).collect::<Vec<_>>())
+    } else {
+        Value::Null
+    };
+    let precision = least;
+    let mut reencode_reason: Vec<String> = vec![];
+    if reencoded {
+        let mut all: Vec<String> = forced.clone();
+        for o in &outcomes {
+            all.extend(o.reasons.iter().cloned());
+        }
+        if join_reencoded {
+            all.push("concat_fallback".into());
+        }
+        for r in all {
+            if !reencode_reason.contains(&r) {
+                reencode_reason.push(r);
+            }
+        }
+    }
+    let got = result["duration"].as_f64();
+    let error_ms = match got {
+        Some(gv) if !dry => Some(round_to((gv - expected) * 1000.0, 3)),
+        _ => None,
+    };
+    let mode = if !reencoded {
+        "copy"
+    } else if accurate {
+        "accurate"
+    } else {
+        "hybrid"
+    };
+    let mut notes: Vec<String> = vfr_notes.clone();
+    notes.extend(join_notes.iter().cloned());
+    for o in &outcomes {
+        notes.extend(o.notes.iter().cloned());
+    }
+    let mut verification: Vec<Value> = vec![];
+    if !dry && mode == "copy" && requested.len() > 1 {
+        let mut tol = if tolerance >= 0.0 {
+            expected.min(tolerance)
+        } else {
+            expected
+        };
+        if let Some(f) = fps_nz
+            && truthy(&result["video"])
+        {
+            tol = tol.max(1.0 / f);
+        }
+        let delta = got.map(|gv| gv - expected);
+        let ok = delta.is_some_and(|d| d.abs() <= tol + 1e-6);
+        verification.push(
+            json!({"step": "cut_total_duration", "property": "output_duration",
+            "expected": round_to(expected, 6), "measured": got.map(|x| round_to(x, 6)),
+            "delta": delta.map(|x| round_to(x, 6)), "tolerance": round_to(tol, 6),
+            "provenance": "user_specified", "ok": ok}),
+        );
+        if !ok {
+            let message = format!(
+                "stream-copy total duration: wrote {}, requested {expected:.3}s (tolerance {tol:.3}s); use --accurate to re-encode the cut",
+                fmt_secs(got)
+            );
+            notes.push(message.clone());
+            info(&message);
+        }
+    }
+    // copy_landing: where the copied video can land, from the source's keyframes
+    let land: Option<(Vec<(f64, f64)>, f64)> = if dry || mode != "copy" || !truthy(&result["video"])
+    {
+        None
+    } else {
+        let vend = c::video_end(&input, &meta);
+        let (spans, pk): (Vec<c::Window>, Option<c::Packets>) = match &plans {
+            Some(pl) => (
+                pl.iter()
+                    .map(|p| {
+                        (
+                            p.start_pts,
+                            if p.end_bound.is_none() {
+                                vend
+                            } else {
+                                p.end_bound
+                            },
+                        )
+                    })
+                    .collect(),
+                packets.clone(),
+            ),
+            None => {
+                let (s0, e) = segments[0];
+                let key = c::seek_keyframe(&input, s0);
+                let hidden = key.is_some_and(|k| outcomes[0].edit_list && k.0 <= s0 + 1e-6);
+                let sp = match key {
+                    Some(k) => vec![(if hidden { k.2 } else { Some(k.0) }, Some(e))],
+                    None => vec![],
+                };
+                let w = c::packet_windows(&[(s0, s0 + 2.0)], 0.0, None);
+                (sp, c::read_packets(&input, &w))
+            }
+        };
+        if let Some(f) = fps_nz
+            && !spans.is_empty()
+            && !spans.iter().any(|(x, y)| x.is_none() || y.is_none())
+        {
+            let reorder = pk
+                .as_ref()
+                .map(|p| {
+                    p.list
+                        .iter()
+                        .filter_map(|(pt, dt, _)| Some((*pt)? - (*dt)?))
+                        .fold(0.0f64, f64::max)
+                })
+                .unwrap_or(0.0);
+            Some((
+                spans
+                    .iter()
+                    .map(|(x, y)| (x.unwrap(), y.unwrap()))
+                    .collect(),
+                1.0 / f + reorder,
+            ))
+        } else {
+            None
+        }
+    };
+    let snapped_segments: Value = match &land {
+        Some((sp, _)) => json!(
+            sp.iter()
+                .map(|(i, o)| vec![round_to(*i, 6), round_to(*o, 6)])
+                .collect::<Vec<_>>()
+        ),
+        None => Value::Null,
+    };
+    if land.is_none() && mode == "copy" && !dry && truthy(&result["video"]) {
+        notes.push("the keyframes this copy could land on could not be read, so its length was not checked against them".into());
+    }
+    if let Some((sp, slack)) = &land {
+        let vmeasured = result["video"]["duration"].as_f64().filter(|x| *x != 0.0);
+        let want: f64 = sp.iter().map(|(i, o)| o - i).sum();
+        let tol = sp.len() as f64 * slack
+            + if vmeasured.is_some() {
+                0.0
+            } else {
+                COPY_AUDIO_SLACK
+            };
+        let measured = vmeasured.or(got);
+        let delta = measured.map(|m| m - want);
+        let ok = delta.is_some_and(|d| d.abs() <= tol + 1e-6);
+        verification.push(json!({"step": "copy_span", "property": "output_duration", "expected": round_to(want, 6),
+            "measured": measured.map(|m| round_to(m, 6)), "delta": delta.map(|d| round_to(d, 6)),
+            "tolerance": round_to(tol, 6), "provenance": "input_premeasurement", "ok": ok}));
+        if !ok {
+            let message = format!(
+                "the stream copy's picture is {} where its keyframes allow {want:.3}s (tolerance {tol:.3}s); use --accurate to re-encode the cut",
+                fmt_secs(measured)
+            );
+            notes.push(message.clone());
+            info(&message);
+        }
+    }
+    let drift = match &land {
+        Some((sp, _)) => sp
+            .iter()
+            .zip(&requested)
+            .map(|((i, o), (s0, e))| (i - s0).abs().max((o - e).abs()))
+            .fold(f64::NEG_INFINITY, f64::max),
+        None => 0.0,
+    };
+    if drift > COPY_DRIFT_WARN {
+        let message = format!(
+            "the stream copy lands up to {drift:.3}s from the requested cut (snapped_segments against requested_*); --accurate re-encodes it on the frame"
+        );
+        notes.push(message.clone());
+        warn(
+            &message,
+            "copy_drift_large",
+            vec![
+                ("seconds", json!(round_to(drift, 6))),
+                ("threshold", json!(COPY_DRIFT_WARN)),
+            ],
         );
     }
-    std::fs::rename(&staging, out)
-        .unwrap_or_else(|e| fail("input", "rename_failed", &e.to_string()));
-    doc["status"] = json!("completed");
-    doc["verified"] = json!(true);
-    doc["lossless"] = json!(true);
-    doc["output_duration"] = json!(out_dur);
-    doc["duration_delta_seconds"] = json!(delta);
-    doc["verification"] = verification;
-    eprintln!(
-        "wrote {} ({out_dur:.3}s, expected ~{span:.3}s, lossless stream copy)",
-        a.output
-    );
-    println!("{}", serde_json::to_string_pretty(&doc).unwrap());
+    // possible_reencode_reason
+    let possible: Vec<String> = if !dry || mode != "copy" {
+        vec![]
+    } else {
+        let mut p = strs(&["copy_failed", "stream_lost"]);
+        if outcomes.iter().any(|o| o.length_unjudged) {
+            p.push("tolerance".into());
+        }
+        if segments.len() > 1 {
+            p.push("concat_fallback".into());
+        }
+        p
+    };
+    if !possible.is_empty() {
+        let mut why = format!(
+            "planned as a stream copy: a real run may re-encode it instead (mode hybrid, reencode_reason {})",
+            possible.join(", ")
+        );
+        if possible.iter().any(|x| x == "tolerance") {
+            why.push_str(&format!(
+                "; where the copy lands is measured only from the written file, and a copy that lands {tolerance:.2}s (--tolerance) or more from the requested cut is re-encoded"
+            ));
+        }
+        notes.push(why);
+    }
+    let single = (outcomes.len() == 1).then(|| outcomes[0].clone());
+    let stored = single.as_ref().and_then(|o| o.stored_preroll);
+    if single.as_ref().is_some_and(|o| o.edit_list)
+        && let Some(stv) = stored.filter(|x| *x != 0.0)
+    {
+        notes.push(format!(
+            "{stv:.3}s of pre-roll is stored, hidden by the MP4 edit list; a player or tool that ignores edit lists will show it"
+        ));
+    }
+    let mut end_snaps: Value = Value::Null;
+    if let Some(jc) = &join_check
+        && jc["ok"] == true
+        && !join_reencoded
+    {
+        let pl = plans.as_ref().unwrap();
+        end_snaps = json!(
+            outcomes
+                .iter()
+                .zip(pl)
+                .zip(&segments)
+                .map(|((o, p), (_, e))| match p.end_pts {
+                    Some(ep) if !o.reencoded => json!(round_to(ep - e, 3) + 0.0),
+                    _ => Value::Null,
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+    let remedy = single.as_ref().is_some_and(|o| {
+        !reencoded
+            && !o.edit_list
+            && o.start_snapped == Some(true)
+            && EDIT_LIST_EXTS.contains(&ext.as_str())
+            && !is_audio_output(&output)
+    });
+    let at = match outcomes.first() {
+        Some(o) if !reencoded && !o.edit_list && o.landed_pts.is_some() => o.landed_pts.unwrap(),
+        _ => segments[0].0,
+    };
+    let (skew, mut skew_note) = if dry {
+        (None, None)
+    } else {
+        c::av_skew(&result, remedy, c::source_skew(&input, &meta, at))
+    };
+    if reencoded {
+        skew_note = None;
+    }
+    if let Some(n) = &skew_note {
+        info(n);
+        notes.push(n.clone());
+    }
+    info(&format!(
+        "wrote {output} ({}, expected ~{expected:.3}s, {}, {precision} precision)",
+        fmt_secs(got),
+        if reencoded {
+            "re-encoded"
+        } else {
+            "lossless stream copy"
+        }
+    ));
+    let expect_streams = json!({"video": i64::from(truthy(&meta["video"]) && !is_audio_output(&output)),
+                                "audio": i64::from(truthy(&meta["audio"]))});
+    let src_audio = meta["audio_streams"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let out_audio_n = if !dry {
+        result["audio_streams"].as_array().map_or(0, Vec::len)
+    } else {
+        src_audio.len().min(1)
+    };
+    let dropped_audio: i64 = if src_audio.is_empty() {
+        0
+    } else {
+        src_audio.len() as i64 - out_audio_n as i64
+    };
+    if dropped_audio > 0 {
+        let msg = format!(
+            "the source has {} audio tracks; this cut kept {out_audio_n} and left {dropped_audio} out (cut writes one audio track, on a stream copy as on a re-encode)",
+            src_audio.len()
+        );
+        warn(
+            &msg,
+            "audio_tracks_dropped",
+            vec![
+                ("source", json!(src_audio.len())),
+                ("kept", json!(out_audio_n)),
+                ("dropped", json!(dropped_audio)),
+            ],
+        );
+        notes.push(msg);
+    }
+    let leads: Vec<(usize, f64)> = outcomes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| o.audio_lead.map(|l| (i + 1, l)))
+        .collect();
+    if !leads.is_empty() {
+        let where_ = if outcomes.len() > 1 {
+            format!(
+                " (segment{} {})",
+                if leads.len() > 1 { "s" } else { "" },
+                leads
+                    .iter()
+                    .map(|(i, _)| i.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            String::new()
+        };
+        let sum: f64 = leads.iter().map(|(_, s0)| s0).sum();
+        warn(
+            &format!(
+                "the stream copy left out {sum:.3}s of silence before the sound{where_}, so the sound is early against the source's picture; --accurate keeps it"
+            ),
+            "audio_lead_dropped",
+            vec![
+                ("seconds", json!(round_to(sum, 6))),
+                (
+                    "segments",
+                    json!(
+                        leads
+                            .iter()
+                            .map(|(i, s0)| json!({"index": i, "seconds": s0}))
+                            .collect::<Vec<_>>()
+                    ),
+                ),
+            ],
+        );
+    }
+    let (nearest_found, dropped_non_av) = {
+        let gl = c::g();
+        (gl.nearest.clone(), !gl.dropped.is_empty())
+    };
+    let mut nearest = nearest_found.clone();
+    nearest.sort_by(f64::total_cmp);
+    let lossless_alternative = if mode == "hybrid"
+        && !nearest_found.is_empty()
+        && segments.len() == 1
+    {
+        let s0 = segments[0].0;
+        let mut best = nearest_found[0];
+        for k in &nearest_found[1..] {
+            if (k - s0).abs() < (best - s0).abs() {
+                best = *k;
+            }
+        }
+        json!(format!(
+            "--start {best:.3} lands on a keyframe: stream copy with no re-encode, {:.2}s off the requested start",
+            (best - s0).abs()
+        ))
+    } else {
+        Value::Null
+    };
+    let r6 = |x: f64| round_to(x, 6);
+    let one = requested.len() == 1;
+    let mut extra: Vec<(String, Value)> = vec![
+        ("expected_duration".into(), json!(r6(expected))),
+        ("duration_error_ms".into(), json!(error_ms)),
+        ("precision".into(), json!(precision)),
+        ("reencoded".into(), json!(reencoded)),
+        ("expect_streams".into(), expect_streams),
+        ("stream_reference".into(), json!([meta.clone()])),
+        (
+            "stream_windows".into(),
+            json!(
+                requested
+                    .iter()
+                    .map(|(s0, e)| vec![*s0, *e])
+                    .collect::<Vec<_>>()
+            ),
+        ),
+        ("dropped_non_av_streams".into(), json!(dropped_non_av)),
+        ("dropped_audio_streams".into(), json!(dropped_audio.max(0))),
+        (
+            "requested_start".into(),
+            if one {
+                json!(r6(requested[0].0))
+            } else {
+                Value::Null
+            },
+        ),
+        (
+            "requested_end".into(),
+            if one {
+                json!(r6(requested[0].1))
+            } else {
+                Value::Null
+            },
+        ),
+        (
+            "requested_segments".into(),
+            if one {
+                Value::Null
+            } else {
+                json!(
+                    requested
+                        .iter()
+                        .map(|(s0, e)| vec![r6(*s0), r6(*e)])
+                        .collect::<Vec<_>>()
+                )
+            },
+        ),
+        ("snapped_segments".into(), snapped_segments),
+        ("word_segments".into(), Value::Null),
+        ("requested_duration".into(), json!(r6(expected))),
+        (
+            "output_duration".into(),
+            match got {
+                Some(gv) if !dry => json!(r6(gv)),
+                _ => Value::Null,
+            },
+        ),
+        (
+            "duration_delta_seconds".into(),
+            json!(error_ms.map(|e| r6(e / 1000.0))),
+        ),
+        ("mode".into(), json!(mode)),
+        ("possible_reencode_reason".into(), json!(possible)),
+        ("keyframe_snapped".into(), json!(start_snapped)),
+        ("start_snapped".into(), json!(start_snapped)),
+        ("reencode_reason".into(), json!(reencode_reason)),
+        ("least_exact_precision".into(), json!(least)),
+        ("segment_precision".into(), segment_precision),
+        (
+            "edit_list".into(),
+            json!(single.as_ref().is_some_and(|o| o.edit_list)),
+        ),
+        ("stored_preroll_seconds".into(), json!(stored)),
+        ("av_start_skew_seconds".into(), json!(skew)),
+        (
+            "join_check".into(),
+            join_check.clone().unwrap_or(Value::Null),
+        ),
+        ("segment_end_snap_seconds".into(), end_snaps),
+        (
+            "declick_ms".into(),
+            if segments.len() > 1 && truthy(&meta["audio"]) && (join_reencoded || accurate) {
+                json!(declick * 1000.0)
+            } else {
+                Value::Null
+            },
+        ),
+        ("notes".into(), json!(notes)),
+    ];
+    if let Some(vc) = vfr_check {
+        extra.push(("vfr_check".into(), vc));
+    }
+    extra.push((
+        "nearest_keyframes".into(),
+        if nearest.is_empty() {
+            Value::Null
+        } else {
+            json!(nearest)
+        },
+    ));
+    extra.push(("lossless_alternative".into(), lossless_alternative));
+    extra.push(("snap".into(), Value::Null));
+    extra.push(("verification".into(), json!(verification)));
+    extra.push(("audition".into(), Value::Null));
+    emit(&output, extra);
 }

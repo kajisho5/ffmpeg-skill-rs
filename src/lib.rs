@@ -12,6 +12,7 @@ pub mod args;
 pub mod brand;
 pub mod captions;
 pub mod color;
+pub mod cutting;
 pub mod decision;
 pub mod emit;
 pub mod eq;
