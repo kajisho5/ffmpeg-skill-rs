@@ -782,3 +782,181 @@ pub fn resolve_emoji_assets(flag: Option<&str>, brand: Option<&Value>) -> Option
 pub fn quoted(s: &str) -> String {
     repr(s)
 }
+
+/// One line's drawtext metrics as drawtext_line_metrics() reads them.
+#[derive(Clone, Copy, Debug)]
+pub struct LineMetrics {
+    pub w: f64,
+    pub top: f64,
+    pub bottom: f64,
+    pub lh: f64,
+}
+
+/// tempfile.mkdtemp(prefix): a 0700 directory of a name nobody can guess, under the temp root.
+fn mkdtemp(prefix: &str) -> String {
+    use std::os::unix::fs::DirBuilderExt;
+    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+        ^ ((std::process::id() as u64) << 32);
+    for _ in 0..100 {
+        let name: String = (0..8)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                chars[((seed >> 33) % chars.len() as u64) as usize]
+            })
+            .collect();
+        let path = format!("{}/{prefix}{name}", crate::runner::temp_root());
+        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
+            return path;
+        }
+    }
+    crate::state::not_ported("ffmpeg-skill", "a run with no private temp directory")
+}
+
+/// drawtext_line_metrics(lines, font_opt, fontsize): each line's drawtext metrics as this ffmpeg
+/// measures it ALONE, on one line, where the 8.0/8.0.1/8.1.0 newline bug cannot reach it (None
+/// for an empty line). drawtext's y expression print()s them, one drawtext per line on a generated
+/// one-frame picture, the line files in a temporary directory removed afterwards; it runs under
+/// --dry-run too (run_analysis, recorded), and the last value of each line wins.
+pub fn drawtext_line_metrics(
+    lines: &[String],
+    font_opt: &str,
+    fontsize: i128,
+) -> Vec<Option<LineMetrics>> {
+    let mut out: Vec<Option<LineMetrics>> = vec![None; lines.len()];
+    let td = mkdtemp("ffmpeg-skill-measure-");
+    st().temp_dirs.push(td.clone());
+    let mut chain = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let cleaned = crate::py::drawtext_clean(line);
+        let name = format!("t_{}.txt", &crate::py::sha256_hex(cleaned.as_bytes())[..16]);
+        let path = format!("{td}/{name}");
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            if !std::path::Path::new(&path).exists()
+                && let Ok(mut f) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .custom_flags(0o400000) // O_NOFOLLOW
+                    .open(&path)
+            {
+                let _ = f.write_all(cleaned.as_bytes());
+            }
+        }
+        chain.push(format!(
+            "drawtext=textfile={}:expansion=none:{font_opt}:fontsize={fontsize}:x=0:y='print({},16)+print(text_w,16)+print(top_a,16)+print(bottom_d,16)+print(lh,16)'",
+            crate::decision::escape_filter_path(&path),
+            -(1000 + i as i64)
+        ));
+    }
+    if chain.is_empty() {
+        let _ = std::fs::remove_dir_all(&td);
+        st().temp_dirs.retain(|d| d != &td);
+        return out;
+    }
+    let cmd: Vec<String> = [
+        crate::runner::require_tool("ffmpeg").as_str(),
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=16x16:r=1",
+        "-frames:v",
+        "1",
+        "-vf",
+        &chain.join(","),
+        "-f",
+        "null",
+        "-",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let proc = crate::analysis::run_analysis(cmd, true, true);
+    let _ = std::fs::remove_dir_all(&td);
+    st().temp_dirs.retain(|d| d != &td);
+    let mut current: Option<usize> = None;
+    let mut values: std::collections::HashMap<usize, Vec<f64>> = Default::default();
+    // 8.x prefixes each value with "[Eval @ 0x...] ", 6.1 prints it bare
+    for raw in proc.stderr.split('\n') {
+        let mut ln = raw.trim_end_matches([' ', '\t', '\r', '\x0b', '\x0c']);
+        if let Some(rest) = ln.strip_prefix("[Eval @ ")
+            && let Some(k) = rest.find(']')
+            && !rest[..k].contains('\n')
+            && rest[k + 1..].starts_with(' ')
+        {
+            ln = &rest[k + 2..];
+        }
+        let Some(v) = parse_print_value(ln) else {
+            continue;
+        };
+        if v <= -1000.0 && v == v.trunc() {
+            let c = (-v) as usize - 1000;
+            current = Some(c);
+            values.insert(c, vec![]);
+        } else if let Some(c) = current {
+            values.entry(c).or_default().push(v);
+        }
+    }
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        match values.get(&i) {
+            Some(got) if got.len() == 4 => {
+                out[i] = Some(LineMetrics {
+                    w: got[0],
+                    top: got[1],
+                    bottom: got[2],
+                    lh: got[3],
+                })
+            }
+            _ => die_with(
+                "ffmpeg",
+                "could not measure a line of --text with drawtext (no print() output from ffmpeg)",
+                DieOpts::default(),
+            ),
+        }
+    }
+    out
+}
+
+/// One value drawtext's print() logged: `-?[0-9]+(\.[0-9]+)?`, `-?nan` or `-?inf`, as float().
+fn parse_print_value(s: &str) -> Option<f64> {
+    let body = s.strip_prefix('-').unwrap_or(s);
+    let neg = body.len() != s.len();
+    let v = match body {
+        "nan" => f64::NAN,
+        "inf" => f64::INFINITY,
+        _ => {
+            let (int, frac) = match body.split_once('.') {
+                Some((a, b)) => (a, Some(b)),
+                None => (body, None),
+            };
+            if int.is_empty() || !int.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            if let Some(f) = frac
+                && (f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return None;
+            }
+            body.parse::<f64>().ok()?
+        }
+    };
+    Some(if neg { -v } else { v })
+}

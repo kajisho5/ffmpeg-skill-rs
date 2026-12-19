@@ -5,20 +5,27 @@
 //! its window. The placement of what was drawn is measured from the run's own graph.
 //! tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, the libass route
-//! (--text-render ass, and the reroute an auto run makes for multi-line text on an FFmpeg whose
-//! drawtext draws a box at each line break), template text with a character outside printable
-//! ASCII (its script's font, advance table and emoji handling are not ported), a Vietnamese
-//! --lang without a font file (the font picked by script), and the environment variables listed
-//! in runner::refuse_env.
+//! The libass route (--text-render ass, and the second pass an auto run makes for multi-line text
+//! on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box at each line break) writes the same
+//! layout as an ASS file drawn by the ass filter.
+//!
+//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, template text with a character
+//! outside printable ASCII (its script's font, advance table and emoji handling are not ported),
+//! a Vietnamese --lang without a font file (the font picked by script), and the environment
+//! variables listed in runner::refuse_env.
 
-use ffskill::analysis::{display_size, input_length, square_pixels, square_pixels_note};
-use ffskill::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread};
+use ffskill::analysis::{
+    display_size, guard_sidecar, input_length, square_pixels, square_pixels_note,
+};
+use ffskill::args::{
+    Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread,
+};
 use ffskill::brand::{brand_caption_style, color_hex, load_brand, py_int};
+use ffskill::captions::{ass_color, ass_escape, splitext_root};
 use ffskill::color::{drawn_chain_full, draws_chroma, rgb_chain_to_bt709};
 use ffskill::decision::{
-    X264_PRESETS, cfr_args, cfr_at_input, default_output, fmt_secs, overlay_format, time_arg,
-    truthy, video_args, windowed_overlay_x, with_cfr,
+    X264_PRESETS, cfr_args, cfr_at_input, default_output, escape_filter_path, fmt_secs,
+    overlay_format, time_arg, truthy, video_args, windowed_overlay_x, with_cfr,
 };
 use ffskill::emit::emit;
 use ffskill::layers::{
@@ -27,9 +34,10 @@ use ffskill::layers::{
 };
 use ffskill::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use ffskill::probe::{Role, probe};
-use ffskill::py::{escape_drawtext, g, py_str, round_int};
+use ffskill::py::{escape_drawtext, g, py_str};
 use ffskill::runner::{
-    drawtext_text_opts, ffmpeg_base, refuse_env, refuse_output_is_input, run_keeping_subtitles,
+    drawtext_text_opts, ffmpeg_base, refuse_env, refuse_output_is_input, require_filter,
+    run_keeping_subtitles,
 };
 use ffskill::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, warn};
 use ffskill::text::{
@@ -218,12 +226,168 @@ struct Boxed {
     x_expr: Option<String>,
 }
 
+/// One text element of the libass route (_ass_overlay.text_overlay_ass's dict).
+#[derive(Clone, Default)]
+struct El {
+    text: String,
+    size: f64,
+    color: String,
+    font: Option<String>,
+    bold: bool,
+    align: i64,
+    x: f64,
+    y: f64,
+    outline: f64,
+    outline_color: String,
+    start: f64,
+    end: f64,
+    fade: Option<(i64, i64)>,
+    move_: Option<[f64; 6]>,
+    scale_t: Option<[f64; 3]>,
+    boxed: bool,
+    box_color: Option<String>,
+    box_alpha: u32,
+}
+
+/// The ASS numpad alignment of a corner chip: 7/9 at the top, 1/3 at the bottom.
+fn corner_align(left: bool, top: bool) -> i64 {
+    match (top, left) {
+        (true, true) => 7,
+        (true, false) => 9,
+        (false, true) => 1,
+        (false, false) => 3,
+    }
+}
+
+/// _ass_overlay.ass_time(sec)
+fn ass_time(sec: f64) -> String {
+    let cs = (sec.max(0.0) * 100.0).round_ties_even() as i64;
+    let (h, rem) = (cs / 360000, cs % 360000);
+    let (m, rem) = (rem / 6000, rem % 6000);
+    let (sec, cs) = (rem / 100, rem % 100);
+    format!("{h}:{m:02}:{sec:02}.{cs:02}")
+}
+
+/// _ass_overlay.ass_field(name): no ASS field delimiter, "Sans" when nothing is left.
+fn ass_field(name: &str) -> String {
+    let out: String = name
+        .chars()
+        .filter(|c| *c as u32 >= 0x20 && !",:\\'".contains(*c))
+        .collect();
+    if out.is_empty() { "Sans".into() } else { out }
+}
+
+/// _ass_overlay.text_overlay_ass(elements, play_w, play_h, path): the ASS document (written
+/// UTF-8 with a BOM by the caller).
+fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> String {
+    let mut header: Vec<String> = [
+        "[Script Info]".to_string(),
+        "ScriptType: v4.00+".into(),
+        format!("PlayResX: {play_w}"),
+        format!("PlayResY: {play_h}"),
+        "WrapStyle: 2".into(),
+        "ScaledBorderAndShadow: yes".into(),
+        "YCbCr Matrix: None".into(),
+        String::new(),
+        "[V4+ Styles]".into(),
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding".into(),
+    ]
+    .to_vec();
+    let mut events: Vec<String> = vec![];
+    for (i, el) in elements.iter().enumerate() {
+        let name = format!("E{i}");
+        let colour = ass_color(&el.color, 0);
+        let outline_colour = ass_color(&el.outline_color, 0);
+        let back = ass_color(
+            el.box_color.as_deref().unwrap_or(&el.outline_color),
+            el.box_alpha,
+        );
+        header.push(format!(
+            "Style: {name},{},{},{colour},{colour},{outline_colour},{back},{},0,0,0,100,100,0,0,{},{:.1},{:.1},{},0,0,0,1",
+            ass_field(el.font.as_deref().filter(|f| !f.is_empty()).unwrap_or("Sans")),
+            el.size.round_ties_even() as i64,
+            if el.bold { -1 } else { 0 },
+            if el.boxed { 3 } else { 1 },
+            el.outline,
+            0.0,
+            el.align
+        ));
+        let mut tags = format!("\\an{}", el.align);
+        match el.move_ {
+            Some([x1, y1, x2, y2, t1, t2]) => tags.push_str(&format!(
+                "\\move({x1:.0},{y1:.0},{x2:.0},{y2:.0},{t1:.0},{t2:.0})"
+            )),
+            None => tags.push_str(&format!("\\pos({:.0},{:.0})", el.x, el.y)),
+        }
+        if let Some((a, b)) = el.fade {
+            tags.push_str(&format!("\\fad({a},{b})"));
+        }
+        if let Some([t1, t2, pct]) = el.scale_t {
+            tags.push_str(&format!(
+                "\\fscx{pct:.0}\\fscy{pct:.0}\\t({t1:.0},{t2:.0},\\fscx100\\fscy100)"
+            ));
+        }
+        events.push(format!(
+            "Dialogue: 0,{},{},{name},,0,0,0,,{{{tags}}}{}",
+            ass_time(el.start),
+            ass_time(el.end),
+            ass_escape(&el.text)
+        ));
+    }
+    let mut lines = header;
+    lines.extend([
+        String::new(),
+        "[Events]".into(),
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text".into(),
+    ]);
+    lines.extend(events);
+    lines.join("\n") + "\n"
+}
+
+/// fonts.font_family_of_file(path): the family name fc-scan reads from the file, else its stem.
+fn font_family_of_file(path: &str) -> Option<String> {
+    if path.is_empty() || !std::path::Path::new(path).is_file() {
+        return None;
+    }
+    if let Some(exe) = ffskill::runner::which("fc-scan")
+        && let Some(out) = ffskill::runner::capture_plain(
+            &[exe, "--format".into(), "%{family[0]}".into(), path.into()],
+            Some(10.0),
+            false,
+        )
+        && out.code == 0
+        && !is_blank(&out.stdout)
+    {
+        return Some(
+            out.stdout
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+        );
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match name.rfind('.') {
+        Some(i) if 0 < i && i < name.len() - 1 => Some(name[..i].to_string()),
+        _ => Some(name.to_string()),
+    }
+}
+
 fn main() {
     refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &["template"]);
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
+    run(&a, &opts, false);
+}
+
+/// main(force_route): `force_ass` is the second pass of an auto run whose drawtext labels came
+/// out multi-line on a build that draws a box at every line break (see the check after the
+/// templates): everything is laid out again, for libass.
+fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     let crf = a.int("crf").unwrap_or(18) as i64;
     let preset = a.str("preset").unwrap();
     let template = a.str("template").unwrap();
@@ -231,9 +395,6 @@ fn main() {
         not_ported(TOOL, "--keep-alpha");
     }
     let text_render = a.str("text_render").unwrap();
-    if text_render == "ass" {
-        not_ported(TOOL, "--text-render ass (the libass route)");
-    }
     let on = |names: &[&str]| -> (bool, String) {
         (
             names.contains(&template.as_str()),
@@ -258,7 +419,7 @@ fn main() {
         .iter()
         .map(|(d, (r, n))| (*d, *r, n.as_str()))
         .collect();
-    refuse_unread(&a, &opts, &reads);
+    refuse_unread(a, opts, &reads);
     let scale = a.float("scale").unwrap_or(1.0);
     if scale <= 0.0 {
         die(format!(
@@ -525,15 +686,38 @@ fn main() {
         "max(0,min(1,if(lt(t,{s:.3}+{fs}),(t-{s:.3})/{fs},if(gt(t,{e:.3}-{fs}),({e:.3}-t)/{fs},1))))",
         fs = g(fade_s)
     );
-    let _ = round_int(fade_s * 1000.0);
+    let fade_ms = (
+        (fade_s * 1000.0).round_ties_even() as i64,
+        (fade_s * 1000.0).round_ties_even() as i64,
+    );
 
-    // which renderer draws the text: drawtext (the libass route is refused above)
+    // which renderer draws the text: libass when asked for, or for the second pass of an auto
+    // run whose drawtext labels came out multi-line on FFmpeg 8.0-8.0.1/8.1.0 (printable ASCII
+    // needs no shaping and has no emoji, the other two reasons)
     let emoji_assets_flag = a.str("emoji_assets");
     let _emoji_assets = resolve_emoji_assets(
         emoji_assets_flag.as_deref().filter(|f| !f.is_empty()),
         if has_brand { Some(&brand) } else { None },
     );
-    let route = "drawtext";
+    let route = if text_render == "ass" || force_ass {
+        "ass"
+    } else {
+        "drawtext"
+    };
+    let ass = route == "ass";
+    let explicit_font = font_file_arg.clone().or(brand_font_file.clone());
+    // ass_font_family(): what libass is asked for by name
+    let ass_font: Option<String> = if !ass {
+        None
+    } else if let Some(ex) = &explicit_font {
+        font_family_of_file(ex)
+            .or(font.clone())
+            .or(brand["font"].as_str().map(str::to_string))
+    } else {
+        Some(asked.clone())
+    };
+    let mut elements: Vec<El> = vec![];
+    let (wf, hf) = (w as f64, h as f64);
     let wrap_mode = a.str("wrap").unwrap();
     let mut sliced: Vec<usize> = vec![];
     let mut wrapped = |text: &str, size_px: i64, frac: f64| -> String {
@@ -663,6 +847,7 @@ fn main() {
                 layer_at(&x_expr, y0, &en)
             ));
             let tx = format!("({x_expr})+{tx_pad}");
+            let (x_rest, x_off) = (m_left + tx_pad, -bar_w + tx_pad);
             let mut draws = vec![];
             for (text, fs, colour, ty) in [
                 (Some(lt_name.clone()), h1, text_c.clone(), y0 + pad),
@@ -681,9 +866,48 @@ fn main() {
                     drawtext_text_opts(&text),
                     ff_color(&colour, 1.0)
                 ));
+                if ass {
+                    // the same three phases the bar itself slides through, as \move Dialogues
+                    let el = El {
+                        text: text.clone(),
+                        size: fs as f64,
+                        color: colour.clone(),
+                        font: ass_font.clone(),
+                        align: 7,
+                        x: x_rest as f64,
+                        y: ty as f64,
+                        outline: 1.0f64.max(fs as f64 / 16.0),
+                        outline_color: "000000".into(),
+                        ..Default::default()
+                    };
+                    let (xr, xo, tyf) = (x_rest as f64, x_off as f64, ty as f64);
+                    elements.push(El {
+                        start: s,
+                        end: s + in_s,
+                        move_: Some([xo, tyf, xr, tyf, 0.0, (in_s * 1000.0).round_ties_even()]),
+                        ..el.clone()
+                    });
+                    if e - out_s > s + in_s {
+                        elements.push(El {
+                            start: s + in_s,
+                            end: e - out_s,
+                            ..el.clone()
+                        });
+                    }
+                    elements.push(El {
+                        start: e - out_s,
+                        end: e,
+                        move_: Some([xr, tyf, xo, tyf, 0.0, (out_s * 1000.0).round_ties_even()]),
+                        ..el
+                    });
+                }
             }
-            fc.push(format!("[v2]{TEXT}[vout]"));
-            filters.extend(draws);
+            if ass {
+                fc.push("[v2]null[vout]".into());
+            } else {
+                fc.push(format!("[v2]{TEXT}[vout]"));
+                filters.extend(draws);
+            }
         }
         "title" => {
             let Some(tt) = title.take() else {
@@ -724,12 +948,31 @@ fn main() {
                     if sub_t.is_some() { " and subtitle" } else { "" }
                 ));
             }
-            filters.push(format!(
+            let drawing = format!(
                 "drawtext={}:{fo}:fontsize={h1}:fontcolor={}{center}:x=(w-text_w)/2:y=(h-text_h)/2-{}:alpha='{fade_a}':{en}",
                 drawtext_text_opts(&title_t),
                 ff_color(&text_c, 1.0),
                 if sub_t.is_some() { h2 } else { 0 }
-            ));
+            );
+            if ass {
+                elements.push(El {
+                    text: title_t.clone(),
+                    size: h1 as f64,
+                    color: text_c.clone(),
+                    font: ass_font.clone(),
+                    align: 5,
+                    x: wf / 2.0,
+                    y: hf / 2.0 - if sub_t.is_some() { h2 as f64 } else { 0.0 },
+                    outline: 1.0f64.max(h1 as f64 / 20.0),
+                    outline_color: "000000".into(),
+                    start: s,
+                    end: e,
+                    fade: Some(fade_ms),
+                    ..Default::default()
+                });
+            } else {
+                filters.push(drawing);
+            }
             let (acc_w, acc_h) = ((base * 0.12) as i64, 2i64.max((base * 0.006) as i64));
             fill_box(
                 &mut filters,
@@ -749,12 +992,31 @@ fn main() {
                 },
             );
             if let Some(st) = &sub_t {
-                filters.push(format!(
+                let drawing = format!(
                     "drawtext={}:{fo}:fontsize={h2}:fontcolor={}{center}:x=(w-text_w)/2:y=(h-text_h)/2+{}:alpha='{fade_a}':{en}",
                     drawtext_text_opts(st),
                     ff_color(&primary, 1.0),
                     sub_y + fdiv(sub_extra, 2)
-                ));
+                );
+                if ass {
+                    elements.push(El {
+                        text: st.clone(),
+                        size: h2 as f64,
+                        color: primary.clone(),
+                        font: ass_font.clone(),
+                        align: 5,
+                        x: wf / 2.0,
+                        y: hf / 2.0 + (sub_y + fdiv(sub_extra, 2)) as f64,
+                        outline: 1.0f64.max(h2 as f64 / 20.0),
+                        outline_color: "000000".into(),
+                        start: s,
+                        end: e,
+                        fade: Some(fade_ms),
+                        ..Default::default()
+                    });
+                } else {
+                    filters.push(drawing);
+                }
             }
         }
         "chapter" | "bug" => {
@@ -788,10 +1050,34 @@ fn main() {
                 ff_color(&bg, 0.7)
             };
             let txt_color = ff_color(if chapter { &bg } else { &text_c }, 1.0);
-            filters.push(format!(
+            let drawing = format!(
                 "drawtext={}:{fo}:fontsize={fs}:fontcolor={txt_color}:x={xe}:y={ye}:box=1:boxcolor={box_color}:boxborderw={pady}|{padx}:alpha='{fade_a}':{en}",
                 drawtext_text_opts(&chip_t)
-            ));
+            );
+            if ass {
+                let box_hex = if chapter { &primary } else { &bg };
+                let (left, topp) = (pos.contains("left"), pos.contains("top"));
+                elements.push(El {
+                    text: chip_t.clone(),
+                    size: fs as f64,
+                    color: if chapter { bg.clone() } else { text_c.clone() },
+                    font: ass_font.clone(),
+                    align: corner_align(left, topp),
+                    x: if left { m_left } else { w - m_right } as f64,
+                    y: if topp { m_top } else { h - m_bottom } as f64,
+                    boxed: true,
+                    box_color: Some(box_hex.clone()),
+                    box_alpha: if chapter { 0x19 } else { 0x4C },
+                    outline: pady as f64,
+                    outline_color: box_hex.clone(),
+                    start: s,
+                    end: e,
+                    fade: Some(fade_ms),
+                    ..Default::default()
+                });
+            } else {
+                filters.push(drawing);
+            }
         }
         "progress" => {
             let bh = 3i64.max((base * 0.008) as i64);
@@ -845,12 +1131,40 @@ fn main() {
             };
             let alpha = format!("min({pop},{fade_a})");
             let sticker_text = wrapped(&tt, fs, chip_frac(m_left, m_right, padx));
-            filters.push(format!(
+            let drawing = format!(
                 "drawtext={}:{fo}:fontsize={fs}:fontcolor={}:x={xe}:y='{ye}':box=1:boxcolor={}:boxborderw={pady}|{padx}:alpha='{alpha}':{en}",
                 drawtext_text_opts(&sticker_text),
                 ff_color(&bg, 1.0),
                 ff_color(&primary, 0.95)
-            ));
+            );
+            if ass {
+                let (left, topp) = (pos.contains("left"), pos.contains("top"));
+                let y_rest = if topp { m_top } else { h - m_bottom };
+                let y_start = y_rest + rise;
+                let xx = if left { m_left } else { w - m_right } as f64;
+                let pop_ms = (pop_s * 1000.0).round_ties_even();
+                elements.push(El {
+                    text: sticker_text.clone(),
+                    size: fs as f64,
+                    color: bg.clone(),
+                    font: ass_font.clone(),
+                    align: corner_align(left, topp),
+                    x: xx,
+                    y: y_rest as f64,
+                    boxed: true,
+                    box_color: Some(primary.clone()),
+                    box_alpha: 0x0D,
+                    outline: pady as f64,
+                    outline_color: primary.clone(),
+                    start: s,
+                    end: e,
+                    fade: Some((pop_ms as i64, 250.min(fade_ms.1))),
+                    move_: Some([xx, y_start as f64, xx, y_rest as f64, 0.0, pop_ms]),
+                    ..Default::default()
+                });
+            } else {
+                filters.push(drawing);
+            }
         }
         "hook" => {
             let Some(tt) = title.take() else {
@@ -886,11 +1200,29 @@ fn main() {
                     x_expr: None,
                 },
             );
-            filters.push(format!(
+            let drawing = format!(
                 "drawtext={}:{fo}:fontsize={h1}:fontcolor={}{center}:x=(w-text_w)/2:y=(h-text_h)/2:{hen}",
                 drawtext_text_opts(&hook_title),
                 ff_color(&text_c, 1.0)
-            ));
+            );
+            if ass {
+                elements.push(El {
+                    text: hook_title.clone(),
+                    size: h1 as f64,
+                    color: text_c.clone(),
+                    font: ass_font.clone(),
+                    align: 5,
+                    x: wf / 2.0,
+                    y: hf / 2.0,
+                    outline: 1.0f64.max(h1 as f64 / 20.0),
+                    outline_color: "000000".into(),
+                    start: s,
+                    end: he,
+                    ..Default::default()
+                });
+            } else {
+                filters.push(drawing);
+            }
             let span = 0.001f64.max(he - s);
             fill_box(
                 &mut filters,
@@ -914,16 +1246,35 @@ fn main() {
             let fs = (base * 0.09) as i64;
             let bw = 2i64.max((fs as f64 / 12.0) as i64);
             let (white, black) = (ff_color("FFFFFF", 1.0), ff_color("000000", 1.0));
-            for (text, y) in [
-                (top.take(), format!("{m_top}")),
-                (bottom.take(), format!("h-text_h-{m_bottom}")),
+            for (text, y, is_top) in [
+                (top.take(), format!("{m_top}"), true),
+                (bottom.take(), format!("h-text_h-{m_bottom}"), false),
             ] {
                 let Some(text) = text else { continue };
                 let meme_line = wrapped(&text.to_uppercase(), fs, SAFE_WIDTH_FRACTION);
-                filters.push(format!(
+                let drawing = format!(
                     "drawtext={}:{fo}:fontsize={fs}:fontcolor={white}:borderw={bw}:bordercolor={black}{center}:x=(w-text_w)/2:y={y}:{en}",
                     drawtext_text_opts(&meme_line)
-                ));
+                );
+                if ass {
+                    elements.push(El {
+                        text: meme_line.clone(),
+                        size: fs as f64,
+                        color: "FFFFFF".into(),
+                        font: ass_font.clone(),
+                        bold: true,
+                        align: if is_top { 8 } else { 2 },
+                        x: wf / 2.0,
+                        y: if is_top { m_top } else { h - m_bottom } as f64,
+                        outline: bw as f64,
+                        outline_color: "000000".into(),
+                        start: s,
+                        end: e,
+                        ..Default::default()
+                    });
+                } else {
+                    filters.push(drawing);
+                }
             }
         }
         "countdown" => {
@@ -934,24 +1285,50 @@ fn main() {
                 let ks = s + (n - k) as f64 * seg;
                 let ke = ks + seg;
                 let pulse = format!("1-0.15*min(1,(t-{ks:.3})/{:.3})", seg * 0.5);
-                filters.push(format!(
+                let drawing = format!(
                     "drawtext=text='{k}':{fo}:fontsize={fs}:fontcolor={}:borderw={}:bordercolor={}:x=(w-text_w)/2:y=(h-text_h)/2:alpha='{pulse}':enable='{}'",
                     ff_color(&primary, 1.0),
                     2i64.max(fdiv(fs, 40)),
                     ff_color(&bg, 1.0),
                     window_expr_checked(Some(ks), Some(ke), &meta, k > 0)
-                ));
+                );
+                if ass {
+                    elements.push(El {
+                        text: k.to_string(),
+                        size: fs as f64,
+                        color: primary.clone(),
+                        font: ass_font.clone(),
+                        align: 5,
+                        x: wf / 2.0,
+                        y: hf / 2.0,
+                        outline: 2i64.max(fdiv(fs, 40)) as f64,
+                        outline_color: bg.clone(),
+                        start: ks,
+                        end: ke,
+                        scale_t: Some([0.0, seg * 500.0, 115.0]),
+                        ..Default::default()
+                    });
+                } else {
+                    filters.push(drawing);
+                }
             }
         }
         _ => unreachable!(),
     }
 
-    if drawtext_draws_newline_glyph() && pending_multiline() {
-        if text_render == "auto" {
-            not_ported(
-                TOOL,
-                "multi-line text on an FFmpeg whose drawtext draws a box at each line break (the libass route)",
+    // FFmpeg 8.0, 8.0.1 and 8.1 draw the font's missing-glyph box at the end of every line but
+    // the last of a multi-line drawtext (and widen text_w by it). Every template lays out the same
+    // elements for libass, so an auto run whose labels came out multi-line is laid out again on
+    // that route; a pinned drawtext run says so.
+    if route == "drawtext" && drawtext_draws_newline_glyph() && pending_multiline() {
+        if text_render == "auto" && !force_ass {
+            info(
+                "multi-line text: this ffmpeg's drawtext draws a box at each line break (FFmpeg 8.0-8.0.1 and 8.1.0; fixed in 8.0.2/8.1.1), so it is rendered through libass",
             );
+            ffskill::state::st()
+                .pending_files
+                .retain(|(p, _)| !p.rsplit('/').next().unwrap_or("").starts_with("t_"));
+            return run(a, opts, true);
         }
         warn(
             "this ffmpeg's drawtext draws a box at each line break of a multi-line label (FFmpeg 8.0-8.0.1 and 8.1.0; fixed in 8.0.2/8.1.1): drop --text-render drawtext to render it through libass, or upgrade FFmpeg",
@@ -970,6 +1347,58 @@ fn main() {
         .filter(|q| !q.is_empty())
         .collect();
     refuse_output_is_input(&output, &guarded, "the result would replace the source");
+    let ass_fonts_dir = explicit_font
+        .as_deref()
+        .map(|f| ffskill::runner::dirname(&ffskill::runner::abspath(f)));
+    let mut ass_path: Option<String> = None;
+    if ass {
+        // no emoji in printable ASCII: no overlay is built, which a negative --emoji-max refuses
+        let max = a.int("emoji_max").unwrap_or(60);
+        if 0 > max {
+            die_with(
+                "input",
+                format!(
+                    "0 emoji overlays would be built for this job (limit {max}, --emoji-max raises it); ffmpeg's filter graph and the per-frame cost both grow linearly -- split the job, or use --emoji none"
+                ),
+                DieOpts::default(),
+            );
+        }
+        let path = a
+            .str("write_ass")
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| format!("{}_gfx.ass", splitext_root(&output)));
+        require_filter("ass", "drawing this text through libass");
+        let inputs: Vec<&str> = [
+            Some(input.as_str()),
+            brand_path.as_deref(),
+            explicit_font.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|q| !q.is_empty())
+        .collect();
+        guard_sidecar(&path, &inputs, &[&output]);
+        if ffskill::state::st().dry_run {
+            info(&format!(
+                "[dry-run] would write {path} ({} text elements)",
+                elements.len()
+            ));
+        } else {
+            let body = text_overlay_ass(&elements, w, h);
+            if let Err(err) = std::fs::write(&path, format!("\u{feff}{body}")) {
+                die_with(
+                    "output",
+                    format!("could not write {path}: {err}"),
+                    DieOpts::default(),
+                );
+            }
+            info(&format!(
+                "wrote {path} ({} text elements, rendered through libass)",
+                elements.len()
+            ));
+        }
+        ass_path = Some(path);
+    }
 
     let as_layers = alpha_codec
         || !overlay_format(&meta).is_empty()
@@ -1071,7 +1500,50 @@ fn main() {
 
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), input.clone()]);
-    if !fc.is_empty() {
+    if let Some(path) = &ass_path {
+        let mut chains: Vec<String> = if fc.is_empty() {
+            vec![format!(
+                "[0:v]{}{text_or_null}[vout]",
+                if square.is_empty() {
+                    String::new()
+                } else {
+                    format!("{square},")
+                }
+            )]
+        } else {
+            fc.clone()
+        };
+        let mut vf = format!("ass=filename={}", escape_filter_path(path));
+        if let Some(d) = &ass_fonts_dir {
+            vf.push_str(&format!(":fontsdir={}", escape_filter_path(d)));
+        }
+        let mut colours: Vec<&str> = vec![];
+        for el in &elements {
+            colours.push(&el.color);
+            colours.push(&el.outline_color);
+            if let Some(b) = &el.box_color {
+                colours.push(b);
+            }
+        }
+        let vf = drawn_chain_full(
+            &vf,
+            &meta,
+            &colours,
+            "null",
+            &meta,
+            "d",
+            !base_label.is_empty(),
+        );
+        chains.push(format!("[vout]{vf}[vtxt]"));
+        cmd.extend([
+            "-filter_complex".into(),
+            cfr_at_input(&chains.join(";"), &meta, None, "[0:v]", None),
+            "-map".into(),
+            "[vtxt]".into(),
+            "-map".into(),
+            format!("0:a:{audio_stream}?"),
+        ]);
+    } else if !fc.is_empty() {
         cmd.extend([
             "-filter_complex".into(),
             cfr_at_input(&fc.join(";"), &meta, None, "[0:v]", None),
@@ -1116,6 +1588,9 @@ fn main() {
         ("script".into(), json!("latin")),
         ("font_used".into(), font_used),
     ];
+    if let Some(p) = &ass_path {
+        extra.push(("ass".into(), json!(p)));
+    }
     if !sliced.is_empty() {
         extra.push(("broken_inside_word".into(), json!(sliced.len())));
     }

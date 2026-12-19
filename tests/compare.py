@@ -890,6 +890,27 @@ GRAPHICS_CASES = [
     ("title --emoji-scale 0", _G + ["--template", "title", "--title", "Hi", "--emoji-scale", "0"]),
     ("title --emoji-max -1", _G + ["--template", "title", "--title", "Hi", "--emoji-max", "-1"]),
     ("title --text-render drawtext", _G + ["--template", "title", "--title", "Hi", "--text-render", "drawtext"]),
+    ("title --text-render ass", _G + ["--template", "title", "--title", "Hi", "--text-render", "ass"]),
+    ("title and subtitle --text-render ass", _G + ["--template", "title", "--title", "Hi", "--subtitle", "there", "--text-render", "ass"]),
+    ("title, wrapped, --text-render ass", _G + ["--template", "title", "--title", _LONG, "--subtitle", _LONG, "--text-render", "ass"]),
+    ("title, braces and backslashes, --text-render ass", _G + ["--template", "title", "--title", "a {b} \\N c \\", "--text-render", "ass"]),
+    ("title --text-render ass --write-ass", _G + ["--template", "title", "--title", "Hi", "--text-render", "ass", "--write-ass", "OUT.ass"]),
+    ("title --text-render ass --write-ass onto the output", _G + ["--template", "title", "--title", "Hi", "--text-render", "ass", "--write-ass", "OUT.mp4"]),
+    ("title --text-render ass --write-ass onto the input", _G + ["--template", "title", "--title", "Hi", "--text-render", "ass", "--write-ass", "sdr.mp4"]),
+    ("title --text-render ass, a dry run", _G + ["--template", "title", "--title", "Hi", "--text-render", "ass", "--dry-run"]),
+    ("title --text-render ass --emoji-max -1", _G + ["--template", "title", "--title", "Hi", "--text-render", "ass", "--emoji-max", "-1"]),
+    ("title --text-render ass --font-file", _G + ["--template", "title", "--title", "Hi", "COPY:font.ttf", "--font-file", "font.ttf", "--text-render", "ass"]),
+    ("title --text-render ass --brand", _G + ["--template", "title", "--title", "Hi", _BRAND, "--brand", "brand.json", "--text-render", "ass"]),
+    ("lower-third --text-render ass", _G + ["--template", "lower-third", "--name", "Ada Lovelace", "--title", "Analyst", "--text-render", "ass"]),
+    ("lower-third --text-render ass in a short window", _G + ["--template", "lower-third", "--name", "Ada", "--start", "0.2", "--end", "0.6", "--text-render", "ass"]),
+    ("chapter --text-render ass", _G + ["--template", "chapter", "--title", "Part 2 - Setup", "--text-render", "ass"]),
+    ("bug top-left --text-render ass", _G + ["--template", "bug", "--title", "LIVE", "--position", "top-left", "--text-render", "ass"]),
+    ("sticker bottom-left --text-render ass", _G + ["--template", "sticker", "--text", "NEW", "--position", "bottom-left", "--text-render", "ass"]),
+    ("sticker --text-render ass", _G + ["--template", "sticker", "--text", "NEW", "--text-render", "ass"]),
+    ("hook --text-render ass", ["@vertical.mp4", "-o", "OUT.mp4", "--template", "hook", "--title", _LONG, "--text-render", "ass"]),
+    ("meme --text-render ass", _G + ["--template", "meme", "--top", "when the render", "--bottom", "finally finishes", "--text-render", "ass"]),
+    ("countdown --text-render ass", _G + ["--template", "countdown", "--from", "2", "--text-render", "ass"]),
+    ("progress --text-render ass", _G + ["--template", "progress", "--text-render", "ass"]),
     ("title --alpha-codec without --keep-alpha", _G + ["--template", "title", "--title", "Hi", "--alpha-codec", "vp9"]),
     ("title, whitespace only", _G + ["--template", "title", "--title", "   "]),
     ("title with --name", _G + ["--template", "title", "--title", "Hi", "--name", "Ada"]),
@@ -3128,7 +3149,6 @@ WRITE_REFUSED = {
     "export": [["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw"]],
     "graphics": [["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--plan", "OUT.json"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--hw"],
-                 ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--text-render", "ass"],
                  ["@rgba.png", "-o", "OUT.mov", "--template", "title", "--title", "Hi", "--keep-alpha"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Episode — 12"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--lang", "vi"]],
@@ -3230,6 +3250,7 @@ def _normalise(value, d: Path):
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
         value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
         value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
+        value = re.sub(r"ffmpeg-skill-measure-[A-Za-z0-9_]+/t_", "ffmpeg-skill-measure-<tmp>/t_", value)
         value = re.sub(r"/tmp[a-z0-9_]{8}\.txt", "/tmp<tmp>.txt", value)
         value = re.sub(r"ffskill_croppath_[a-z0-9_]{8}\.cmd", "ffskill_croppath_<tmp>.cmd", value)
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)

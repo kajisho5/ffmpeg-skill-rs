@@ -7,10 +7,10 @@
 //! tests/compare.py runs both on the same inputs.
 //!
 //! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, --text with a character outside
-//! printable ASCII (its script's font, advance table and emoji handling are not ported),
-//! multi-line --text on an FFmpeg whose drawtext draws a box at each line break (the per-line
-//! drawtext route), a pixel position of more than 15 digits, and the environment variables
-//! listed in runner::refuse_env.
+//! printable ASCII (its script's font, advance table and emoji handling are not ported), a pixel
+//! position of more than 15 digits, and the environment variables listed in runner::refuse_env.
+//! Multi-line --text on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box at each line break, is
+//! drawn one line per drawtext, each line measured alone by drawtext itself.
 
 use ffskill::analysis::{display_size, square_pixels, square_pixels_note};
 use ffskill::args::{
@@ -30,15 +30,15 @@ use ffskill::layers::{
 };
 use ffskill::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use ffskill::probe::{Role, probe};
-use ffskill::py::{escape_drawtext, g, repr};
+use ffskill::py::{drawtext_clean, escape_drawtext, g, repr};
 use ffskill::runner::{
     drawtext_text_opts, ffmpeg_base, refuse_env, refuse_output_is_input, run_keeping_subtitles,
     still_input_args,
 };
 use ffskill::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, st, warn};
 use ffskill::text::{
-    drawtext_draws_newline_glyph, drawtext_fontfile, font_choice, is_blank, is_multiline,
-    is_printable_ascii, record_font_choice, require_font_file, width_em, wrap_text,
+    drawtext_draws_newline_glyph, drawtext_fontfile, drawtext_line_metrics, font_choice, is_blank,
+    is_multiline, is_printable_ascii, record_font_choice, require_font_file, width_em, wrap_text,
 };
 use serde_json::{Value, json};
 
@@ -541,6 +541,117 @@ fn refuse_not_a_still(path: &str, meta: &Value, flag: &str, instead: &str) {
         ),
         instead,
     );
+}
+
+/// _num(v): a measured pixel value as an expression literal (no exponent form).
+fn num6(v: f64) -> String {
+    let s = format!("{v:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// re.sub(r"\b{word}\b", with, expr)
+fn replace_word(expr: &str, word: &str, with: &str) -> String {
+    let is_w = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(k) = expr[i..].find(word) {
+        let at = i + k;
+        let end = at + word.len();
+        let before_ok = expr[..at].chars().next_back().is_none_or(|c| !is_w(c));
+        let after_ok = expr[end..].chars().next().is_none_or(|c| !is_w(c));
+        out.push_str(&expr[i..at]);
+        if before_ok && after_ok {
+            out.push_str(with);
+        } else {
+            out.push_str(word);
+        }
+        i = end;
+    }
+    out.push_str(&expr[i..]);
+    out
+}
+
+/// The caller's paint for per_line_drawtext().
+struct PerLine<'a> {
+    font_size: i128,
+    border: i128,
+    border_color: &'a str,
+    font_color: &'a str,
+}
+
+/// per_line_drawtext(): the drawtext chain for a multi-line --text on a release whose drawtext
+/// draws a box at each line break: one drawtext per line, each line alone (measured by
+/// drawtext_line_metrics, so the box the bug adds is in no number), placed where one multi-line
+/// drawtext puts it on a fixed release -- text_w the widest line, text_h = lh*(lines-1) + the
+/// first line's top_a + the last line's bottom_d, line i's baseline at y + top_a + i*lh. Every
+/// line's outline is drawn before any line's text; the --box is drawn once, by the first line,
+/// at the block's size.
+fn per_line_drawtext(
+    lines: &[String],
+    x: &str,
+    y: &str,
+    font_opt: &str,
+    p: PerLine,
+    boxo: &[String],
+    timing: &[String],
+) -> String {
+    let m = drawtext_line_metrics(lines, font_opt, p.font_size);
+    let seen: Vec<_> = m.iter().flatten().collect();
+    let lh = seen[0].lh;
+    let width = seen
+        .iter()
+        .map(|d| d.w)
+        .fold(f64::NEG_INFINITY, |a, b| if b > a { b } else { a });
+    // an empty first/last line has no glyphs: drawtext's -32000/64 start values, as it measures them
+    let top = m[0].map(|d| d.top).unwrap_or(-500.0);
+    let bottom = m[m.len() - 1].map(|d| d.bottom).unwrap_or(-500.0);
+    let height = lh * (lines.len() as f64 - 1.0) + top + bottom;
+    let block = |e: &str| {
+        replace_word(
+            &replace_word(e, "text_w", &num6(width)),
+            "text_h",
+            &num6(height),
+        )
+    };
+    let (bx, by) = (block(x), block(y));
+    let passes: Vec<Vec<String>> = if p.border != 0 {
+        vec![
+            vec![
+                format!("borderw={}", p.border),
+                format!("bordercolor={}", p.border_color),
+                "fontcolor=black@0".into(),
+            ],
+            vec![format!("fontcolor={}", p.font_color)],
+        ]
+    } else {
+        vec![vec![format!("fontcolor={}", p.font_color)]]
+    };
+    let mut filters: Vec<String> = vec![];
+    for (n, paint) in passes.iter().enumerate() {
+        for (i, line) in lines.iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let mut opts = vec![
+                drawtext_text_opts(line),
+                format!("fontsize={}", p.font_size),
+                format!("x={bx}"),
+                format!("y={by}+{}", num6(top + i as f64 * lh)),
+                "y_align=baseline".into(),
+                font_opt.to_string(),
+            ];
+            opts.extend(paint.iter().cloned());
+            opts.extend(timing.iter().take(1).cloned());
+            if !boxo.is_empty() && n == 0 && filters.is_empty() {
+                opts.extend(boxo.iter().cloned());
+                opts.push(format!("boxw={}", num6(width)));
+                opts.push(format!("boxh={}", num6(height)));
+            }
+            opts.extend(timing.iter().skip(1).cloned());
+            filters.push(format!("drawtext={}", opts.join(":")));
+        }
+    }
+    filters.join(",")
 }
 
 fn main() {
@@ -1216,26 +1327,43 @@ fn main() {
         } else {
             vec![]
         };
-        if is_multiline(&wrapped) && drawtext_draws_newline_glyph() {
-            not_ported(
-                TOOL,
-                "multi-line --text on an FFmpeg whose drawtext draws a box at each line break (the per-line drawtext route)",
-            );
-        }
-        let mut o: Vec<String> = vec![
-            drawtext_text_opts(&wrapped),
-            format!("fontsize={font_size}"),
-            format!("x={x}"),
-            format!("y={y}"),
-            format!("borderw={border}"),
-            format!("bordercolor={border_color}"),
-            font_opt,
-            format!("fontcolor={font_color}"),
-        ];
-        o.extend(timing.iter().take(1).cloned());
-        o.extend(boxo);
-        o.extend(timing.iter().skip(1).cloned());
-        let drawing = format!("drawtext={}", o.join(":"));
+        let drawing = if is_multiline(&wrapped) && drawtext_draws_newline_glyph() {
+            // this release's drawtext draws the font's missing-glyph box at every line break and
+            // counts it in text_w: one drawtext per line, placed where one block would put it
+            let lines: Vec<String> = drawtext_clean(&wrapped)
+                .split('\n')
+                .map(str::to_string)
+                .collect();
+            per_line_drawtext(
+                &lines,
+                &x,
+                &y,
+                &font_opt,
+                PerLine {
+                    font_size,
+                    border,
+                    border_color: &border_color,
+                    font_color: &font_color,
+                },
+                &boxo,
+                &timing,
+            )
+        } else {
+            let mut o: Vec<String> = vec![
+                drawtext_text_opts(&wrapped),
+                format!("fontsize={font_size}"),
+                format!("x={x}"),
+                format!("y={y}"),
+                format!("borderw={border}"),
+                format!("bordercolor={border_color}"),
+                font_opt,
+                format!("fontcolor={font_color}"),
+            ];
+            o.extend(timing.iter().take(1).cloned());
+            o.extend(boxo);
+            o.extend(timing.iter().skip(1).cloned());
+            format!("drawtext={}", o.join(":"))
+        };
         let mut colours: Vec<&str> = vec![&font_color];
         if border != 0 {
             colours.push(&border_color);
