@@ -2240,12 +2240,14 @@ pub fn place_output_move(src: &str, dst: &str) {
     check_existing_output(&cmd);
     let _lock = Lock::take(dst);
     let copied = st().stream_copy_outputs.contains(&realpath(src));
-    if std::fs::rename(src, dst).is_err() {
-        not_ported("ffmpeg-skill", "placing an output across filesystems");
-    }
-    remember_output(&cmd);
-    if copied {
-        st().stream_copy_outputs.insert(realpath(dst));
+    // shutil.move(): a rename, or a copy and a delete across filesystems
+    let moved = std::fs::rename(src, dst).is_ok()
+        || (std::fs::copy(src, dst).is_ok() && std::fs::remove_file(src).is_ok());
+    if moved {
+        remember_output(&cmd);
+        if copied {
+            st().stream_copy_outputs.insert(realpath(dst));
+        }
     }
 }
 

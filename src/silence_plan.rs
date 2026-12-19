@@ -35,7 +35,7 @@ pub fn os_path_join(a: &str, b: &str) -> String {
     }
 }
 
-fn fin(v: &Value) -> Option<f64> {
+pub fn fin(v: &Value) -> Option<f64> {
     v.as_f64().filter(|x| x.is_finite())
 }
 
@@ -81,7 +81,7 @@ pub fn seek_margin(meta: &Value, at: f64) -> f64 {
 }
 
 /// decision.graph_with_cfr(graph, label, meta): the conform's fps filter after `label`.
-fn graph_with_cfr(graph: String, label: &str, meta: &Value) -> (String, String) {
+pub fn graph_with_cfr(graph: String, label: &str, meta: &Value) -> (String, String) {
     let args = cfr_args(meta, None);
     if args.is_empty() {
         return (graph, label.to_string());
@@ -126,7 +126,7 @@ fn video_encode_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
 }
 
 /// runner.segments_map(segments) applied to `t`.
-fn segments_map(segments: &[(f64, f64)], t: f64) -> f64 {
+pub fn segments_map(segments: &[(f64, f64)], t: f64) -> f64 {
     let mut sum = 0.0;
     for (s, e) in segments {
         let x = t - s;
@@ -138,7 +138,7 @@ fn segments_map(segments: &[(f64, f64)], t: f64) -> f64 {
 }
 
 /// cut._fraction_rate(text)
-fn fraction_rate(text: &str) -> Option<f64> {
+pub fn fraction_rate(text: &str) -> Option<f64> {
     let (num, den) = match text.split_once('/') {
         Some((n, d)) => (n, d),
         None => (text, ""),

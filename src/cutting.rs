@@ -8,11 +8,16 @@
 
 use crate::analysis::{PROBED_AUDIO, PROBED_VIDEO, py_strip, sound_clock};
 use crate::decision::{
-    aac_args, audio_codec_for, audio_codec_of, cfr_args, concat_list_line, grid_at_or_after,
+    aac_args, audio_codec_for, cfr_args, concat_list_line, grid_at_or_after,
     source_codec_video_args, timecode_args, truthy,
 };
 use crate::runner::{
     ext_of, ffmpeg_base, require_tool, run_ffmpeg, run_quiet, with_mapped_chapters,
+};
+// the helpers silence.py's join shares with cut.py's: one implementation, in silence_plan
+pub use crate::silence_plan::{
+    fin, fraction_rate, graph_with_cfr, is_audio_output, os_path_join, own_end, seek_margin,
+    segments_map,
 };
 use crate::state::{die_with, parse_py_float, st};
 use serde_json::{Map, Value, json};
@@ -69,41 +74,9 @@ fn ffprobe(args: &[&str]) -> crate::runner::Output {
     run_quiet(cmd)
 }
 
-/// decision.is_audio_output(path): an audio-only container this skill writes.
-pub fn is_audio_output(path: &str) -> bool {
-    audio_codec_of(&ext_of(path).to_lowercase()).is_some()
-}
-
-/// os.path.join(a, b) for a relative `b`.
-pub fn os_path_join(a: &str, b: &str) -> String {
-    if b.starts_with('/') {
-        return b.to_string();
-    }
-    if a.is_empty() || a.ends_with('/') {
-        format!("{a}{b}")
-    } else {
-        format!("{a}/{b}")
-    }
-}
-
-fn fin(v: &Value) -> Option<f64> {
-    v.as_f64().filter(|x| x.is_finite())
-}
-
 /// A JSON number as a float (None for anything else, as isinstance(x, (int, float)) reads it).
 pub fn num(v: &Value) -> Option<f64> {
     v.as_f64()
-}
-
-/// emit.own_end(stream): where one probed stream ends on the file's own timestamps.
-pub fn own_end(s: &Value) -> Option<f64> {
-    if let Some(d) = fin(&s["duration"])
-        && d > 0.0
-    {
-        return Some(fin(&s["start_time"]).unwrap_or(0.0) + d);
-    }
-    crate::analysis::own_length(s)?;
-    fin(&s["tagged_duration"])
 }
 
 static ORIGINS: LazyLock<Mutex<HashMap<String, f64>>> = LazyLock::new(Default::default);
@@ -1231,14 +1204,6 @@ pub fn predicted_join_steps(parts: &[String]) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// decision.seek_margin(meta, at): how far before `at` an input seek starts.
-pub fn seek_margin(meta: &Value, at: f64) -> f64 {
-    let fmt = meta["format"].as_str().unwrap_or("");
-    let by_ts = fmt.split(',').any(|f| f == "mpegts" || f == "mpeg");
-    let m = if by_ts { 10.0 } else { 1.0 };
-    0.0f64.max(if at < m { at } else { m })
-}
-
 /// decision.cfr_filter(meta, seek=seek)
 pub fn cfr_filter_seek(meta: &Value, seek: f64) -> String {
     let args = cfr_args(meta, None);
@@ -1252,20 +1217,6 @@ pub fn cfr_filter_seek(meta: &Value, seek: f64) -> String {
         );
     }
     format!("fps={rate}")
-}
-
-/// decision.graph_with_cfr(graph, label, meta): the conform's fps filter after `label`.
-fn graph_with_cfr(graph: String, label: &str, meta: &Value) -> (String, String) {
-    let args = cfr_args(meta, None);
-    if args.is_empty() {
-        return (graph, label.to_string());
-    }
-    let rate = &args[args.iter().position(|a| a == "-r").unwrap() + 1];
-    let bare = label.trim_matches(|c| c == '[' || c == ']');
-    (
-        format!("{graph};[{bare}]fps={rate}[{bare}cfr]"),
-        format!("[{bare}cfr]"),
-    )
 }
 
 /// cut.encode_args(meta, dst, crf, preset)
@@ -1286,36 +1237,6 @@ pub fn video_encode_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     let mut a = source_codec_video_args(meta, crf, preset, keep);
     a.extend(cfr_args(meta, None));
     a
-}
-
-/// runner.segments_map(segments) applied to `t`.
-pub fn segments_map(segments: &[(f64, f64)], t: f64) -> f64 {
-    let mut sum = 0.0;
-    for (s, e) in segments {
-        let x = t - s;
-        let x = if x > 0.0 { x } else { 0.0 };
-        let len = e - s;
-        sum += if len < x { len } else { x };
-    }
-    sum
-}
-
-/// cut._fraction_rate(text)
-fn fraction_rate(text: &str) -> Option<f64> {
-    let (num, den) = match text.split_once('/') {
-        Some((n, d)) => (n, d),
-        None => (text, ""),
-    };
-    let n = parse_py_float(num)?;
-    let d = if den.is_empty() {
-        1.0
-    } else {
-        parse_py_float(den)?
-    };
-    if d == 0.0 {
-        return None;
-    }
-    Some(n / d)
 }
 
 struct Chunk<'a> {
