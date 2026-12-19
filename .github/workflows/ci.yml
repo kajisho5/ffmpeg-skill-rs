@@ -20,6 +20,12 @@ jobs:
         with:
           repository: kajisho5/ffmpeg-skill
           path: reference
+      # The reference's argparse wording changes between Python versions (the quoting of choices,
+      # which strings count as a negative number), so the Python side runs on the version the
+      # ports were compared against locally.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - run: cargo fmt --check
       - run: cargo clippy --release -- -D warnings
