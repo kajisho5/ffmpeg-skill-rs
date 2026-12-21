@@ -1086,7 +1086,7 @@ fn main() {
             ("from_center", !from_center),
             ("smooth", smooth == "none"),
             ("aspect", a.str("aspect").is_none()),
-            ("fit", fit == "pad" || fit == "crop"),
+            ("fit", fit == "pad" || fit == "crop"), // --fit crop is what --rect does
             ("width", width.is_none()),
             ("height", height.is_none()),
             ("crop_x", crop_x == 0.5),
@@ -1098,23 +1098,12 @@ fn main() {
             ("flip", flip.is_none()),
             ("audio_stream", audio_stream == 0),
             ("max_speed", max_speed == 4.0),
-            ("pad_color", pad_color == "black" || pad_color == "crop"),
+            ("pad_color", pad_color == "black"),
             ("pad_fill", pad_fill == "color"),
             ("pad_blur", pad_blur == 20),
-            (
-                "crop_path",
-                a.str("crop_path").is_none() || a.str("crop_path").as_deref() == Some("crop"),
-            ),
+            ("crop_path", a.str("crop_path").is_none()),
             ("crop_path_interp", a.str("crop_path_interp").is_none()),
         ];
-        let defaults: Vec<(&str, bool)> = defaults
-            .into_iter()
-            .map(|(k, d)| match k {
-                "duration" => (k, d || a.str("duration").as_deref() == Some("crop")),
-                "aspect" => (k, d || a.str("aspect").as_deref() == Some("crop")),
-                _ => (k, d),
-            })
-            .collect();
         if let Some((k, _)) = defaults.iter().find(|(_, d)| !d) {
             die(format!(
                 "--rect cuts the box and nothing else; run --{} as a second fit.py step",

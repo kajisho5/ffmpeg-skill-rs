@@ -131,8 +131,16 @@ fn main() {
         segments = [(0.0, sa, "1"), (sa, sb, speed.as_str()), (sb, dur, "1")]
             .iter()
             .filter(|(x, y, f)| y - x > 1e-3 || *f != "1")
-            .map(|(x, y, f)| parse_segment(&format!("{}-{}:{f}", py_float(*x), py_float(*y))))
+            .map(|(x, y, f)| parse_segment(&format!("{x:.9}-{y:.9}:{f}")))
             .collect();
+        if segments.is_empty() {
+            // --speed 1 over a clip of no length (a dry run's pending input)
+            die(format!(
+                "--speed {speed} from {} to {} leaves no span of the clip (0..{dur:.3}) to ramp",
+                g(sa),
+                g(sb)
+            ));
+        }
     }
     if segments.is_empty() {
         py_crash("IndexError: list index out of range");

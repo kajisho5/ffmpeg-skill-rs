@@ -30,14 +30,14 @@ fn options() -> Vec<Opt> {
             &["--width"],
             "width",
             Ty::Int,
-            "output width in px; with --height also given, both are used directly (a size or resolution WxH is --width W --height H)",
+            "output width in px, > 0; with --height also given, both are used directly (a size or resolution WxH is --width W --height H)",
             Val::None,
         ),
         opt(
             &["--height"],
             "height",
             Ty::Int,
-            "output height in px; with --width also given, both are used directly",
+            "output height in px, > 0; with --width also given, both are used directly",
             Val::None,
         ),
         opt(
@@ -87,6 +87,15 @@ fn main() {
     if target <= 0.0 {
         die("--duration must be > 0");
     }
+    if format!("{target:.3}") == "0.000" {
+        // the -t below: 0.000 wrote a file with no stream at all
+        die(format!(
+            "--duration {} is 0.000 s to the millisecond, which holds no frame; one frame at {} fps is {:.3} s",
+            a.str("duration").unwrap(),
+            g(fps),
+            1.0 / fps
+        ));
+    }
     if amount <= 1.0 {
         die(format!(
             "--zoom-amount must be > 1.0, got {}",
@@ -101,7 +110,10 @@ fn main() {
     if !truthy(&meta["video"]) {
         die("input has no image/video stream");
     }
-    if meta["duration"].as_f64().unwrap_or(0.0) > 0.5 || truthy(&meta["audio"]) {
+    // a dry run's pending input (an earlier stage's output) is the probe stub: nothing to judge
+    if !truthy(&meta["dry_run"])
+        && (meta["duration"].as_f64().unwrap_or(0.0) > 0.5 || truthy(&meta["audio"]))
+    {
         die(format!(
             "{} is a video, not a still image; insert.py animates a still (Ken Burns). For a clip use broll.py (cutaway) or cut.py/join.py",
             a.input
@@ -112,10 +124,13 @@ fn main() {
     if let Some(n) = square_pixels_note(&meta["video"], "the input") {
         note(n);
     }
+    let ratio = if sh != 0 { sw as f64 / sh as f64 } else { 1.0 };
     if sh == 0 {
-        py_crash("ZeroDivisionError: division by zero");
+        note(format!(
+            "{} does not exist yet, so the planned frame is a placeholder: a real run sizes it from that still",
+            a.input
+        ));
     }
-    let ratio = sw as f64 / sh as f64;
     let (width, height) = (
         a.int("width").filter(|w| *w != 0),
         a.int("height").filter(|h| *h != 0),

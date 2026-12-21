@@ -75,7 +75,7 @@ fn options() -> Vec<Opt> {
             &["--font-size"],
             "font_size",
             Ty::Int,
-            "label font size (default 16)",
+            "label font size, > 0 (default 16)",
             Val::Int(16),
         ),
         opt(
@@ -210,8 +210,8 @@ fn main() {
         ));
     }
     let gap = a.int("gap").unwrap_or(0);
-    if gap < 0 || gap % 2 != 0 {
-        die(format!("--gap must be >= 0 and even, got {gap}"));
+    if gap % 2 != 0 {
+        die(format!("--gap must be even, got {gap}"));
     }
     let background = a.str("background").unwrap();
     validate_color(&background, "--background");

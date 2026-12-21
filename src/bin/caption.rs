@@ -19,8 +19,8 @@ use ffskill::brand::{brand_caption_style, color_hex, load_brand};
 use ffskill::captions::*;
 use ffskill::color::drawn_chain;
 use ffskill::decision::{
-    X264_PRESETS, cfr_args, default_output, escape_filter_path, file_origin, fmt_secs, time_arg,
-    truthy, video_args, with_cfr,
+    X264_PRESETS, cfr_args, default_output, escape_filter_path, file_origin, fmt_secs, truthy,
+    video_args, with_cfr,
 };
 use ffskill::emit::emit;
 use ffskill::layers::{kept_audio_args, measure_placement};
@@ -2577,21 +2577,7 @@ fn main() {
 
     // signed_time_arg(--offset)
     let offset_raw = a.str("offset").unwrap_or_default();
-    let offset = {
-        let t = pystrip(&offset_raw);
-        let (sign, rest) = match t.chars().next() {
-            Some('-') => (-1.0, pystrip(&t[1..])),
-            Some('+') => (1.0, pystrip(&t[1..])),
-            _ => (1.0, t),
-        };
-        if rest.is_empty() {
-            die(format!(
-                "--offset {}: not a time (use seconds, mm:ss, hh:mm:ss.ms, or hh:mm:ss:ff)",
-                repr(&offset_raw)
-            ));
-        }
-        sign * time_arg(rest, "--offset", None)
-    };
+    let offset = ffskill::decision::signed_time_arg(&offset_raw, "--offset", None);
     if max_lines < 1 {
         die("--max-lines must be at least 1");
     }

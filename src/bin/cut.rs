@@ -28,7 +28,7 @@ use ffskill::decision::{
 };
 use ffskill::emit::emit;
 use ffskill::probe::{Role, probe};
-use ffskill::py::{g, py_str, repr};
+use ffskill::py::{g, py_str};
 use ffskill::round_to;
 use ffskill::runner::{
     classify_ffmpeg_failure, declare_time_map, ext_of, fail_if_classified, ffmpeg_base,
@@ -703,13 +703,12 @@ fn parse_segments(spec: &str, fps: Option<f64>, clamp: bool) -> Vec<(f64, f64)> 
             ));
         }
         let (a, b) = raw.rsplit_once('-').unwrap();
-        let (start, end) = (
-            time_arg(a, "--segments", fps),
-            time_arg(b, "--segments", fps),
-        );
-        if start < 0.0 && !clamp {
-            die(format!("segment '{raw}': start must be >= 0"));
-        }
+        let start = if clamp {
+            ffskill::decision::signed_time_arg(a, "--remove", fps)
+        } else {
+            time_arg(a, "--segments", fps)
+        };
+        let end = time_arg(b, "--segments", fps);
         if end <= start {
             die(format!("segment '{raw}': end must be after start"));
         }
@@ -962,27 +961,11 @@ fn main() {
             .filter(|x| !x.is_empty())
             .unwrap_or_else(|| "0".into());
         let start = time_arg(&st_txt, "--start", fps);
-        if start < 0.0 {
-            die(format!(
-                "--start must not be negative, got {}",
-                start_s
-                    .as_deref()
-                    .map(repr)
-                    .unwrap_or_else(|| "None".into())
-            ));
-        }
         if nonempty(&end_s) && nonempty(&dur_s) {
             die("use --end or --duration, not both");
         }
         let end = if nonempty(&end_s) {
-            let e = time_arg(end_s.as_deref().unwrap(), "--end", fps);
-            if e < 0.0 {
-                die(format!(
-                    "--end must not be negative, got {}",
-                    repr(end_s.as_deref().unwrap())
-                ));
-            }
-            e
+            time_arg(end_s.as_deref().unwrap(), "--end", fps)
         } else if nonempty(&dur_s) {
             start + time_arg(dur_s.as_deref().unwrap(), "--duration", fps)
         } else {
