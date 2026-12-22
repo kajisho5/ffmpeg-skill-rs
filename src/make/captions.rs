@@ -227,6 +227,126 @@ pub fn draw(
     })
 }
 
+/// A title over the first `shown` frames: dark letters on light plates, one for each line. `place`
+/// answers where its middle goes, given how tall it is (both in parts of the frame). Returns where
+/// the film's corner goes.
+pub fn title(
+    text: &str,
+    language: &str,
+    frame: &Frame,
+    shown: u64,
+    room: f64,
+    place: impl Fn(f64) -> f64,
+    out: &str,
+) -> (u32, u32) {
+    let mut letters = Letters::new(language, &[]);
+    let size = frame.width.min(frame.height) as f32 * 0.074;
+    let ink = Ink(20, 20, 24, 1.0);
+    let style = Style {
+        edge: 0.0,
+        drop_ink: Ink::NONE,
+        ink,
+        ..Style::caption(size)
+    };
+    let widest = frame.width as f32 * room as f32 - size * 0.7;
+    // as few lines as hold it, about equally long
+    let parts = senses::breaks::pieces(text.trim(), language);
+    let wide: Vec<f32> = parts
+        .iter()
+        .map(|p| letters.width(p.trim_end(), &style))
+        .collect();
+    let space = letters.width("a b", &style) - letters.width("ab", &style);
+    let total: f32 = wide.iter().sum::<f32>() + space * (wide.len() - 1) as f32;
+    let lines_wanted = (total / widest).ceil().max(1.0);
+    let goal = (total / lines_wanted * 1.12).min(widest);
+    let mut lines: Vec<String> = vec![String::new()];
+    let mut now = 0.0;
+    for (p, w) in parts.iter().zip(&wide) {
+        let full = now > 0.0
+            && now + w
+                > if lines.len() as f32 >= lines_wanted {
+                    widest
+                } else {
+                    goal
+                };
+        if full {
+            lines.push(String::new());
+            now = 0.0;
+        }
+        now += w + space;
+        if let Some(l) = lines.last_mut() {
+            l.push_str(p);
+        }
+    }
+    let step = size * 1.42;
+    let around = size * 0.8;
+    let (w, h) = (
+        frame.width,
+        ((lines.len() as f32 * step + 2.0 * around) as u32).next_multiple_of(2),
+    );
+    let tall = h as f64 / frame.height as f64;
+    let top = ((place(tall - 2.0 * around as f64 / frame.height as f64) * frame.height as f64
+        - h as f64 / 2.0)
+        .max(0.0) as u32)
+        .min(frame.height - h)
+        & !1;
+    let failed = |e: std::io::Error| -> ! { die(format!("could not write the title's film: {e}")) };
+    let blank = || Pixmap::new(w, h).unwrap_or_else(|| die("the title does not fit in memory"));
+    let mut full = blank();
+    for (i, l) in lines.iter().enumerate() {
+        let line = letters.line(&[l.trim()], &style);
+        let k = (widest / line.width.max(1.0)).min(1.0);
+        let mut on = blank();
+        let x = (w as f32 - line.width) / 2.0;
+        let y = around + i as f32 * step + step / 2.0 + size * 0.36;
+        plate(
+            &mut on,
+            x - size * 0.35,
+            y - size * 1.02,
+            line.width + size * 0.7,
+            step + 1.0,
+            size * 0.3,
+            Ink(255, 255, 255, 1.0),
+        );
+        letters.draw(&mut on, &line, x, y, &style, |_| ink);
+        let (cx, cy) = (w as f32 / 2.0, y - size * 0.36);
+        let t = Transform::from_translate(cx, cy)
+            .pre_scale(k, 1.0_f32.min(k))
+            .pre_translate(-cx, -cy);
+        full.draw_pixmap(0, 0, on.as_ref(), &smooth(1.0), t, None);
+    }
+    let file = std::fs::File::create(out).unwrap_or_else(|e| failed(e));
+    let mut film =
+        Film::new(std::io::BufWriter::new(file), w, h, frame.rate).unwrap_or_else(|e| failed(e));
+    let at = |size: f32, solid: f32| {
+        let mut p = blank();
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let t = Transform::from_translate(cx, cy)
+            .pre_scale(size, size)
+            .pre_translate(-cx, -cy);
+        p.draw_pixmap(0, 0, full.as_ref(), &smooth(solid), t, None);
+        p
+    };
+    let arrive = [(0.8, 0.5), (0.96, 0.9), (1.03, 1.0), (1.01, 1.0)];
+    let leave = [(1.0, 0.75), (1.0, 0.5), (1.0, 0.25)];
+    let still = shown.saturating_sub((arrive.len() + leave.len()) as u64);
+    let mut show = |p: &Pixmap, n: u64| film.show(p, n as u32).unwrap_or_else(|e| failed(e));
+    if still > 0 {
+        for (s, a) in arrive {
+            show(&at(s, a), 1);
+        }
+        show(&full, still);
+        for (s, a) in leave {
+            show(&at(s, a), 1);
+        }
+    } else {
+        show(&full, shown);
+    }
+    show(&blank(), frame.frames - shown.min(frame.frames));
+    film.finish().unwrap_or_else(|e| failed(e));
+    (0, top)
+}
+
 fn smooth(solid: f32) -> PixmapPaint {
     PixmapPaint {
         opacity: solid,

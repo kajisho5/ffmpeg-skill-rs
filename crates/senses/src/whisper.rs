@@ -93,10 +93,12 @@ fn byte_of_char() -> HashMap<char, u8> {
         .collect()
 }
 
-fn last_row(v: Value) -> Result<Vec<f32>, String> {
+/// The first and the last row of a turn's logits.
+fn end_rows(v: Value) -> Result<(Vec<f32>, Vec<f32>), String> {
     let t: NdTensor<f32, 3> = v.try_into().map_err(|e| format!("logits: {e}"))?;
     let [_, rows, width] = t.shape();
-    Ok(t.to_vec()[(rows - 1) * width..].to_vec())
+    let all = t.to_vec();
+    Ok((all[..width].to_vec(), all[(rows - 1) * width..].to_vec()))
 }
 
 fn best(row: &[f32]) -> usize {
@@ -110,6 +112,15 @@ fn chance(row: &[f32], i: usize) -> f32 {
     let top = row.iter().copied().fold(f32::MIN, f32::max);
     let sum: f32 = row.iter().map(|v| (v - top).exp()).sum();
     (row[i] - top).exp() / sum
+}
+
+/// Whether what was heard is what whisper says when nobody speaks ("you", "Thank you."): it takes the
+/// window for silent, or a few words come without any certainty. `average`: the mean log chance of
+/// the tokens.
+fn invented(silent: f32, average: f32, tokens: usize) -> bool {
+    (silent > 0.6 && average < -0.7)
+        || (silent > 0.85 && tokens < 6)
+        || (tokens < 6 && average < -1.6)
 }
 
 /// Whether the end of `ids` says the same thing over and over, and how much of it to keep.
@@ -354,7 +365,7 @@ impl Listener {
     /// The chance of each language for an encoded window.
     fn language_chances(&self, sound: &Value) -> Result<Vec<f32>, String> {
         let logits = self.decoder.node_id("logits").map_err(|e| e.to_string())?;
-        let row = last_row(self.turn(&[self.start], sound, None, &[logits])?.remove(0))?;
+        let (_, row) = end_rows(self.turn(&[self.start], sound, None, &[logits])?.remove(0))?;
         let of: Vec<f32> = self
             .languages
             .iter()
@@ -381,13 +392,18 @@ impl Listener {
         let mut follow: Vec<Vec<f32>> = vec![vec![]; self.align.len()];
         let mut memory: Vec<Value> = vec![];
         let (mut ids, mut sure): (Vec<i32>, Vec<f32>) = (vec![], vec![]);
+        let mut silent = 0.0;
         let mut say = vec![self.start, language, self.transcribe, self.no_times];
         loop {
             let first = memory.is_empty();
             let mut out = self
                 .turn(&say, sound, (!first).then_some(&memory[..]), &wanted)?
                 .into_iter();
-            let mut row = last_row(out.next().ok_or("no logits")?)?;
+            let (opening, mut row) = end_rows(out.next().ok_or("no logits")?)?;
+            if first {
+                // the token before "no timestamps" says "nobody speaks here"
+                silent = chance(&opening, self.no_times as usize - 1);
+            }
             let mut seen: Vec<NdTensor<f32, 4>> = vec![];
             for _ in &layers {
                 let v = out.next().ok_or("no attention")?;
@@ -432,7 +448,13 @@ impl Listener {
             }
             say = vec![next as i32];
         }
+        let average = sure.iter().map(|p| p.max(1e-6).ln()).sum::<f32>() / sure.len().max(1) as f32;
+        if invented(silent, average, ids.len()) {
+            (ids, sure) = (vec![], vec![]);
+        }
         let rows = ids.len() + 1;
+        let kept = follow.iter_mut();
+        kept.for_each(|f| f.truncate(rows * columns));
         let spans = place(&self.together(&follow, rows, columns), rows, voiced);
         let seconds = |c: usize| c as f64 * 2.0 * HOP as f64 / RATE;
         Ok(Tokens {
@@ -679,6 +701,12 @@ mod tests {
         assert_eq!(loops(&ids), Some(6));
         // "no no no" is something people say
         assert_eq!(loops(&[4, 5, 5, 5]), None);
+    }
+
+    #[test]
+    fn a_word_out_of_nowhere_is_not_believed() {
+        assert!(invented(0.9, -0.4, 2) && invented(0.1, -2.5, 1) && invented(0.7, -1.0, 40));
+        assert!(!invented(0.02, -0.3, 1) && !invented(0.7, -0.2, 40));
     }
 
     #[test]

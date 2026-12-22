@@ -10,5 +10,6 @@ pub mod letters;
 pub mod mel;
 pub mod pace;
 pub mod pages;
+pub mod sentences;
 pub mod voice;
 pub mod whisper;

@@ -160,6 +160,69 @@ pub fn keep(said: &[(f64, f64)], words: &[Word], seconds: f64, pace: &Pace) -> V
     out
 }
 
+/// A part of the sound somebody chose, and how far its first and last breath may reach without
+/// touching a word that was not chosen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Part {
+    pub start: f64,
+    pub end: f64,
+    pub before: f64,
+    pub after: f64,
+}
+
+/// [`keep`] for chosen parts only, in order.
+pub fn keep_parts(
+    said: &[(f64, f64)],
+    words: &[Word],
+    seconds: f64,
+    pace: &Pace,
+    parts: &[Part],
+) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (i, p) in parts.iter().enumerate() {
+        let inside: Vec<(f64, f64)> = said
+            .iter()
+            .map(|s| (s.0.max(p.start), s.1.min(p.end)))
+            .filter(|s| s.1 - s.0 > 0.02)
+            .collect();
+        if inside.is_empty() {
+            continue;
+        }
+        // where one part follows another it is a cut like any other
+        let own = Pace {
+            head: if i == 0 {
+                pace.head
+            } else {
+                pace.between * 0.4
+            },
+            tail: if i + 1 == parts.len() {
+                pace.tail
+            } else {
+                pace.between * 0.6
+            },
+            ..*pace
+        };
+        let mut kept = keep(&inside, words, seconds, &own);
+        if let Some(f) = kept.first_mut() {
+            f.0 = f.0.max(p.before).min(inside[0].0);
+        }
+        if let Some(l) = kept.last_mut() {
+            l.1 = l.1.min(p.after).max(inside[inside.len() - 1].1);
+        }
+        for k in kept {
+            match out.last_mut() {
+                Some(o) if k.0 <= o.1 => o.1 = o.1.max(k.1),
+                _ => out.push(k),
+            }
+        }
+    }
+    if out.is_empty() {
+        vec![(0.0, seconds)]
+    } else {
+        out
+    }
+}
+
 /// A moment of the source on the clock of what was kept; None when it was taken out.
 pub fn moved(t: f64, kept: &[(f64, f64)]) -> Option<f64> {
     let mut before = 0.0;
@@ -235,6 +298,37 @@ mod tests {
     #[test]
     fn without_speech_everything_stays() {
         assert_eq!(keep(&[], &[], 5.0, &Pace::default()), [(0.0, 5.0)]);
+    }
+
+    #[test]
+    fn chosen_parts_are_kept_without_a_word_of_the_others() {
+        let said = [(1.0, 5.0), (5.6, 9.0)];
+        let words = [
+            word("a.", 1.0, 2.9),
+            word("b.", 3.0, 5.0),
+            word("c.", 5.6, 9.0),
+        ];
+        let part = |start, end, before, after| Part {
+            start,
+            end,
+            before,
+            after,
+        };
+        let k = keep_parts(
+            &said,
+            &words,
+            10.0,
+            &Pace::default(),
+            &[part(1.0, 2.9, 0.0, 3.0), part(5.6, 9.0, 5.0, 10.0)],
+        );
+        assert_eq!(k.len(), 2);
+        assert!(
+            (k[0].0 - 0.88).abs() < 1e-9
+                && k[0].1 <= 3.0
+                && k[1].0 >= 5.0
+                && (k[1].1 - 9.4).abs() < 1e-9,
+            "{k:?}"
+        );
     }
 
     #[test]

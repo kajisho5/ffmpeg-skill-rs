@@ -43,6 +43,15 @@ in English and Japanese, streets, sea, sport) and the pictures have been looked 
 9. **Nothing 4.x did is lost.** *Proof: `tests/compare.py` agrees in every case, except the changes
    listed.*
 
+10. **Right, and quicker and cheaper than plain ffmpeg.** Added by the owner on 2026-12-23: an agent
+    with 4.x took more time and more tokens than one with ffmpeg alone (11.1 calls a request against
+    7.0 at 4.3.4, 6.5 at 4.4.1), and accuracy must not be paid for that way. What an agent reads
+    first is at most 1,000 tokens; an ordinary result is a few lines, and the details come when they
+    are asked for; checking happens inside the call, never as another one; listening and looking run
+    at the same time, the picture is encoded once, and what was found out is not found out again.
+    *Proof: the 24 ordinary requests and the eight whole jobs, given to the same model with ffmpeg
+    alone, with 4.x and with 5.0: right answers, tokens, seconds, calls. 5.0 is best in all four.*
+
 ## How to work
 
 - **Build the thin whole first**: one talking clip through every step of `make short`, plain, end to

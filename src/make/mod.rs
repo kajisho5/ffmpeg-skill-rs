@@ -1,8 +1,11 @@
 //! `make`: whole jobs in one call. A job looks at and listens to the source, decides what an editor
 //! would, does all of it in one encode, and checks what it made.
 
+mod cache;
 mod captions;
+mod level;
 mod listen;
+mod picture;
 mod short;
 mod sound;
 

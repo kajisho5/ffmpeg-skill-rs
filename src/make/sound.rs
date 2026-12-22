@@ -1,10 +1,11 @@
 //! The sound of a job: heard once for the words, then cut to the same frames as the picture and
 //! brought to its loudness.
 
+use super::level::{self, Sound};
 use ffskill::analysis::run_analysis;
 use ffskill::runner::{limit_for, require_tool, stream_child, timed_out};
 use ffskill::state::die;
-use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Write};
 
 pub const RATE: u64 = 48000;
 
@@ -49,52 +50,46 @@ pub fn for_the_ear(path: &str) -> Vec<f32> {
         .collect()
 }
 
-/// Two-channel sound as a WAV file of 32-bit floats.
-struct Wav {
-    out: BufWriter<std::fs::File>,
-    frames: u64,
-}
-
-impl Wav {
-    fn new(path: &str) -> std::io::Result<Wav> {
+/// Write a sound as a WAV file of 32-bit floats.
+fn wav(sound: &[[f32; 2]], path: &str) {
+    let write = || -> std::io::Result<()> {
         let mut out = BufWriter::new(std::fs::File::create(path)?);
-        out.write_all(&[0; 44])?;
-        Ok(Wav { out, frames: 0 })
-    }
-    fn put(&mut self, frame: [f32; 2]) -> std::io::Result<()> {
-        self.frames += 1;
-        self.out.write_all(&frame[0].to_le_bytes())?;
-        self.out.write_all(&frame[1].to_le_bytes())
-    }
-    fn finish(mut self) -> std::io::Result<()> {
-        let bytes = (self.frames * 8).min(u32::MAX as u64 - 44) as u32;
-        self.out.seek(SeekFrom::Start(0))?;
+        let bytes = (sound.len() * 8).min(u32::MAX as usize - 44) as u32;
         let mut head = b"RIFF".to_vec();
         head.extend((bytes + 36).to_le_bytes());
         head.extend(b"WAVEfmt ");
         head.extend(16u32.to_le_bytes());
-        head.extend(3u16.to_le_bytes());
-        head.extend(2u16.to_le_bytes());
+        head.extend([3, 0, 2, 0]);
         head.extend((RATE as u32).to_le_bytes());
         head.extend((RATE as u32 * 8).to_le_bytes());
-        head.extend(8u16.to_le_bytes());
-        head.extend(32u16.to_le_bytes());
+        head.extend([8, 0, 32, 0]);
         head.extend(b"data");
         head.extend(bytes.to_le_bytes());
-        self.out.write_all(&head)?;
-        self.out.flush()
-    }
+        out.write_all(&head)?;
+        for f in sound {
+            out.write_all(&f[0].to_le_bytes())?;
+            out.write_all(&f[1].to_le_bytes())?;
+        }
+        out.flush()
+    };
+    write().unwrap_or_else(|e| die(format!("could not write the cut sound: {e}")));
 }
 
-/// Write the kept pieces of the sound one after the other. `pieces`: the first and last-plus-one
-/// sample (at [`RATE`]) of each, in order. Every join fades over 5 ms, so none of them clicks.
-pub fn cut(path: &str, pieces: &[(u64, u64)], out: &str) {
+fn pairs(raw: &[u8]) -> impl Iterator<Item = [f32; 2]> {
+    raw.as_chunks::<8>().0.iter().map(|b| {
+        let side = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        [side(0), side(4)]
+    })
+}
+
+/// The kept pieces of the sound one after the other. `pieces`: the first and last-plus-one sample
+/// (at [`RATE`]) of each, in order. Every join fades over 5 ms, so none of them clicks.
+pub fn cut(path: &str, pieces: &[(u64, u64)]) -> Sound {
     const FADE: u64 = RATE / 200;
-    let failed = |e: std::io::Error| -> ! { die(format!("could not write the cut sound: {e}")) };
-    let mut wav = Wav::new(out).unwrap_or_else(|e| failed(e));
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
-        return;
+        return vec![];
     };
+    let wanted: u64 = pieces.iter().map(|p| p.1 - p.0).sum();
     // the reading starts a little before the first piece
     let start = first.0.saturating_sub(RATE) as f64 / RATE as f64;
     let from = (start * RATE as f64).round() as u64;
@@ -121,11 +116,11 @@ pub fn cut(path: &str, pieces: &[(u64, u64)], out: &str) {
         .map(String::from),
     );
     let limit = limit_for(&cmd);
+    let mut out: Sound = Vec::with_capacity(wanted as usize);
     let mut at = from;
     let mut i = 0;
-    let mut trouble = None;
     let ran = stream_child(&cmd, 8 * 4800, limit, |block| {
-        for f in block.as_chunks::<8>().0 {
+        for f in pairs(&block) {
             while i < pieces.len() && at >= pieces[i].1 {
                 i += 1;
             }
@@ -133,19 +128,13 @@ pub fn cut(path: &str, pieces: &[(u64, u64)], out: &str) {
                 return false;
             };
             if at >= *a {
-                let edge = |far: u64, is_end: bool| {
-                    if is_end {
-                        1.0
-                    } else {
-                        ((far + 1) as f32 / FADE as f32).min(1.0)
-                    }
+                let rise = if *a == 0 {
+                    1.0
+                } else {
+                    (at - a + 1) as f32 / FADE as f32
                 };
-                let k = edge(at - a, i == 0 && *a == 0) * edge(b - 1 - at, false);
-                let side = |j: usize| f32::from_le_bytes([f[j], f[j + 1], f[j + 2], f[j + 3]]) * k;
-                if let Err(e) = wav.put([side(0), side(4)]) {
-                    trouble = Some(e);
-                    return false;
-                }
+                let k = rise.min((b - at) as f32 / FADE as f32).min(1.0);
+                out.push([f[0] * k, f[1] * k]);
             }
             at += 1;
         }
@@ -154,103 +143,81 @@ pub fn cut(path: &str, pieces: &[(u64, u64)], out: &str) {
     if ran.is_none() {
         timed_out(&cmd, limit.unwrap_or(0.0));
     }
-    if let Some(e) = trouble {
-        failed(e);
-    }
     // a sound track shorter than the picture ends in silence
-    let wanted: u64 = pieces.iter().map(|p| p.1 - p.0).sum();
-    while wav.frames < wanted {
-        if let Err(e) = wav.put([0.0, 0.0]) {
-            failed(e);
-        }
-    }
-    wav.finish().unwrap_or_else(|e| failed(e));
+    out.resize(wanted as usize, [0.0, 0.0]);
+    out
 }
 
-/// Integrated loudness (LUFS) and true peak (dBTP) of a file's first sound track through `chain`.
-/// None where there is nothing loud enough to measure.
-pub fn loudness(path: &str, chain: &str) -> Option<(f64, f64)> {
-    let mut cmd = ffmpeg();
-    cmd[3] = "info".into();
-    let after = if chain.is_empty() {
-        String::new()
-    } else {
-        format!("{chain},")
-    };
-    cmd.extend(
-        [
-            "-nostats",
-            "-i",
-            path,
-            "-map",
-            "0:a:0",
-            "-af",
-            &format!("{after}ebur128=peak=true:framelog=quiet"),
-            "-f",
-            "null",
-            "-",
-        ]
-        .map(String::from),
-    );
-    let out = run_analysis(cmd, false, false);
-    let text = out.stderr.rsplit("Summary:").next()?.to_string();
-    let number = |key: &str| -> Option<f64> {
-        text.lines()
-            .find_map(|l| l.trim().strip_prefix(key))?
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()
-    };
-    let (i, peak) = (number("I:")?, number("Peak:")?);
-    (i > -69.0 && peak.is_finite()).then_some((i, peak))
+/// What the delivered track measures.
+#[derive(Clone, Copy, Debug)]
+pub struct Level {
+    pub lufs: f64,
+    pub peak: f64,
 }
 
-/// Write `path` as the AAC track that will be delivered, at `lufs` with no peak over `peak` dBTP, and
-/// say what it measures. Encoding moves peaks, by up to 2 dB on speech, so what is measured and
-/// corrected is the encoded track itself; the picture is then encoded beside it once.
-/// None where there is nothing loud enough to measure: the sound is written as it is.
-pub fn deliver(path: &str, lufs: f64, peak: f64, out: &str) -> Option<(f64, f64)> {
-    let write = |chain: &str| {
+/// Write `sound` as the AAC track that will be delivered, at `lufs` with no peak over `peak` dBTP.
+/// Encoding moves peaks, by up to 2 dB on speech, so what is measured, and corrected when it has to
+/// be, is the encoded track itself; the clip then holds that track as it is. Also returns the track
+/// as it sounds, decoded again. None where there is nothing loud enough to measure.
+pub fn deliver(
+    sound: &Sound,
+    lufs: f64,
+    peak: f64,
+    work: &str,
+    out: &str,
+) -> (Option<Level>, Sound) {
+    let raw = format!("{work}/cut.wav");
+    let encode = |s: &Sound| -> Sound {
+        wav(s, &raw);
         let mut cmd = ffmpeg();
-        cmd.extend(
-            [
-                "-y", "-i", path, "-map", "0:a:0", "-af", chain, "-c:a", "aac", "-b:a", "192k",
-                "-ar", "48000", out,
-            ]
-            .map(String::from),
-        );
+        cmd.extend(["-y", "-i", &raw, "-c:a", "aac", "-b:a", "192k", out].map(String::from));
         run_analysis(cmd, true, false);
+        let mut cmd = ffmpeg();
+        cmd.extend(["-i", out, "-f", "f32le", "-"].map(String::from));
+        pairs(&run_analysis(cmd, true, false).raw).collect()
     };
-    let Some((i, p)) = loudness(path, "") else {
-        write("anull");
-        return None;
+    let Some(before) = level::loudness(sound) else {
+        let as_it_is = encode(sound);
+        return (None, as_it_is);
     };
-    let (mut gain, mut ceiling) = (lufs - i, peak - 0.3);
-    let mut got = (i, p);
-    for _ in 0..6 {
-        let limit = 10f64.powf(ceiling / 20.0);
-        // limited at four times the rate, so a peak between two samples is caught too
-        write(&if p + gain <= ceiling {
-            format!("volume={gain:.2}dB")
-        } else {
-            format!(
-                "volume={gain:.2}dB,aresample=192000,alimiter=limit={limit:.5}:attack=4:release=60:level=false,aresample={RATE}"
-            )
-        });
-        let Some(now) = loudness(out, "") else {
-            break;
-        };
-        got = now;
-        let (off, over) = (lufs - now.0, now.1 - peak);
-        if off.abs() <= 0.2 && over <= 0.0 {
-            break;
-        }
+    let mut ceiling = peak - 1.0;
+    let mut gain = lufs - before;
+    for turn in 0.. {
         // a limiter takes a little loudness away; past 12 dB more it only flattens the voice
-        gain = (gain + off).min(lufs - i + 12.0);
-        if over > 0.0 {
-            ceiling -= over + 0.1;
+        let mut ready = level::limited(sound, gain, ceiling);
+        for _ in 0..4 {
+            let off = level::loudness(&ready).map_or(0.0, |l| lufs - l);
+            if off.abs() < 0.1 || gain + off > lufs - before + 12.0 {
+                break;
+            }
+            gain += off;
+            ready = level::limited(sound, gain, ceiling);
         }
+        let heard = encode(&ready);
+        let got = Level {
+            lufs: level::loudness(&heard).unwrap_or(-70.0),
+            peak: level::true_peak(&heard),
+        };
+        if got.peak <= peak || turn == 3 {
+            return (Some(got), heard);
+        }
+        ceiling -= got.peak - peak + 0.2;
     }
-    Some(got)
+    unreachable!("the fourth turn returns")
+}
+
+/// `sound` for the voice detector: 16 kHz, one channel.
+pub fn thinned(sound: &Sound) -> Vec<f32> {
+    // three samples become one behind a short low-pass, enough to hear who speaks
+    const TAPS: [f32; 9] = [0.02, 0.06, 0.12, 0.18, 0.24, 0.18, 0.12, 0.06, 0.02];
+    let n = sound.len();
+    (0..n / 3)
+        .map(|i| {
+            let at = |k: usize| {
+                let j = (3 * i + k).saturating_sub(4).min(n - 1);
+                (sound[j][0] + sound[j][1]) / 2.0
+            };
+            TAPS.iter().enumerate().map(|(k, w)| at(k) * w).sum()
+        })
+        .collect()
 }

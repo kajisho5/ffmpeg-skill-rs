@@ -1,0 +1,189 @@
+//! One picture that shows what a job did: the source with the frame that was chosen in it, the
+//! finished clip, and the source's length with what was taken out of it.
+
+use ffskill::analysis::run_analysis;
+use ffskill::runner::require_tool;
+use senses::letters::{Ink, Letters, OWN, Style, plate};
+use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+
+const WIDE: u32 = 1600;
+const TALL: u32 = 1000;
+const EDGE: f32 = 56.0;
+const PAPER: Ink = Ink(250, 250, 249, 1.0);
+const TEXT: Ink = Ink(24, 24, 27, 1.0);
+const QUIET: Ink = Ink(113, 113, 122, 1.0);
+const TAKEN: Ink = Ink(212, 212, 216, 1.0);
+const KEPT: Ink = Ink(79, 70, 229, 1.0);
+
+pub struct Shown<'a> {
+    pub source: &'a str,
+    /// The size the source is shown at, and its length.
+    pub size: (i64, i64),
+    pub seconds: f64,
+    pub result: &'a str,
+    pub result_seconds: f64,
+    /// Kept stretches of the source.
+    pub kept: &'a [(f64, f64)],
+    /// A moment of the source, and the frame's left edge and width there, in parts of its width.
+    pub moment: f64,
+    pub window: Option<(f64, f64)>,
+    pub language: &'a str,
+    pub lines: Vec<String>,
+}
+
+/// One frame of `path` at `t`, `w` x `h` pixels.
+fn still(path: &str, t: f64, w: u32, h: u32) -> Option<Pixmap> {
+    let mut cmd: Vec<String> = [
+        &require_tool("ffmpeg"),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+    ]
+    .map(String::from)
+    .to_vec();
+    let shape = format!("scale={w}:{h}:flags=lanczos,format=rgba");
+    cmd.extend(
+        [
+            "-ss",
+            &format!("{t:.3}"),
+            "-i",
+            path,
+            "-map",
+            "0:V:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            &shape,
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+        .map(String::from),
+    );
+    let out = run_analysis(cmd, false, false);
+    let mut p = Pixmap::new(w, h)?;
+    (out.raw.len() == p.data().len()).then(|| p.data_mut().copy_from_slice(&out.raw))?;
+    Some(p)
+}
+
+/// Draw it and write it as a PNG. None when a frame could not be read: the picture is an extra.
+pub fn draw(s: &Shown, out: &str) -> Option<()> {
+    let mut letters = Letters::new(s.language, &[]);
+    let mut on = Pixmap::new(WIDE, TALL)?;
+    on.fill(tiny_skia::Color::from_rgba8(PAPER.0, PAPER.1, PAPER.2, 255));
+    let plain = |size: f32, ink: Ink| Style {
+        family: OWN.into(),
+        weight: 800,
+        size,
+        spacing: -0.01,
+        ink,
+        edge: 0.0,
+        edge_ink: Ink::NONE,
+        drop: 0.0,
+        soft: 0.0,
+        drop_ink: Ink::NONE,
+    };
+    let mut write = |on: &mut Pixmap, text: &str, x: f32, y: f32, size: f32, ink: Ink| -> f32 {
+        let st = plain(size, ink);
+        let line = letters.line(&[text], &st);
+        letters.draw(on, &line, x, y, &st, |_| ink);
+        line.width
+    };
+    let put = |on: &mut Pixmap, p: &Pixmap, x: f32, y: f32| {
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        };
+        on.draw_pixmap(
+            0,
+            0,
+            p.as_ref(),
+            &paint,
+            Transform::from_translate(x, y),
+            None,
+        );
+    };
+    let top = 118.0;
+    let high = 620.0f32;
+    // the finished clip: two moments of it
+    let (cw, gap) = (((high * 9.0 / 16.0) / 2.0).round() as u32 * 2, 18.0);
+    let right = WIDE as f32 - EDGE - 2.0 * cw as f32 - gap;
+    let (before, first, second) = std::thread::scope(|t| {
+        let a = t.spawn(|| still(s.result, s.result_seconds * 0.18, cw, high as u32));
+        let b = t.spawn(|| still(s.result, s.result_seconds * 0.68, cw, high as u32));
+        let room = right - EDGE - 70.0;
+        let k = (room / s.size.0 as f32).min(high / s.size.1 as f32);
+        let (w, h) = ((s.size.0 as f32 * k) as u32, (s.size.1 as f32 * k) as u32);
+        let c = still(s.source, s.moment, w, h);
+        (c, a.join().ok().flatten(), b.join().ok().flatten())
+    });
+    put(&mut on, &first?, right, top);
+    put(&mut on, &second?, right + cw as f32 + gap, top);
+    // the source, as large as the rest of the width allows
+    let mut p = before?;
+    let (w, h) = (p.width(), p.height());
+    if let Some((left, wide)) = s.window {
+        let (x, ww) = (left as f32 * w as f32, wide as f32 * w as f32);
+        let dark = Ink(12, 12, 14, 0.55);
+        plate(&mut p, 0.0, 0.0, x.max(0.01), h as f32, 0.0, dark);
+        plate(
+            &mut p,
+            x + ww,
+            0.0,
+            (w as f32 - x - ww).max(0.01),
+            h as f32,
+            0.0,
+            dark,
+        );
+        let line = Ink(255, 214, 10, 1.0);
+        for (a, b, c, d) in [
+            (x, 0.0, 4.0, h as f32),
+            (x + ww - 4.0, 0.0, 4.0, h as f32),
+            (x, 0.0, ww, 4.0),
+            (x, h as f32 - 4.0, ww, 4.0),
+        ] {
+            plate(&mut p, a, b, c, d, 0.0, line);
+        }
+    }
+    let sy = top + (high - h as f32) / 2.0;
+    put(&mut on, &p, EDGE, sy);
+    write(&mut on, "Before", EDGE, 84.0, 34.0, TEXT);
+    write(&mut on, "After", right, 84.0, 34.0, TEXT);
+    let about = |w: i64, h: i64, t: f64| format!("{w}\u{00d7}{h} · {t:.1} s");
+    let note = about(s.size.0, s.size.1, s.seconds);
+    write(&mut on, &note, EDGE + 142.0, 84.0, 24.0, QUIET);
+    write(
+        &mut on,
+        &about(1080, 1920, s.result_seconds),
+        right + 112.0,
+        84.0,
+        24.0,
+        QUIET,
+    );
+    // an arrow between them
+    let (ax, ay) = (
+        EDGE + w as f32 + (right - EDGE - w as f32) / 2.0,
+        top + high / 2.0,
+    );
+    write(&mut on, "\u{2192}", ax - 18.0, ay + 14.0, 42.0, QUIET);
+    // the source's length, what stayed in colour
+    let (bx, by, bw, bh) = (EDGE, 792.0, WIDE as f32 - 2.0 * EDGE, 34.0);
+    plate(&mut on, bx, by, bw, bh, 8.0, TAKEN);
+    for (a, b) in s.kept {
+        let x = |t: f64| bx + bw * (t / s.seconds.max(0.001)).clamp(0.0, 1.0) as f32;
+        plate(&mut on, x(*a), by, (x(*b) - x(*a)).max(2.0), bh, 5.0, KEPT);
+    }
+    let mut x = bx;
+    for (ink, text) in [(KEPT, "kept"), (TAKEN, "taken out")] {
+        plate(&mut on, x, by + bh + 20.0, 18.0, 18.0, 4.0, ink);
+        x += 28.0 + write(&mut on, text, x + 28.0, by + bh + 36.0, 20.0, QUIET) + 28.0;
+    }
+    // what was done, two in a row
+    for (i, l) in s.lines.iter().take(6).enumerate() {
+        let (row, side) = ((i / 3) as f32, (i % 3) as f32);
+        let x = EDGE + side * (WIDE as f32 - 2.0 * EDGE) / 3.0;
+        write(&mut on, l, x, 916.0 + row * 40.0, 21.0, TEXT);
+    }
+    std::fs::write(out, on.encode_png().ok()?).ok()
+}

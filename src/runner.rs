@@ -2308,10 +2308,12 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
         s.commands.push(line.clone());
         s.dry_run
     };
-    info(&format!(
-        "{}{line}",
-        if dry { "[dry-run] $ " } else { "$ " }
-    ));
+    if !crate::args::tool().starts_with("make ") {
+        info(&format!(
+            "{}{line}",
+            if dry { "[dry-run] $ " } else { "$ " }
+        ));
+    }
     if dry {
         return Output {
             code: 0,
