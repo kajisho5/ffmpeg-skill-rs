@@ -1,0 +1,15 @@
+# For agents working on this repository
+
+This is the Rust port of ffmpeg-skill. `PORTING.md` has the rules, the order and each tool's state.
+
+- The Python version is the reference, at the release `ref:` names in `.github/workflows/ci.yml`. A
+  difference is a defect here until shown otherwise. Copy Python's quirks and list them in the PR; fix
+  them in ffmpeg-skill first, then port the fix in a PR that also moves `ref:`.
+- A mode that cannot be ported faithfully is refused with exit 2 ("not ported to Rust yet") before
+  anything is written.
+- While working, compare the tool you changed: `python3 tests/compare.py --py REF --rs target/release
+  --tool T`. Compare every tool once before the PR, at most three or four at a time.
+- CI runs FFmpeg 8. Where Python chooses by FFmpeg version, also compare through a PATH wrapper that
+  reports that version; a local 6.1 never takes those paths.
+- Put code only one tool needs in a module of its own, so ports made in parallel merge cleanly.
+- Before a push: `cargo fmt --check`, `cargo clippy --release -- -D warnings`, `cargo build --release`.
