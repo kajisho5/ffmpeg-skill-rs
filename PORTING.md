@@ -22,6 +22,7 @@ on the same input. This file is where the work stands; update it in the PR that 
    with "not ported to Rust yet", so a caller never gets a result that silently skipped it.
 5. **A behaviour the Python version decided** (`docs/design-decisions.md` there) is matched, even
    where it looks odd; a change to it is made in the Python version first.
+   This holds until step 4 of [docs/plan-5.0.md](docs/plan-5.0.md), where 5.0's changes begin.
 
 ## Order
 
