@@ -129,7 +129,7 @@ WRITE_FIXTURES = [
     ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=1 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
     ("chapters.mp4", "-i sdr.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
     ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
-                       "-flags +ilme+ildct -top 1"),
+                       "-vf setfield=tff -flags +ilme+ildct"),
     ("rotated.mp4", "-display_rotation:v:0 90 -i sdr.mp4 -c copy"),
     ("attach.mkv", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -attach meta.txt -metadata:s:t mimetype=text/plain"),
     ("webm.webm", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v libvpx-vp9 -deadline realtime -cpu-used 8"),
@@ -3209,14 +3209,22 @@ WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten"
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
+def make_media(specs, fx: Path) -> None:
+    """Each (name, ffmpeg options) made in `fx`; every one this FFmpeg cannot make is named at once."""
+    import shlex
+    failed = [name for name, spec in specs
+              if subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx).returncode]
+    if failed:
+        sys.exit(f"this FFmpeg could not make the fixtures {', '.join(failed)}")
+
+
 def make_write_fixtures(fx: Path) -> None:
     import shlex
     fx.mkdir()
     (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Chaptered\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in WRITE_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    make_media(WRITE_FIXTURES, fx)
     # sequence.py's frame folders
     def frames(folder, spec, pattern="f_%04d.png", start=0):
         (fx / folder).mkdir()
@@ -4111,13 +4119,11 @@ _FFMPEG_ECHO = re.compile(r"^((?:\[dry-run\] )?\$ )\S*/ffmpeg ")
 
 
 def make_analysis_fixtures(fx: Path) -> None:
-    import shlex
     fx.mkdir()
     (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Episode\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in ANALYSIS_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    make_media(ANALYSIS_FIXTURES, fx)
     # written to a pipe: neither the container nor a stream states its length
     piped = subprocess.run(["ffmpeg", "-v", "error", "-i", "full.mp4", "-c", "copy", "-f", "matroska", "-"], cwd=fx,
                            capture_output=True, check=True).stdout

@@ -27,6 +27,8 @@ pub struct State {
     /// seconds per ffmpeg run, 0 = none
     pub timeout: f64,
     pub codec: Option<String>,
+    /// --no-hw: the CPU encoders were asked for
+    pub no_hw: bool,
     pub commands: Vec<String>,
     pub notes: Vec<String>,
     pub warnings: Vec<Value>,
@@ -91,6 +93,7 @@ impl Default for State {
             overwrite: false,
             timeout: env_timeout().0,
             codec: None,
+            no_hw: false,
             commands: vec![],
             notes: vec![],
             warnings: vec![],

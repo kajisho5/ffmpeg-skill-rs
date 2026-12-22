@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -508,8 +507,8 @@ def make_fixtures(fx: Path) -> None:
     (fx / "meta.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in RENDER_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    from compare import make_media
+    make_media(RENDER_FIXTURES, fx)
     for name, text in TEXTS.items():
         (fx / name).write_text(text, encoding="utf-8")
 

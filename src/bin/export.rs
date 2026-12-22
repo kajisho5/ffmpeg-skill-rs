@@ -23,7 +23,7 @@ use ffskill::color::{bt709_label_filter, validate_color};
 use ffskill::decision::{
     bt709_matrix_args, bt709_matrix_filter, bt709_tag_args, cfr_args, default_output,
     default_output_ext, encoder_args, fmt_secs, frac_of_f64, hdr_rgb_matrix_args,
-    hdr_rgb_matrix_filter, hdr_tag_args, limit_denominator, truthy,
+    hdr_rgb_matrix_filter, hdr_tag_args, limit_denominator, refuse_vt_in_place_of, truthy,
 };
 use ffskill::emit::{emit, stream_inventory_step};
 use ffskill::fitting::{
@@ -2626,16 +2626,8 @@ fn main() {
             .iter()
             .position(|a| a == "-c:v")
             .map(|i| video[i + 1].clone());
-        if let Some(e) = enc
-            && ["libx264", "libx265"].contains(&e.as_str())
-            && cfg!(target_os = "macos")
-            && !ffmpeg_encoders().is_empty()
-            && !ffmpeg_encoders().contains(&e)
-        {
-            not_ported(
-                TOOL,
-                "a VideoToolbox line in place of a missing CPU encoder",
-            );
+        if let Some(e) = enc {
+            refuse_vt_in_place_of(&e);
         }
     }
     if let Some(mb) = max_mb {

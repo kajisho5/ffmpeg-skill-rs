@@ -219,6 +219,7 @@ fn x264_raw_untagged(crf: i64, preset: &str) -> Vec<String> {
 }
 
 fn x264_raw(crf: i64, preset: &str) -> Vec<String> {
+    refuse_vt_in_place_of("libx264");
     let mut a: Vec<String> = [
         "-c:v",
         "libx264",
@@ -327,6 +328,7 @@ fn x265_hdr_params(v: &Value) -> String {
 }
 
 fn x265_hdr_default(v: &Value, crf: i64, preset: &str) -> Vec<String> {
+    refuse_vt_in_place_of("libx265");
     let mut a: Vec<String> = vec![
         "-c:v".into(),
         "libx265".into(),
@@ -386,6 +388,26 @@ pub fn encoder_args(codec: &str, crf: i64, preset: &str, meta: &Value) -> Vec<St
     encoder_args_keep(codec, crf, preset, meta, true)
 }
 
+/// _vt_in_place_of(cpu_encoder): on Apple Silicon a build without libx264/libx265 encodes with
+/// VideoToolbox unasked. That line is part of --hw, which is not ported.
+pub fn refuse_vt_in_place_of(cpu_encoder: &str) {
+    let vt = match cpu_encoder {
+        "libx264" => "h264_videotoolbox",
+        "libx265" => "hevc_videotoolbox",
+        _ => return,
+    };
+    if st().no_hw || !crate::os::apple_silicon() {
+        return;
+    }
+    let have = ffmpeg_encoders();
+    if !have.is_empty() && !have.contains(cpu_encoder) && have.contains(vt) {
+        crate::state::not_ported(
+            "ffmpeg-skill",
+            "a VideoToolbox line in place of a missing CPU encoder",
+        );
+    }
+}
+
 /// encoder_args(codec, crf, preset, meta, keep_bt709): with keep_bt709=False the SDR line carries
 /// no BT.709 tags (color.py --retag's re-encode labels the frames itself).
 fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bool) -> Vec<String> {
@@ -407,6 +429,7 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
             }
         }
         "hevc" => {
+            refuse_vt_in_place_of("libx265");
             if hdr {
                 let mut a: Vec<String> = vec![
                     "-c:v".into(),

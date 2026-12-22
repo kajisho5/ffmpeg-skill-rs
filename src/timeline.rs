@@ -2036,7 +2036,9 @@ pub fn write(tl: &mut Timeline, fmt: &str) -> Res<String> {
 /// parses(path, fmt): the written file reads back as what it claims to be (its root element, its
 /// OTIO schema, its title and a numbered event); why not is recorded as timeline_parse_failed.
 pub fn parses(path: &str, fmt: &str) -> bool {
-    let why = match std::fs::read_to_string(path) {
+    // written in text mode, so read back in it: CR LF on Windows
+    let text = std::fs::read_to_string(path).map(|t| t.replace("\r\n", "\n"));
+    let why = match text {
         Err(e) => Some(format!("OSError: {}", crate::pyjson::os_error(&e, path))),
         Ok(text) => match fmt {
             "edl" if !text.starts_with("TITLE:") => Some("the first line is not TITLE:".into()),

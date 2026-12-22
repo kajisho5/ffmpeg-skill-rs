@@ -260,8 +260,7 @@ pub fn load_brand(path: Option<&str>) -> Value {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => {
-            let text = e.to_string();
-            let msg = text.split(" (os error").next().unwrap_or(&text).to_string();
+            let msg = crate::os::strerror(&e);
             input(format!("brand file {path} cannot be read: {msg}"), None)
         }
     };

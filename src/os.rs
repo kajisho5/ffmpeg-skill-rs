@@ -386,6 +386,20 @@ pub fn which(name: &str) -> Option<String> {
     Some(found)
 }
 
+/// runner.apple_silicon(): whether this Mac's hardware is Apple Silicon, whatever this program was
+/// built for (under Rosetta sysctl still says so).
+pub fn apple_silicon() -> bool {
+    static SILICON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    MACOS
+        && *SILICON.get_or_init(|| {
+            cfg!(target_arch = "aarch64")
+                || std::process::Command::new("/usr/sbin/sysctl")
+                    .args(["-n", "hw.optional.arm64"])
+                    .output()
+                    .is_ok_and(|o| o.stdout.trim_ascii() == b"1")
+        })
+}
+
 /// The file name of one of this package's own programs.
 pub fn program(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
