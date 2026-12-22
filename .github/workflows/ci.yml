@@ -60,7 +60,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-latest, part: 0, parts: 1, every: 4}
+          # macOS is out for now, its runners being needed elsewhere; it comes back before merge:
+          # - {os: macos-latest, part: 0, parts: 1, every: 4}
           - {os: windows-latest, part: 0, parts: 4, every: 2}
           - {os: windows-latest, part: 1, parts: 4, every: 2}
           - {os: windows-latest, part: 2, parts: 4, every: 2}
