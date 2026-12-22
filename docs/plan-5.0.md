@@ -26,9 +26,12 @@ with the skill and 66 of 72 with ffmpeg alone, and on nine requests in an editor
 
 From the review of 4.40.43 (174 findings, each checked by a second reader).
 
-- One meaning per option: `--rect` is W:H:X:Y everywhere (redact.py reads X:Y:W:H today and blurs
-  another box without an error); `audio --denoise-strength` becomes a noise floor by name, since a
-  higher value removes less; every time option takes the same forms.
+The full list, old call beside new: [changes-5.0.md](changes-5.0.md). In short:
+
+- One meaning per option: `redact --rect` reads X:Y:W:H where `fit` and `crop` read W:H:X:Y, and blurs
+  another box without an error, so it is refused with the right call written out;
+  `audio --denoise-strength` becomes a noise floor by name, since a higher value removes less; every
+  time option takes the same forms.
 - A limit the caller states fails when it is missed. `check` has no platform until one is named.
 - `export --preset` does not cut the end of a video at a platform's guidance length; it says so.
 - One shape per fact in the result: `null` for not measured, numbers as numbers, one key per
