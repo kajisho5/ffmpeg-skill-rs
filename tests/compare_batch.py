@@ -26,6 +26,7 @@ FIXTURES = [
     ("w.webm", "-f lavfi -i testsrc2=s=160x90:r=25:d=0.6 -c:v libvpx -b:v 100k -deadline realtime"),
     ("tone.wav", "-f lavfi -i sine=f=440:r=48000:d=1 -ac 2"),
     ("long.mp4", f"-f lavfi -i testsrc2=s=1280x720:r=30:d=60 -f lavfi -i sine=f=440:r=48000:d=60 {_AV}"),
+    ("alpha.mov", "-f lavfi -i testsrc2=s=160x90:r=25:d=0.4 -vf format=rgba,colorchannelmixer=aa=0.5 -c:v qtrle"),
     ("logo.png", "-f lavfi -i color=c=red:s=20x20 -frames:v 1"),
 ]
 TEXTS = {
@@ -264,24 +265,25 @@ _WRITERS = [  # each tool that writes a file, told to write it outside the batch
     ("an output through a link and ..", _side("proxy.py", "-o", "<d>/in/away/../x.mp4")),
     ("an output through a folder that is not there and ..", _side("proxy.py", "-o", f"{_OUT}/none/../../in/x.mp4")),
     ("a cut", _side("cut.py", "--start", "0", "--end", "0.5", "-o", f"{_OUT}/x.mp4")),
-    ("a cut's side file", _side("cut.py", "--start", "0", "--end", "0.5", "-o", "{out}", "--write-edl", f"{_OUT}/x.edl")),
     ("captions' SRT", _side("caption.py", "--text", "<d>/cues.txt", "-o", f"{_OUT}/x.mp4")),
-    ("captions' ASS", _side("caption.py", "--text", "<d>/cues.txt", "-o", "{out}", "--write-ass", f"{_OUT}/x.ass")),
+    ("captions' ASS", _side("caption.py", "--text", "<d>/cues.txt", "--animate", "pop", "-o", "{out}", "--write-ass", f"{_OUT}/x.ass")),
+    ("captions' named SRT", _side("caption.py", "--text", "<d>/cues.txt", "-o", "{out}", "--write-srt", f"{_OUT}/x.srt")),
+    ("multicam's EDL", _side("multicam.py", "{in}", "--auto", "1", "--edl", f"{_OUT}/x.edl")),
     ("graphics' ASS", _side("graphics.py", "--template", "title", "--title", "Hi", "--text-render", "ass", "--write-ass", f"{_OUT}/x.ass", "-o", "{out}")),
-    ("chapters", _side("metadata.py", "--chapters", "<d>/ch.txt", "--chapters-out", f"{_OUT}/c.txt")),
+    ("chapters", _side("metadata.py", "--auto-chapters", "--chapters-out", f"{_OUT}/c.txt")),
     ("a description", _side("metadata.py", "--auto-chapters", "--description-out", f"{_OUT}/c.txt")),
-    ("scenes' EDL", _side("scenes.py", "--edl", f"{_OUT}/x.edl")),
+    ("scenes' EDL", _side("scenes.py", "--highlights", "1", "--edl", f"{_OUT}/x.edl")),
     ("scenes' sheet", _side("scenes.py", "--sheet", f"{_OUT}/x.png")),
     ("a picture", _side("look.py", "--at", "0.2", "-o", f"{_OUT}/x.png")),
     ("silence's time map", _side("silence.py", "--timemap", f"{_OUT}/x.json", "-o", "{out}")),
     ("silence's EDL", _side("silence.py", "--edl", f"{_OUT}/x.edl")),
-    ("a fill and a key", _side("export.py", "--preset", "key-fill", "-o", f"{_OUT}/x.mov")),
-    ("a picture sequence", _side("export.py", "--preset", "png-sequence", "-o", f"{_OUT}/x")),
+    ("a fill and a key", R(["export.py", "<d>/alpha.mov", "--preset", "key-fill", "-o", f"{_OUT}/x.mov"])),
+    ("a picture sequence", R(["export.py", "<d>/alpha.mov", "--preset", "png-sequence", "-o", f"{_OUT}/x"])),
     ("an export", _side("export.py", "--preset", "youtube", "-o", f"{_OUT}/x.mp4")),
     ("a join", _side("join.py", "{in}", "-o", f"{_OUT}/x.mp4")),
     ("a multicam's project", _side("multicam.py", "{in}", "--auto", "1", "--write-project", f"{_OUT}/x.json")),
-    ("a report", _side("report.py", "{in}", "-o", f"{_OUT}/x.html")),
-    ("stills of a waveform", _side("waveform.py", "--stills", "0.2", "-o", f"{_OUT}/x.png")),
+    ("a report", R(["report.py", "--after", "{in}", "-o", f"{_OUT}/x.html"])),
+    ("stills of a waveform", _side("waveform.py", "--at", "0.2", "-o", f"{_OUT}/x.png")),
     ("a render's starter", R(["render.py", "--init", f"{_OUT}/p.json"])),
     ("a render's output", R(["render.py", "<d>/p.json"])),
     ("a render's work directory", R(["render.py", "<d>/q.json", "--work", f"{_OUT}/w"])),
@@ -299,7 +301,7 @@ _OUTSIDE_FILES = {"p.json": {"output": f"{_OUT}/x.mp4", "clips": [{"src": "in/a.
                   "q.json": {"output": "in/q.mp4", "clips": [{"src": "in/a.mp4"}]},
                   "n.json": {"output_dir": _OUT, "steps": [_PROXY]}, "m.json": {"steps": [_PROXY]}}
 _OUTSIDE_TREE = _IN + ["outside/keep.mp4=a.mp4", "in/away->../outside", "in/away.mp4->../outside/keep.mp4", "in/none.mp4->../outside/new.mp4",
-                       "outside/back.mp4->../in/a.mp4", "in2/z.mp4=a.mp4", "cues.txt", "ch.txt"]
+                       "outside/back.mp4->../in/a.mp4", "in2/z.mp4=a.mp4", "cues.txt", "alpha.mov"]
 _OV = _RUN + ["--overwrite"]
 _VERIFY = "outside: a verification's folder"
 # Left outside by the reference, and by the port with it: verify.py makes its --out folder without the check. On a file it
@@ -312,6 +314,9 @@ OUTSIDE_CASES = [
     ("outside: a source outside the folder, a file beside it", R(["scenes.py", "{in}", "--sheet", "{in}.png"], glob="../outside/*.mp4"),
      _OUTSIDE_TREE, _RUN),
     (_VERIFY, _side("verify.py", "--out", f"{_OUT}/v"), ["in/bad.mp4", "outside/keep.mp4=a.mp4"], _RUN),
+    ("outside: an --output=PATH", _side("proxy.py", f"--output={_OUT}/x.mp4"), _OUTSIDE_TREE, _RUN),
+    ("inside: two items, one side file", _side("caption.py", "--text", "<d>/cues.txt", "-o", "{out}", "--write-srt", "<d>/in/same.srt"),
+     _TWO + ["cues.txt"], _RUN),
     ("outside: two items side by side", {**_WRITERS[0][1]}, _OUTSIDE_TREE + ["in/b.mov"], _RUN + ["--jobs", "2"]),
     ("inside: beside the source", R(["scenes.py", "{in}", "--sheet", "{in}.png"], glob="a.mp4"), _OUTSIDE_TREE, _RUN),
     ("inside: the output_dir elsewhere", R(["scenes.py", "{in}", "--sheet", "<d>/beyond/s.png"], output_dir="<d>/beyond", glob="a.mp4"),
@@ -373,6 +378,41 @@ ROOTS_CASES = [
     ("roots: nested", N({"output_dir": _OUT, "steps": [_PROXY]}), _SUB, [_ENV + "<d>/in:<d>/r.json:<d>/n.json"] + _RUN),
 ]
 
+# ---- the same two bounds in every tool a step can name: (its arguments, "I" the input and "O" the output)
+_EVERY = {
+    "audio": "I -o O.mp4 --voice light", "background": "-o O.mp4 --width 160 --height 90 --duration 0.4", "broll": "I --insert <d>/in/b.mov -o O.mp4 --at 0.2 --duration 0.3",
+    "caption": "I --text <d>/in/cues.txt -o O.mp4", "check": "I --platform youtube", "color": "I --correct --contrast 1.1 -o O.mp4",
+    "crop": "I --x 0 --y 0 --width 80 --height 40 -o O.mp4", "cropdetect": "I", "cut": "I --start 0.2 --end 0.6 -o O.mp4",
+    "cut --accurate": "I --start 0.2 --end 0.6 --accurate -o O.mp4", "cut --segments": "I --segments 0-0.3,0.5-0.8 -o O.mp4", "deinterlace": "I -o O.mp4",
+    "denoise": "I -o O.mp4", "export": "I --preset youtube -o O.mp4", "export copy": "I --preset copy -o O.mp4", "export key-fill": "<d>/in/alpha.mov --preset key-fill -o O.mov",
+    "export png-sequence": "<d>/in/alpha.mov --preset png-sequence -o O", "fit": "I --duration 0.5 --method speed -o O.mp4", "freeze": "I --at 0.5 --hold 0.2 -o O.mp4",
+    "graphics": "I --template title --title Hi -o O.mp4", "graphics ass": "I --template title --title Hi --text-render ass -o O.mp4",
+    "grid": "I <d>/in/b.mov --cols 2 --rows 1 -o O.mp4", "insert": "<d>/in/logo.png --duration 0.2 -o O.mp4", "join": "I <d>/in/b.mov -o O.mp4",
+    "join --list": "--list <d>/in/list.txt -o O.mp4", "look": "I --at 0.2 -o O.png", "loop": "I --times 2 -o O.mp4", "loudness": "I -o O.mp4",
+    "metadata": "I --title x -o O.mp4", "metadata chapters": "I --chapters <d>/in/ch.txt -o O.mp4", "multicam": "I <d>/in/b.mov --auto 1 -o O.mp4",
+    "overlay": "I --image <d>/in/logo.png -o O.mp4", "overlay text": "I --text Hi -o O.mp4", "pad": "I --end 0.2 -o O.mp4", "probe": "I",
+    "proxy": "I -o O.mp4", "redact": "I --rect 0:0:20:20 -o O.mp4", "report": "--after I -o O.html", "reverse": "I -o O.mp4", "scenes": "I --sheet O.png",
+    "scenes edl": "I --highlights 1 --edl O.edl", "sequence": "--dir <d>/in/frames --pattern *.png -o O.mp4", "silence": "I -o O.mp4", "silence edl": "I --edl O.edl",
+    "speedramp": "I --speed 2 --start 0.2 --end 0.5 -o O.mp4", "sphere": "I -o O.mp4", "stabilize": "I -o O.mp4", "straighten": "I --angle 2 -o O.mp4",
+    "sync": "I <d>/in/b.mov --trim-second -o O.mp4", "waveform": "I -o O.mp4", "waveform stills": "I --at 0.2 -o O.png",
+}
+_EVERY_TREE = ["in/a.mp4", "in/b.mov", "in/cues.txt", "in/ch.txt", "in/logo.png", "in/alpha.mov", "in/frames/f0.png=logo.png", "in/list.txt=<d>/in/a.mp4\n<d>/in/b.mov\n",
+               "outside/keep.mp4=a.mp4", "in/l.mp4->../outside/keep.mp4", "in/away->../outside"]
+
+
+def _every(line, i, o):
+    return [i if a == "I" else a.replace("O", o, 1) if a in ("O", "O.mp4", "O.mov", "O.png", "O.html", "O.edl") else a for a in line.split()]
+
+
+def _calls(name, line):
+    tool, roots, batch = "TOOL:" + name.split()[0], _ENV + "nowhere:<d>/in", 'ENV:_FFMPEG_SKILL_WRITE_ROOTS=[["<d>"], ["<d>/in"]]'
+    a, out, away = "<d>/in/a.mp4", "<d>/outside/x", "<d>/in/away/x"
+    return [[roots, tool] + _every(line, "<d>/in/l.mp4", "<d>/in/x"), [roots, tool] + _every(line, a, out), [roots, tool] + _every(line, a, out) + ["--dry-run"],
+            [batch, tool] + _every(line, a, out), [batch, tool] + _every(line, a, away), [batch, tool] + _every(line, a, "<d>/in/y")]
+
+
+EVERY_CASES = [(f"every tool: {n}", {}, _EVERY_TREE, _calls(n, line)) for n, line in _EVERY.items()]
+
 # ---- --watch and a stop: (a pattern on stderr, then what is done) in turn
 _LONG = ["proxy.py", "{in}", "-o", "{out}", "--height", "1080", "--quality", "1"]
 _EARLY = "AGE:in/*"  # last written a minute ago: settled at the first poll
@@ -400,8 +440,14 @@ WATCH_CASES = [
     ("stopped in a project's render", PJ({**_P, "export": {"preset": "youtube"}}), ["in/long.mp4", "in/z.mp4=a.mp4"],
      {"argv": _RUN, "do": [("→ render.py", "WAIT:3.5"), ("", "INT")]}),
     ("stopped in a nested batch", N({"steps": [_LONG]}), _IN + ["in/sub/long.mp4"], {"argv": _RUN, "do": [("→ batch.py", "WAIT:3.5"), ("", "INT")]}),
+    *[(f"stopped: {n}", {"p.json": {"clips": [{"src": "in/long.mp4", "speed": 1.5}], "output": "in/x.mp4", "export": {"preset": "youtube"}}}, ["in/long.mp4"],
+       {"argv": ["TOOL:" + n.split()[0], *line.split()], "do": [("ffmpeg -h|→ cut", "WAIT:2.5"), ("", sig)]})
+      for n, line, sig in (("proxy", "in/long.mp4 -o in/x.mp4 --height 1080 --quality 1", "INT"),
+                           ("proxy onto a file", "in/long.mp4 -o in/long2.mp4 --height 1080 --quality 1 --overwrite", "TERM"),
+                           ("export as text", "in/long.mp4 --preset youtube -o in/x.mp4 NOJSON", "INT"),
+                           ("render", "p.json", "TERM"))],
     ("stopped with --jobs 2", R(_LONG), ["in/long.mp4", "in/m.mp4=long.mp4", "in/z.mp4=a.mp4"],
-     {"argv": _RUN + ["--jobs", "2"], "do": [("a dry run|^", "WAIT:4"), ("", "INT")]}),
+     {"argv": _RUN + ["--jobs", "2"], "do": [("FILE:in/out/long_out.mp4", ""), ("FILE:in/out/m_out.mp4", "WAIT:0.5"), ("", "INT")]}),
 ]
 
 # ---- a plan of batch (the reference writes it), run by render
@@ -434,17 +480,18 @@ REFUSED = [
 ]
 
 GROUPS = {"VALIDATION": VALIDATION_CASES, "GLOB": GLOB_CASES, "RUN": RUN_CASES, "PROJECT": PROJECT_CASES, "CACHE": CACHE_CASES,
-          "OUTSIDE": OUTSIDE_CASES, "NESTED": NESTED_CASES, "ROOTS": ROOTS_CASES, "WATCH": WATCH_CASES, "PLAN": PLAN_CASES}
+          "OUTSIDE": OUTSIDE_CASES, "NESTED": NESTED_CASES, "ROOTS": ROOTS_CASES, "WATCH": WATCH_CASES, "PLAN": PLAN_CASES, "EVERY": EVERY_CASES}
 CASES = sum(GROUPS.values(), [])
 
 _TMP = r"[A-Za-z0-9_]{8}"
 _MASKS = [(re.compile(p), r) for p, r in (
     (rf"/(\d+)-{_TMP}(?=/|\b)", r"/\1-<tmp>"),
     (rf"_work_\d+_{_TMP}", "_work_<tmp>"),
+    (rf"\.ffskill-{_TMP}(?=/)", ".ffskill-<tmp>"),
     (r"ffskill-(\w+-)?\d+(-\d+)?", r"ffskill-\1<pid>"),
     (r"\.normalize-\d+\.", ".normalize-<pid>."),
     (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=/|\b)", r"\1<tmp>"),
-    (rf"(ffskill_[a-z0-9_]*_|ffskill-chapters-){_TMP}", r"\1<tmp>"),
+    (rf"(ffmpeg-skill-vidstab-|ffskill_[a-z0-9_]*_|ffskill-chapters-){_TMP}", r"\1<tmp>"),
     (rf"/tmp{_TMP}\.txt", "/tmp<tmp>.txt"),
     (r"chapters-\d+-", "chapters-<pid>-"),
     (r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]"),
@@ -571,9 +618,11 @@ def _run(cmd, cwd, env, script, d: Path, fx: Path):
     for pattern, what in script:
         while time.time() < until and p.poll() is None:
             lines = err[at:]
-            hit = next((i for i, x in enumerate(lines) if re.search(pattern, x)), None) if pattern not in ("", "a dry run|^") else 0
+            if not pattern or (pattern.startswith("FILE:") and (d / pattern[5:]).is_file()):
+                break
+            hit = next((i for i, x in enumerate(lines) if re.search(pattern, x)), None)
             if hit is not None:
-                at += hit + 1 if pattern not in ("", "a dry run|^") else 0
+                at += hit + 1
                 break
             time.sleep(0.02)
         if what in ("INT", "TERM"):
@@ -637,6 +686,9 @@ def run_case(base, py_base, files, tree, argv, d: Path, fx: Path):
             except ValueError:
                 o["stdout"] = _mask(stdout, d)
             o["said"] = _said(stderr, d)
+            if "--jobs" in run:  # what the items say while they run comes as they finish
+                n = next((i for i, x in enumerate(o["said"]) if x.startswith("=== ")), 0)
+                o["said"][:n] = sorted(o["said"][:n])
         o["files"] = _files(d)
         o["outside"] = sorted(n for n in o["files"] if n.startswith("outside/") and n not in had)
         seen.append(o)

@@ -15,8 +15,7 @@
 //! the dry run a render makes of itself first, before anything is written; a plan of a
 //! sequence bound to its frame list, or of silence with a pacing cut_plan; a project that is not
 //! UTF-8 or holds what the JSON reader here cannot (NaN, Infinity, a whole number past 64 bits, a
-//! lone surrogate); a frame side past nine digits; a timeline time past 128-bit fractions. A
-//! render stopped by a signal leaves its work directory and says nothing, as every port here.
+//! lone surrogate); a frame side past nine digits; a timeline time past 128-bit fractions.
 
 use ffskill::analysis::{display_size, guard_sidecar, write_sidecar};
 use ffskill::args::{

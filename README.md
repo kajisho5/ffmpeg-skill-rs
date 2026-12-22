@@ -27,7 +27,8 @@ it against ffmpeg-skill's `main` on every pull request.
 | `cropdetect` | everything but `--plan` (refused as not ported); the result document (or the JSON printed without --json), every stderr line and the files left compared | 47 of 47 |
 | `scenes` | everything but `--beats`, `--find`/`--words`/`--nth` and `--plan` (refused as not ported): cuts, highlights and `--edl`, `--shots`, `--audio-peaks`, `--speech`, `--sheet`; compared as `cropdetect`, the sheet and EDL byte for byte | 66 of 66 |
 | `check` | everything but `--levels` and `--plan` (refused as not ported); compared as `cropdetect` | 125 of 125 |
-| `render` | everything but `--plan`, `--hw` and a stage in a mode its own port refuses (see the top of `src/bin/render.rs`), refused before anything is written; the result or failure document, every stderr line and every file left compared, the cache, the exported timelines and the written projects among them | 361 of 361 |
+| `render` | everything but `--plan`, `--hw` and a stage in a mode its own port refuses (see the top of `src/bin/render.rs`), refused before anything is written; the result or failure document, every stderr line and every file left compared, the cache, the exported timelines and the written projects among them | 362 of 362 |
+| `batch` | everything but `--plan`, `--hw` and a step in a mode its own port refuses (see the top of `src/bin/batch.rs`), refused before the first item; what a step may write is bounded to the batch's directories and `FFMPEG_SKILL_ROOTS` as in the reference; compared as `render`, with nothing left outside those directories | 382 of 382 |
 
 The re-encoding tools share a core in the library, ported from ffmpeg-skill's `_common`:
 `state` (the run's flags, commands and collector; die/refuse and the failure document), `args`
@@ -62,11 +63,12 @@ reference ends in a traceback (a result with no picture, speedramp's empty segme
 ends the same way: exit 1, no document.
 
 Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw`, the variables
-`FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,
-`FFMPEG_SKILL_MCP_PROGRESS`, `FFMPEG_SKILL_USAGE_LOG`, an argument with a control character, an
-FFmpeg outside 6.x-9.x or a git build (its untested-build warning), an output lock held by another
-run, and --codec av1 on a build without libsvtav1. SIGINT/SIGTERM handling (`kind: interrupted`) is
-not ported either: a stopped Rust tool ends without a document.
+`FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`, `FFMPEG_SKILL_MCP_PROGRESS`, `FFMPEG_SKILL_USAGE_LOG`, an
+argument with a control character, an FFmpeg outside 6.x-9.x or a git build (its untested-build
+warning), taking over a stale output lock, and --codec av1 on a build without libsvtav1. A tool
+stopped by SIGINT or SIGTERM stops its ffmpeg, removes the partial output and ends as the reference
+does (`kind: interrupted`). Every input and output is held to `FFMPEG_SKILL_ROOTS`, and a batch step's
+writes to the batch's directories (`bounds`).
 
 x265, and x264 fed a 10-bit picture, are not byte-identical between two runs of the Python version
 itself; those cases (`NONDET` in `tests/compare.py`) compare everything but the file sizes, bitrates

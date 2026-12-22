@@ -1497,7 +1497,7 @@ fn main() {
         }
         n
     };
-    let jobs = requested.min(cpus).min(JOBS_CAP).max(1);
+    let jobs = requested.min(cpus).clamp(1, JOBS_CAP);
     if jobs != requested {
         info(&format!(
             "--jobs {requested} capped to {jobs} (min of the request, {cpus} CPU(s) and the {JOBS_CAP}-job ceiling): each item is already a multi-threaded encode"

@@ -2044,29 +2044,13 @@ fn png_sequence(
         ]);
         return;
     }
-    let stage = {
-        let prefix = format!(".{}.ffskill-", ffskill::runner::basename(&abs));
-        let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
-        let mut seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-            ^ ((std::process::id() as u64) << 32);
-        loop {
-            let mut name = prefix.clone();
-            for _ in 0..8 {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                name.push(chars[((seed >> 33) % chars.len() as u64) as usize]);
-            }
-            let p = format!("{parent}/{name}");
-            use std::os::unix::fs::DirBuilderExt;
-            if std::fs::DirBuilder::new().mode(0o700).create(&p).is_ok() {
-                break p;
-            }
-        }
-    };
+    let prefix = format!(".{}.ffskill-", ffskill::runner::basename(&abs));
+    let stage = ffskill::runner::make_dir_in(&parent, &prefix).unwrap_or_else(|e| {
+        ffskill::state::py_crash(&format!(
+            "OSError: {}",
+            ffskill::pyjson::os_error(&e, &parent)
+        ))
+    });
     st().temp_dirs.push(stage.clone());
     st().written.insert(ffskill::runner::realpath(&stage));
     let restore = |stage: &str| {

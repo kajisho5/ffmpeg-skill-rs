@@ -525,6 +525,8 @@ _MASKS = [(re.compile(p), r) for p, r in (
     (r"chapters-\d+-", "chapters-<pid>-"),
     (r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]"),
     (r"(^|\s)\S*/ffmpeg(?= )", r"\1ffmpeg"),
+    # an offset into a cache sidecar, past the number of seconds its stage took
+    (r"(line \d{2,} column \d+) \(char \d+\)", r"\1"),
     # a time a record was made at, and how long a cached stage took
     (r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", "<now>"),
     (r'"(created|seconds|pid|mtime_ns|ino)": [0-9.]+', r'"\1": 0'),
