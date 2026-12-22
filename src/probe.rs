@@ -464,14 +464,13 @@ fn dry_run_stub(path: &str) -> Value {
 }
 
 /// ffprobe's -show_format -show_streams -show_chapters for a file, kept while the file is the same.
-fn probe_read(path: &str) -> (i32, String, String) {
-    use std::os::unix::fs::MetadataExt;
+fn probe_read(path: &str) -> (i64, String, String) {
     let key = std::fs::metadata(path).ok().map(|m| {
         (
             realpath(path),
-            m.ino(),
+            crate::os::file_id(path).map_or(0, |id| id.1),
             m.len(),
-            m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
+            crate::os::mtime_ns(&m),
         )
     });
     if let Some(k) = &key

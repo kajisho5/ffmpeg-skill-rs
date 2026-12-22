@@ -1,6 +1,7 @@
 name: ci
 # Build the Rust tools, lint them, and run tests/compare.py: every case must give the same result
-# as ffmpeg-skill's Python version of the tool (main, the reference).
+# as ffmpeg-skill's Python version of the tool (a fixed release, the reference). Linux runs every
+# case; macOS and Windows run a sample against the Python version on that same system.
 on:
   pull_request:
   push:
@@ -41,6 +42,8 @@ jobs:
       # hints apply_common() reads): generated, and current with the reference
       - run: python3 tests/gen_helps.py --py reference --check
       - run: cargo clippy --release -- -D warnings
+      - run: cargo test --lib
+        if: matrix.shard == 0
       - run: cargo build --release
       - name: compare this shard's tools
         run: |
@@ -48,4 +51,63 @@ jobs:
           echo "tools: $tools"
           fail=0
           for t in $tools; do python3 tests/compare.py --py reference --rs target/release --tool "$t" || fail=1; done
+          exit $fail
+
+  other-systems:
+    # The system's own FFmpeg, as ffmpeg-skill's CI gets it: Homebrew's (8.x) and gyan.dev's (9.x).
+    # One macOS job: those runners are few, and shared with ffmpeg-skill's own queue.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS is out for now, its runners being needed elsewhere; it comes back before merge:
+          # - {os: macos-latest, part: 0, parts: 1, every: 4}
+          - {os: windows-latest, part: 0, parts: 4, every: 1}
+          - {os: windows-latest, part: 1, parts: 4, every: 1}
+          - {os: windows-latest, part: 2, parts: 4, every: 1}
+          - {os: windows-latest, part: 3, parts: 4, every: 1}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kajisho5/ffmpeg-skill
+          ref: v4.40.43
+          path: reference
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: cargo clippy --release -- -D warnings
+      - run: cargo test --lib
+      - run: cargo build --release
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        # Homebrew's `ffmpeg` has no drawtext, subtitles or zscale; `ffmpeg-full` does, and is keg-only
+        run: |
+          brew install ffmpeg-full
+          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        # The version ffmpeg-skill's CI pins. The feed answers 503 under load, and has reported a
+        # success that put nothing on PATH: retried until ffmpeg runs.
+        run: |
+          for i in 1 2 3 4 5; do
+            choco install ffmpeg --version 9.1.0 -y --no-progress $([ $i -gt 1 ] && echo --force) && ffmpeg -version && ffprobe -version && exit 0
+            sleep $((15 * i))
+          done
+          exit 1
+      - name: compare a sample
+        run: |
+          ffmpeg -version | head -1
+          tools=$(python -c "import sys; sys.path.insert(0, 'tests'); import compare as c; ts = ['probe', *c.WRITE_TOOLS, *c.ANALYSIS_TOOLS]; print(' '.join(ts[${{ matrix.part }}::${{ matrix.parts }}]))" | tr -d '\r')
+          fail=0
+          for t in $tools; do
+            echo "::group::$t"; date
+            python tests/compare.py --py reference --rs target/release --tool "$t" --every ${{ matrix.every }} || { fail=1; echo "::error::$t differs"; }
+            echo "::endgroup::"
+          done
           exit $fail

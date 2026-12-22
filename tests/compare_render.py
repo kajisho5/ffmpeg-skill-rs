@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -508,8 +507,8 @@ def make_fixtures(fx: Path) -> None:
     (fx / "meta.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in RENDER_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    from compare import make_media
+    make_media(RENDER_FIXTURES, fx)
     for name, text in TEXTS.items():
         (fx / name).write_text(text, encoding="utf-8")
 
@@ -519,9 +518,9 @@ _MASKS = [(re.compile(p), r) for p, r in (
     (rf"_work_\d+_{_TMP}", "_work_<tmp>"),
     (r"ffskill-\d+", "ffskill-<pid>"),
     (r"\.normalize-\d+\.", ".normalize-<pid>."),
-    (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=/|\b)", r"\1<tmp>"),
+    (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=[/\\]|\b)", r"\1<tmp>"),
     (rf"(ffskill_(?:render_chapters|meta|join|silence|levels|cut|2pass|verify|compare)_|ffskill-chapters-){_TMP}", r"\1<tmp>"),
-    (rf"/tmp{_TMP}\.txt", "/tmp<tmp>.txt"),
+    (rf"([/\\])tmp{_TMP}\.txt", r"\1tmp<tmp>.txt"),
     (r"chapters-\d+-", "chapters-<pid>-"),
     (r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]"),
     (r"(^|\s)\S*/ffmpeg(?= )", r"\1ffmpeg"),
@@ -540,7 +539,7 @@ def _mask(value, d: Path):
     if isinstance(value, list):
         return [_mask(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<dir>")
+        value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
         for pattern, to in _MASKS:
             value = pattern.sub(to, value)
     return value
@@ -645,7 +644,9 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
                     p.unlink()
             elif a.startswith("DAMAGE:"):
                 for p in d.glob(a[7:]):
-                    p.write_bytes(p.read_bytes()[:-20])
+                    # a sidecar's own time has more or fewer digits, which would move the error's offset
+                    whole = re.sub(rb'"(created|seconds)": [0-9.]+', rb'"\1": 1.5', p.read_bytes()) if p.suffix == ".json" else p.read_bytes()
+                    p.write_bytes(whole[:-20])
             else:
                 cmd.append(a)
         if as_json:
@@ -667,15 +668,16 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
     return seen
 
 
-def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = ""):
+def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", every: int = 1,
+            may_vary: bool = False):
     fx = work / "render_fixtures"
     make_fixtures(fx)
     py_base, rs_base = [sys.executable, str(py_tool)], [str(rs_tool)]
-    cases = [c for c in RENDER_CASES if only in c[0]]
+    cases = [c for c in RENDER_CASES if only in c[0]][::every]
     failures = 0
     for i, (name, project, argv) in enumerate(cases):
-        def side(side_base):
-            d = work / f"render_{i:03d}_{side_base[0]}"
+        def side(side_base, again=""):
+            d = work / f"render_{i:03d}_{side_base[0]}{again}"
             try:
                 return run_case(side_base[1], py_base, project, argv, d, fx)
             finally:
@@ -684,6 +686,11 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
         with ThreadPoolExecutor(2) as pool:
             got = dict(zip(("py", "rs"), pool.map(side, (("py", py_base), ("rs", py_base if py_twice else rs_base)))))
         same = got["py"] == got["rs"]
+        if not same and may_vary and not py_twice:
+            # as the other tools' second run: one exact pair of runs is enough, since a port that
+            # does something else differs on every run
+            py2, rs2 = side(("py", py_base), "2"), side(("rs", rs_base), "2")
+            same = any(a == b for a in (got["py"], py2) for b in (got["rs"], rs2))
         failures += not same
         ends = ",".join(str(o["exit"]) for o in got["py"])
         print(f"{'same' if same else 'DIFF'}  render {name} (exit {ends})", flush=True)

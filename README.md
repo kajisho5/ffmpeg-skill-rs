@@ -5,7 +5,8 @@ A Rust port of [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill)'s tools,
 The Python version is the reference. `tests/compare.py` runs both versions on the same inputs and
 a tool counts as ported only when every case agrees: whether the call succeeds, the error's kind
 when it fails, and the written file's packets, measured length and notes when it succeeds. CI runs
-it against ffmpeg-skill's `main` on every pull request.
+it against a fixed ffmpeg-skill release on every pull request: every case on Linux, a sample on macOS
+and Windows.
 
 | Tool | Ported | Cases agreeing |
 |---|---|---|

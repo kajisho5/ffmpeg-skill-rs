@@ -503,10 +503,10 @@ fn main() {
         }
     } else {
         let dir = make_temp_dir("ffskill_loop_");
-        let listfile = format!("{dir}/loop.txt");
+        let listfile = ffskill::os::path_join(&dir, "loop.txt");
         let mut repeat = abspath(&input);
         if fade_frames != 0 {
-            repeat = format!("{dir}/unit.mkv");
+            repeat = ffskill::os::path_join(&dir, "unit.mkv");
             run_ffmpeg(
                 seamless_unit_cmd(
                     &meta,
@@ -521,7 +521,7 @@ fn main() {
             );
         }
         let line = concat_list_line(&repeat) + "\n";
-        if std::fs::write(&listfile, line.repeat((stream_loop + 1) as usize)).is_err() {
+        if ffskill::os::write_text(&listfile, line.repeat((stream_loop + 1) as usize)).is_err() {
             not_ported(TOOL, "a loop list that cannot be written");
         }
         let (vtrim, atrim) = av_trim_fill(concat_first_frame(&listfile), None, 0.0);

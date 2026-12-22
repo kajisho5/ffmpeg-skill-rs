@@ -563,8 +563,7 @@ fn refuse_bad_cube(path: &str) {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => {
-            let text = e.to_string();
-            let strerror = text.split(" (os error").next().unwrap_or(&text).to_string();
+            let strerror = ffskill::os::strerror(&e);
             die(format!("--lut: cannot read {path}: {strerror}"));
         }
     };

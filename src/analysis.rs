@@ -112,9 +112,25 @@ pub fn is_still_input(meta: &Value) -> bool {
     !truthy(&meta["dry_run"]) && (fmt == "image2" || fmt.ends_with("_pipe"))
 }
 
-/// fonts.resolve_font() off Windows: (file, its first family) fc-match resolves `name` to, and
-/// whether that family is not the one asked for; None when nothing resolved.
+/// fonts._GENERIC_FAMILIES
+const GENERIC: [&str; 9] = [
+    "sans",
+    "sansserif",
+    "serif",
+    "mono",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "systemui",
+    "emoji",
+];
+
+/// fonts.resolve_font(): (file, its first family) that fc-match (the Fonts folder on Windows)
+/// resolves `name` to, and whether that family is not the one asked for; None when nothing resolved.
 pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
+    if crate::os::WINDOWS {
+        return crate::os::windows_font(name, &GENERIC);
+    }
     let exe = crate::runner::which("fc-match")?;
     let out = std::process::Command::new(exe)
         .args(["--format=%{file}\n%{family}\n", name])
@@ -146,17 +162,6 @@ pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
             .collect()
     };
     let wanted = key(name);
-    const GENERIC: [&str; 9] = [
-        "sans",
-        "sansserif",
-        "serif",
-        "mono",
-        "monospace",
-        "cursive",
-        "fantasy",
-        "systemui",
-        "emoji",
-    ];
     let met = wanted.is_empty()
         || GENERIC.contains(&wanted.as_str())
         || families.is_empty()
@@ -167,7 +172,7 @@ pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
     Some((path, families.first().cloned(), !met))
 }
 
-/// fonts.default_font_file(name) off Windows: the file fc-match resolves the family to.
+/// fonts.default_font_file(name): the file the family resolves to.
 pub fn default_font_file(name: &str) -> Option<String> {
     resolve_font(name).map(|r| r.0)
 }
@@ -587,7 +592,7 @@ pub fn guard_sidecar(path: &str, inputs: &[&str], siblings: &[&str]) {
 
 /// runner.write_sidecar(): the text written, the file counted as this run's own.
 pub fn write_sidecar(path: &str, text: &str) {
-    if let Err(e) = std::fs::write(path, text) {
+    if let Err(e) = crate::os::write_text(path, text) {
         crate::state::die_with(
             "output",
             format!("could not write {path}: {e}"),
@@ -649,8 +654,7 @@ pub fn read_text_or_die(path: &str, flag: &str) -> String {
             crate::state::die(format!("{flag}: {path} does not exist"))
         }
         Err(e) => {
-            let msg = e.to_string();
-            let strerror = msg.split(" (os error").next().unwrap_or(&msg).to_string();
+            let strerror = crate::os::strerror(&e);
             crate::state::die(format!("{flag}: cannot read {path}: {strerror}"))
         }
     };

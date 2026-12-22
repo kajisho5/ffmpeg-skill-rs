@@ -289,11 +289,17 @@ pub fn parse_json(text: &str) -> Result<Value, JsonError> {
 
 /// str() of the OSError a failed open or write of `path` raises.
 pub fn os_error(e: &std::io::Error, path: &str) -> String {
-    let text = e.to_string();
-    let words = text.split(" (os error").next().unwrap_or(&text);
-    match e.raw_os_error() {
-        Some(n) => format!("[Errno {n}] {words}: {}", repr(path)),
-        None => text,
+    match crate::os::open_error(e) {
+        Some((n, words)) => format!("[Errno {n}] {words}: {}", repr(path)),
+        None => e.to_string(),
+    }
+}
+
+/// str() of the OSError a failed os.stat(), os.mkdir(), ... of `path` raises.
+pub fn os_call_error(e: &std::io::Error, path: &str) -> String {
+    match crate::os::call_error(e) {
+        Some(words) => format!("{words}: {}", repr(path)),
+        None => e.to_string(),
     }
 }
 

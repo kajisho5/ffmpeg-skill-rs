@@ -23,17 +23,7 @@ pub fn is_audio_output(path: &str) -> bool {
     audio_codec_of(&ext_of(path).to_lowercase()).is_some()
 }
 
-/// os.path.join(a, b) for a relative `b`.
-pub fn os_path_join(a: &str, b: &str) -> String {
-    if b.starts_with('/') {
-        return b.to_string();
-    }
-    if a.is_empty() || a.ends_with('/') {
-        format!("{a}{b}")
-    } else {
-        format!("{a}/{b}")
-    }
-}
+pub use crate::os::path_join as os_path_join;
 
 pub fn fin(v: &Value) -> Option<f64> {
     v.as_f64().filter(|x| x.is_finite())
@@ -492,7 +482,7 @@ pub fn join_from_source(
     }
     let listfile = os_path_join(tmp, "chunks.txt");
     let body: String = chunks.iter().map(|p| concat_list_line(p) + "\n").collect();
-    let _ = std::fs::write(&listfile, body);
+    let _ = crate::os::write_text(&listfile, body);
     let audio: Vec<String> = if !truthy(&meta["audio"]) {
         vec![]
     } else if has_v {

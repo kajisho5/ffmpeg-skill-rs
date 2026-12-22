@@ -24,6 +24,16 @@ on the same input. This file is where the work stands; update it in the PR that 
    where it looks odd; a change to it is made in the Python version first.
    This holds until step 4 of [docs/plan-5.0.md](docs/plan-5.0.md), where 5.0's changes begin.
 
+## Systems
+
+The tools build and run on Linux, macOS and Windows; `src/os.rs` holds what differs. CI runs every
+case on Linux, and a sample of each kind of tool on macOS and Windows against the Python version on
+that same system (`tests/compare.py --every N`), with the FFmpeg ffmpeg-skill's own CI uses there.
+
+One thing is different on purpose: Python ends each line it prints on Windows with CR LF, the ports
+with LF. A text file they write has the line ends Python gives it. A VideoToolbox encode in place of
+an x264 or x265 the FFmpeg build lacks (Apple Silicon) is part of `--hw`, and refused with it.
+
 ## Order
 
 1. The shared core, through the small encoding tools that use only it (`deinterlace`, `denoise`,

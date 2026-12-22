@@ -35,7 +35,7 @@ use ffskill::probe::{Role, probe};
 use ffskill::py::{g, py_str, repr, round_int};
 use ffskill::runner::{
     absent_word, ffmpeg_base, ffprobe_quiet, refuse_env, refuse_output_is_input, require_tool,
-    run_ffmpeg, run_keeping_subtitles_relabel, run_quiet, temp_root, with_mapped_chapters,
+    run_ffmpeg, run_keeping_subtitles_relabel, run_quiet, with_mapped_chapters,
 };
 use ffskill::state::{die, info, not_ported, note, refuse, st, warn};
 use ffskill::{py_float, round_to};
@@ -974,37 +974,6 @@ fn crop_path_commands(points: &[(f64, i64, i64, bool)], interp: &str) -> String 
     lines.join("\n") + "\n"
 }
 
-/// tempfile.mkstemp(prefix, suffix) in the temp directory: the path, the file made empty.
-fn mkstemp(prefix: &str, suffix: &str) -> String {
-    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-        ^ ((std::process::id() as u64) << 32);
-    let root = temp_root();
-    loop {
-        let mut name = String::new();
-        for _ in 0..8 {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            name.push(chars[((seed >> 33) % chars.len() as u64) as usize]);
-        }
-        let path = format!("{root}/{prefix}{name}{suffix}");
-        use std::os::unix::fs::OpenOptionsExt;
-        if std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .is_ok()
-        {
-            return path;
-        }
-    }
-}
-
 /// probe(..., advise_deinterlace=True)'s note: the first picture marked interlaced.
 fn advise_deinterlace(path: &str) {
     let Some(out) = ffprobe_quiet(&[
@@ -1518,9 +1487,11 @@ fn main() {
                     g(last.0)
                 ));
             }
-            let cmd_file = mkstemp("ffskill_croppath_", ".cmd");
+            let Ok(cmd_file) = ffskill::os::mkstemp("ffskill_croppath_", ".cmd") else {
+                not_ported(TOOL, "a run with no temporary file")
+            };
             st().temp_files.push(cmd_file.clone());
-            let _ = std::fs::write(&cmd_file, crop_path_commands(&cp.points, &interp));
+            let _ = ffskill::os::write_text(&cmd_file, crop_path_commands(&cp.points, &interp));
             vf.push(format!("sendcmd=f={}", escape_filter_path(&cmd_file)));
             vf.push(format!("crop={ww}:{wh}:{}:{}", first.1, first.2));
             if (ww, wh) != (out_w, out_h) {

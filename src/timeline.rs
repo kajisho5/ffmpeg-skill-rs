@@ -856,15 +856,7 @@ fn ts(v: Frac) -> String {
 
 /// Path(path).as_uri()
 fn url(path: &str) -> String {
-    let mut out = String::from("file://");
-    for b in crate::py::path_str(&abspath(path)).bytes() {
-        if b.is_ascii_alphanumeric() || b"_.-~/".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    crate::os::HERE.uri(&abspath(path))
 }
 
 /// _xml_escape(_xml_text(s), {'"': "&quot;"})
@@ -2044,7 +2036,9 @@ pub fn write(tl: &mut Timeline, fmt: &str) -> Res<String> {
 /// parses(path, fmt): the written file reads back as what it claims to be (its root element, its
 /// OTIO schema, its title and a numbered event); why not is recorded as timeline_parse_failed.
 pub fn parses(path: &str, fmt: &str) -> bool {
-    let why = match std::fs::read_to_string(path) {
+    // written in text mode, so read back in it: CR LF on Windows
+    let text = std::fs::read_to_string(path).map(|t| t.replace("\r\n", "\n"));
+    let why = match text {
         Err(e) => Some(format!("OSError: {}", crate::pyjson::os_error(&e, path))),
         Ok(text) => match fmt {
             "edl" if !text.starts_with("TITLE:") => Some("the first line is not TITLE:".into()),

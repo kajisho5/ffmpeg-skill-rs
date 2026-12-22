@@ -145,7 +145,7 @@ fn font_choice(asked: &str) -> Value {
             json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
         }
         Some((file, family, substituted)) => json!({"asked": asked, "file": file,
-            "family": family, "how": "resolved", "substituted": substituted, "via": "fc-match"}),
+            "family": family, "how": "resolved", "substituted": substituted, "via": ffskill::os::FONT_VIA}),
     }
 }
 
@@ -172,9 +172,10 @@ fn main() {
             "grid_no_drawtext",
             vec![],
         );
-        note(
-            "no cell labels: this ffmpeg build has no drawtext filter (this ffmpeg build has no drawtext filter: `python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build)",
-        );
+        note(format!(
+            "no cell labels: this ffmpeg build has no drawtext filter ({})",
+            ffskill::os::filter_missing_hint("drawtext")
+        ));
     }
     let auto = label == "auto";
     let (cols, rows) = (a.int("cols").unwrap(), a.int("rows").unwrap());

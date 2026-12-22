@@ -154,7 +154,7 @@ fn sheet_b64(path: &str) -> (Option<String>, Why) {
         );
     }
     let tmp = make_temp_dir("ffskill_report_");
-    let png = format!("{tmp}/sheet.png");
+    let png = ffskill::os::path_join(&tmp, "sheet.png");
     let mut args = vec![
         file_arg(path),
         "--tiles".into(),
