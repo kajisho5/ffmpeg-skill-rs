@@ -519,7 +519,7 @@ _MASKS = [(re.compile(p), r) for p, r in (
     (r"ffskill-\d+", "ffskill-<pid>"),
     (r"\.normalize-\d+\.", ".normalize-<pid>."),
     (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=/|\b)", r"\1<tmp>"),
-    (rf"(ffskill_(?:render_chapters|meta|join|silence|levels|cut|2pass|verify)_|ffskill-chapters-){_TMP}", r"\1<tmp>"),
+    (rf"(ffskill_(?:render_chapters|meta|join|silence|levels|cut|2pass|verify|compare)_|ffskill-chapters-){_TMP}", r"\1<tmp>"),
     (rf"/tmp{_TMP}\.txt", "/tmp<tmp>.txt"),
     (r"chapters-\d+-", "chapters-<pid>-"),
     (r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]"),
@@ -545,6 +545,35 @@ def _mask(value, d: Path):
     return value
 
 
+def _names(d: Path):
+    """The hashes a run's folder makes its own: a plan's digest (it holds the folder's path and the
+    time), and the cache key of a stage whose input is another stage's file (its key holds that
+    file's mtime), named by the stage it is of. A key of the first stage is compared as it is."""
+    names = {}
+    plan = d / "plan.json"
+    if plan.is_file():
+        names[hashlib.sha256(plan.read_bytes()).hexdigest()] = "<plan.json's digest>"
+    entries = []
+    for side in (d / "c").glob("*.json") if (d / "c").is_dir() else []:
+        try:
+            doc = json.loads(side.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        entries.append((doc["created"], doc["stage"], side.stem))
+    for _, stage, key in sorted(entries):
+        n = sum(v.startswith(f"<{stage} key") for v in names.values())
+        names[key] = f"<{stage} key {n}>" if stage != "clips" else key
+    return names
+
+
+def _named(value, names):
+    text = json.dumps(value, ensure_ascii=False)
+    for digest, name in names.items():
+        text = text.replace(digest, name.replace('"', ""))
+    # a key no entry was stored under: the stage it is of is beside it
+    return json.loads(re.sub(r'(?<!clips", "reason": "not_cached", )"key": "[0-9a-f]{40}"', '"key": "<key>"', text))
+
+
 def _files(d: Path):
     out = {}
     for p in sorted(d.rglob("*")):
@@ -553,6 +582,9 @@ def _files(d: Path):
             out[name] = "dir"
         elif p.suffix in (".json", ".jsonl", ".md", ".srt", ".ass", ".txt", ".edl", ".fcpxml", ".xml", ".otio"):
             out[name] = _mask(p.read_text(encoding="utf-8", errors="replace"), d)
+        elif p.suffix == ".mkv":  # FFmpeg writes a random SegmentUID: the packets instead
+            out[name] = subprocess.run(["ffmpeg", "-v", "error", "-i", str(p), "-map", "0", "-c", "copy", "-f", "framemd5", "-"],
+                                       capture_output=True, text=True).stdout
         else:
             out[name] = hashlib.sha256(p.read_bytes()).hexdigest()
     return out
@@ -630,7 +662,7 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
                 o["stdout"] = _mask(proc.stdout, d)
             o["said"] = _said(proc.stderr, d)
         o["files"] = _files(d)
-        seen.append(o)
+        seen.append(_named(o, _names(d)))
     return seen
 
 

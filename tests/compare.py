@@ -3261,7 +3261,7 @@ def _normalise(value, d: Path):
         value = re.sub(r"ffskill_croppath_[a-z0-9_]{8}\.cmd", "ffskill_croppath_<tmp>.cmd", value)
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)
         value = re.sub(r"ffskill_2pass_[a-z0-9_]+/", "ffskill_2pass_<tmp>/", value)
-        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -3691,6 +3691,21 @@ ANALYSIS_FIXTURES = [
     ("square.mp4", "-f lavfi -i testsrc2=s=240x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
     ("tone.flac", "-f lavfi -i sine=f=330:d=2 -c:a flac"),
     ("u8.wav", "-f lavfi -i sine=d=1 -ar 8000 -c:a pcm_u8"),
+    # check --content: black and frozen, a one-frame flash, short holes in the sound, frames missing, no stated length
+    ("black.mp4", "-f lavfi -i testsrc2=s=160x90:r=10:d=1 -f lavfi -i color=c=black:s=160x90:r=10:d=3 -f lavfi -i sine=d=4 "
+                  "-filter_complex concat=n=2:v=1:a=0 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac"),
+    ("flash.mp4", "-f lavfi -i testsrc2=s=160x90:r=10:d=2 -vf \"drawbox=c=white:t=fill:enable='between(n,7,7)+between(n,14,14)'\" "
+                  "-c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("drops.mp4", "-f lavfi -i testsrc2=s=160x90:r=10:d=3 -f lavfi -i sine=d=3 -af "
+                  "\"volume=enable='between(t,0.5,0.7)+between(t,1,1.4)+between(t,2,2.9)':volume=0\" "
+                  "-c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a pcm_s16le -f mov"),
+    ("gap.mp4", "-f lavfi -i testsrc2=s=160x90:r=10:d=3 -vf \"select='not(between(n,8,11)+eq(n,20))'\" -fps_mode passthrough "
+                "-c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    # check --compare: a box drawn and a gain over a part, and a part cut out
+    ("edit.mp4", "-i full.mp4 -vf drawbox=x=50:y=50:w=30:h=30:c=red:t=fill:enable='between(t\\,0.5\\,1)' "
+                 "-af volume=enable='between(t\\,1\\,1.5)':volume=0.3 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac"),
+    ("cutout.mp4", "-i full.mp4 -vf select='not(between(t\\,0.499\\,0.99))',setpts=N/30/TB -af aselect='not(gte(t\\,0.5)*lt(t\\,1))',asetpts=N/SR/TB "
+                   "-c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac"),
 ]
 
 ANALYSIS_COMMON = [
@@ -4089,10 +4104,7 @@ ANALYSIS_REFUSED = {
                ["@tone.wav", "--quick", "--profile", "sns-short"], ["@tone.wav", "--quick", "--source", "tone.wav"],
                ["@tone.wav", "--quick", "--plan", "OUT.json"], ["@tone.wav", "--quick", "--fast"], ["@u8.wav", "--quick"],
                ["@tone.wav", "--quick", "--out", ".", "--no-overwrite", "COPYTO:tone.wav:tone_cut.mp4"]],
-    "check": [["@full.mp4", "--content"], ["@full.mp4", "--levels", "bt709"], ["@full.mp4", "--compare", "full.mp4"],
-              ["@full.mp4", "--compare", "full.mp4", "--expect-changed", "0-1"], ["@full.mp4", "--expect-removed", "0-1"],
-              ["@full.mp4", "--expect-audio-changed", "none"], ["@full.mp4", "--change-grid", "64"],
-              ["@full.mp4", "--change-floor", "30"], ["@full.mp4", "--plan", "OUT.json"]],
+    "check": [["@full.mp4", "--levels", "bt709"], ["@full.mp4", "--plan", "OUT.json"]],
 }
 
 ANALYSIS_TOOLS = ("cropdetect", "scenes", "check", "look", "report", "verify")
@@ -4107,6 +4119,10 @@ def make_analysis_fixtures(fx: Path) -> None:
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
     for name, spec in ANALYSIS_FIXTURES:
         subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    # written to a pipe: neither the container nor a stream states its length
+    piped = subprocess.run(["ffmpeg", "-v", "error", "-i", "full.mp4", "-c", "copy", "-f", "matroska", "-"], cwd=fx,
+                           capture_output=True, check=True).stdout
+    (fx / "piped.mkv").write_bytes(piped)
 
 
 def _mask_times(value):
@@ -4222,6 +4238,57 @@ ANALYSIS_CASES["cropdetect"] += [
     ("a pending input, a dry run", ["MISSING.mp4", "--dry-run"]),
     ("a pending input, a dry run --motion-centre", ["MISSING.mp4", "--dry-run", "--motion-centre"]),
     ("a pending input, a dry run without --json", ["MISSING.mp4", "--dry-run", "NOJSON"]),
+]
+# check --content, and --compare with what an edit declared (render's templates and --compare-project)
+_CC = ["@full.mp4", "--compare", "edit.mp4", "COPY:edit.mp4"]
+_CS = ["@full.mp4", "--compare", "full.mp4", "--no-loudness"]
+ANALYSIS_CASES["check"] += [
+    *[(f"--content {n}", [f"@{n}", "--content"]) for n in
+      ("full.mp4", "cuts.mp4", "noaudio.mp4", "tone.wav", "silent.mp4", "short.mp4", "vfr.mp4", "stream.ts", "onefr.mp4", "still.png",
+       "rotated.mp4", "black.mp4", "flash.mp4", "drops.mp4", "gap.mp4", "piped.mkv")],
+    ("--content --platform x", ["@drops.mp4", "--content", "--platform", "x"]),
+    ("--content without --json", ["@flash.mp4", "--content", "NOJSON"]),
+    ("--content a dry run", ["@full.mp4", "--content", "--dry-run"]),
+    ("--compare the same file", _CS),
+    ("--compare an edit", _CC + ["--no-loudness"]),
+    ("--compare another size", ["@full.mp4", "--compare", "square.mp4", "COPY:square.mp4", "--no-loudness"]),
+    ("--compare a sound", ["@full.mp4", "--compare", "tone.wav", "COPY:tone.wav", "--no-loudness"]),
+    ("--compare a longer one", ["@full.mp4", "--compare", "lb.mp4", "COPY:lb.mp4", "--no-loudness"]),
+    ("--compare a missing file", ["@full.mp4", "--compare", "none.mp4"]),
+    ("--compare a missing file, a dry run", ["@full.mp4", "--compare", "none.mp4", "--dry-run", "--expect-changed", "none"]),
+    ("--compare an MPEG-TS", ["@stream.ts", "--compare", "lb.mp4", "COPY:lb.mp4", "--expect-changed", "none", "--expect-audio-changed", "none"]),
+    ("--expect-changed none, the same file", _CS + ["--expect-changed", "none", "--expect-audio-changed", "none"]),
+    ("--expect-changed a span nothing changed in", _CS + ["--expect-changed", "0-1", "--expect-changed", "1.5-2@0,0,10,10", "--expect-audio-changed", "0-0.5"]),
+    ("--expect-changed none, an edit", _CC + ["--expect-changed", "none", "--expect-audio-changed", "none"]),
+    ("--expect-changed the edit", _CC + ["--expect-changed", "0.5-1", "--expect-audio-changed", "0.95-1.55"]),
+    ("--expect-changed the edit's place", _CC + ["--expect-changed", "0.5-1@40,40,60,60", "--expect-audio-changed", "1-1.2", "NOJSON"]),
+    ("--expect-changed another place", _CC + ["--expect-changed", "0.5-1@200,100,60,60"]),
+    ("--expect-changed two overlapping", _CC + ["--expect-changed", "0.4-0.8", "--expect-changed", "0.6-1.2@40,40,60,60"]),
+    ("--expect-removed", ["@cutout.mp4", "--compare", "full.mp4", "COPY:full.mp4", "--no-loudness", "--expect-changed", "none",
+                          "--expect-audio-changed", "none", "--expect-removed", "0.5-1"]),
+    ("--expect-removed not declared", ["@cutout.mp4", "--compare", "full.mp4", "COPY:full.mp4", "--expect-changed", "none", "--expect-audio-changed", "none"]),
+    ("--expect-removed the wrong span", ["@cutout.mp4", "--compare", "full.mp4", "COPY:full.mp4", "--expect-changed", "none", "--expect-audio-changed", "none",
+                                         "--expect-removed", "0.5-0.8"]),
+    ("--change-floor 200", _CC + ["--expect-changed", "none", "--change-floor", "200"]),
+    ("--change-grid 64 on a small picture", _CC + ["--expect-changed", "none", "--change-grid", "64"]),
+    ("--change-grid 40", _CC + ["--expect-changed", "none", "--change-grid", "40"]),
+    ("--change-grid without --expect-changed", _CC + ["--change-grid", "64"]),
+    ("--change-floor 0", _CC + ["--expect-changed", "none", "--change-floor", "0"]),
+    ("--change-floor 255", _CC + ["--expect-changed", "none", "--change-floor", "255"]),
+    ("--expect-changed without --compare", ["@full.mp4", "--expect-changed", "0-1"]),
+    ("--expect-audio-changed without --compare", ["@full.mp4", "--expect-audio-changed", "none"]),
+    ("--expect-removed alone", ["@full.mp4", "--expect-removed", "0-1"]),
+    ("--expect-removed none", _CS + ["--expect-changed", "none", "--expect-removed", "none"]),
+    ("--expect-removed overlapping", _CS + ["--expect-changed", "none", "--expect-removed", "0-1", "--expect-removed", "0.5-1.5"]),
+    ("--expect-removed empty", _CS + ["--expect-changed", "none", "--expect-removed", "1-1"]),
+    ("--expect-changed none and a span", _CS + ["--expect-changed", "none", "--expect-changed", "0-1"]),
+    ("--expect-changed a word", _CS + ["--expect-changed", "all"]),
+    ("--expect-changed backwards", _CS + ["--expect-changed", "2-1"]),
+    ("--expect-changed a rectangle of three", _CS + ["--expect-changed", "0-1@1,2,3"]),
+    ("--expect-changed a rectangle outside", _CS + ["--expect-changed", "0-1@300,0,40,40"]),
+    ("--expect-audio-changed with a rectangle", _CS + ["--expect-audio-changed", "0-1@1,2,3,4"]),
+    ("--expect-changed of a silent picture", ["@noaudio.mp4", "--compare", "full.mp4", "COPY:full.mp4", "--expect-changed", "none", "--expect-audio-changed", "none"]),
+    ("--expect-changed non-square pixels", ["@sar.mp4", "--compare", "sar.mp4", "--expect-changed", "none"]),
 ]
 ANALYSIS_CASES["scenes"] += [
     ("--highlights -1", ["@full.mp4", "--highlights=-1"]),
