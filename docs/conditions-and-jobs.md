@@ -1,7 +1,6 @@
 # Conditions and one-call jobs (draft for 5.0)
 
-Step 5 of [plan-5.0.md](plan-5.0.md). A draft: names are settled when it is built, and the points
-under "To decide" are the owner's.
+Step 5 of [plan-5.0.md](plan-5.0.md). A draft: names are settled when it is built.
 
 ## 1. Conditions: say what the result must be
 
@@ -88,10 +87,10 @@ ffmpeg-skill make short talk.mp4 --max-seconds 60 -o short.mp4
 each with conditions a script can measure ("make this a Reel under a minute, take out the pauses,
 put captions on it"). The same requests go to 5.0, the last 4.x and ffmpeg alone.
 
-## To decide
+## Settled
 
-1. A video over the stated length: stop and offer pieces to leave out (recommended), or choose the
-   pieces itself.
-2. No speech engine installed: go on without captions and say so (recommended), or refuse.
-3. Which jobs come first. Recommended: `short`, then `clean`; `episode` and `everywhere` after they
-   have been measured.
+The owner left these open on 2026-12-22 and they go as recommended; each can still be changed.
+
+1. A video over the stated length: the job stops and offers pieces to leave out. It does not choose.
+2. No speech engine installed: the job goes on without captions and says so.
+3. `short` comes first, then `clean`; `episode` and `everywhere` after those two have been measured.
