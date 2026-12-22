@@ -641,6 +641,13 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
             steps.push(decode_step(output, &meta, &present));
         }
     }
+    // a tool that ran others (render) verified what its stages verified too
+    let staged = st().stage_verification.clone();
+    for s in &staged {
+        if !steps.contains(s) {
+            steps.push(s.clone());
+        }
+    }
     let non_media = !dry && !media_ext(output);
     if non_media {
         steps.insert(0, json!({"step": "exists", "ok": true}));
@@ -653,7 +660,9 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     doc.insert("verified".into(), json!(passed && evidence));
     let lossless = probed && {
         let s = st();
-        s.stream_copy_outputs.contains(&realpath(output)) && !s.encoded_media
+        s.stream_copy_outputs.contains(&realpath(output))
+            && !s.encoded_media
+            && s.stage_verification.is_empty()
     };
     doc.insert("lossless".into(), json!(lossless));
     let steps: Vec<Value> = steps
@@ -1039,6 +1048,11 @@ pub fn emit_none_with(mut extra: Vec<(String, Value)>, verification_paths: &[Str
         None => vec![],
     };
     let mut steps: Vec<Value> = own.into_iter().filter(|s| s["step"] != "probe").collect();
+    for s in &st().stage_verification {
+        if !steps.contains(s) {
+            steps.push(s.clone());
+        }
+    }
     if dry {
         steps.clear();
     }

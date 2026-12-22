@@ -60,6 +60,8 @@ pub struct State {
     pub pending_files: Vec<(String, String)>,
     /// the private directory those files go in, removed when the run ends
     pub text_tmpdir: Option<String>,
+    /// the same, in render's work directory (a stage planned for its one-pass render): not removed
+    pub text_tmpdir_kept: Option<String>,
     /// folders this run made that are removed at exit if they are still empty (verify's new --out)
     pub rmdirs: Vec<String>,
     /// files a run made for itself (a temporary list), removed at its end
@@ -72,6 +74,10 @@ pub struct State {
     pub source_timecode: Option<(String, Option<f64>)>,
     /// what die() says when an hh:mm:ss:ff flag read past the end looks like a source timecode
     pub smpte_hint: Option<String>,
+    /// what the stages this run ran as children verified (stage::absorb_stage), added to `verification`
+    pub stage_verification: Vec<Value>,
+    /// what a stage adds to its recipe for render's one-pass render (stage::stage_command)
+    pub recipe_extra: Map<String, Value>,
 }
 
 impl Default for State {
@@ -109,12 +115,15 @@ impl Default for State {
             time_mapped: None,
             pending_files: vec![],
             text_tmpdir: None,
+            text_tmpdir_kept: None,
             rmdirs: vec![],
             temp_files: vec![],
             long_aliases: vec![],
             temp_dirs: vec![],
             source_timecode: None,
             smpte_hint: None,
+            stage_verification: vec![],
+            recipe_extra: Map::new(),
         }
     }
 }

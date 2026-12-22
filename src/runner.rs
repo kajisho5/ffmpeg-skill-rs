@@ -238,8 +238,19 @@ fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8
 /// Run a child to its end with an optional time limit; None when it was killed at the limit.
 /// `progress`: print percent / ETA on stderr from ffmpeg's -progress lines on stdout.
 pub fn capture_plain(cmd: &[String], limit: Option<f64>, progress: bool) -> Option<Output> {
+    capture_env(cmd, limit, progress, &[])
+}
+
+/// capture_plain() with variables added to the child's environment.
+fn capture_env(
+    cmd: &[String],
+    limit: Option<f64>,
+    progress: bool,
+    env: &[(&str, String)],
+) -> Option<Output> {
     let mut child = match Command::new(&cmd[0])
         .args(&cmd[1..])
+        .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2146,7 +2157,7 @@ fn record_media_write(cmd: &[String], output: &str) {
 pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
     refuse_url_media(&cmd);
     let cmd = guard_input_names(cmd);
-    let cmd = pin_aac_coder(fold_matrix(cmd));
+    let cmd = crate::stage::stage_command(pin_aac_coder(fold_matrix(cmd)));
     check_no_overwrite_input(&cmd);
     check_output_path(&cmd);
     check_output_extension(&cmd);
@@ -2248,6 +2259,38 @@ pub fn place_output_move(src: &str, dst: &str) {
         if copied {
             st().stream_copy_outputs.insert(realpath(dst));
         }
+    }
+}
+
+/// runner.place_output(src, dst): an already-made file copied to `dst` under the rules of an
+/// ffmpeg output (the path, an existing file, the output's lock), through a sibling temp.
+pub fn place_output(src: &str, dst: &str) {
+    let cmd = vec!["ffmpeg".to_string(), dst.to_string()];
+    check_output_path(&cmd);
+    check_existing_output(&cmd);
+    let _lock = Lock::take(dst);
+    let copied = st().stream_copy_outputs.contains(&realpath(src));
+    let tmp = reserve_sibling(dst);
+    // the bytes, not the mode: the sibling was made as a new file of this run
+    let placed = std::fs::File::open(src)
+        .and_then(|mut i| {
+            std::fs::File::create(&tmp).and_then(|mut o| std::io::copy(&mut i, &mut o))
+        })
+        .and_then(|_| std::fs::rename(&tmp, dst));
+    if let Err(e) = placed {
+        let _ = std::fs::remove_file(&tmp);
+        die_with(
+            "output",
+            format!(
+                "could not place {dst}: {}",
+                crate::pyjson::os_error(&e, src)
+            ),
+            DieOpts::default(),
+        );
+    }
+    remember_output(&cmd);
+    if copied {
+        st().stream_copy_outputs.insert(realpath(dst));
     }
 }
 
@@ -2589,7 +2632,6 @@ pub fn run_keeping_subtitles_relabel(
 pub fn refuse_env(tool: &str) {
     for (var, on) in [
         ("FFMPEG_SKILL_ROOTS", false),
-        ("FFMPEG_SKILL_STAGE", false),
         ("FFMPEG_SKILL_ENCODE", false),
         ("FFMPEG_SKILL_MCP_PROGRESS", true),
         ("FFMPEG_SKILL_USAGE_LOG", false),
@@ -2632,13 +2674,23 @@ pub fn temp_root() -> String {
 /// _drawtext_tmpdir(create): the run's private directory for the side files a command reads
 /// (mkdtemp, removed when the run ends); under --dry-run only the name it would have.
 fn text_tmpdir(create: bool) -> String {
-    if let Some(d) = st().text_tmpdir.clone()
+    let made = {
+        let s = st();
+        s.text_tmpdir.clone().or(s.text_tmpdir_kept.clone())
+    };
+    if let Some(d) = made
         && Path::new(&d).is_dir()
     {
         return d;
     }
     if !create {
         return format!("{}/ffmpeg-skill-text-{}", temp_root(), std::process::id());
+    }
+    if let Some(dir) = crate::stage::recipe_text_dir() {
+        // a planned stage's text is read by the one-pass export after this process ends
+        let _ = std::fs::create_dir_all(&dir);
+        st().text_tmpdir_kept = Some(dir.clone());
+        return dir;
     }
     use std::os::unix::fs::DirBuilderExt;
     let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
@@ -2680,7 +2732,7 @@ pub fn drawtext_text_opts(text: &str) -> String {
 }
 
 /// Write the side files this command names (flush_drawtext_textfiles), past the dry-run return.
-fn flush_pending_files(cmd: &[String]) {
+pub fn flush_pending_files(cmd: &[String]) {
     let pending = st().pending_files.clone();
     if pending.is_empty() {
         return;
@@ -2781,6 +2833,14 @@ pub fn with_mapped_chapters(
 /// tempfile.mkdtemp(prefix=...) under the temp root: a private directory the run removes when it
 /// ends (and the tool may remove sooner with remove_temp_dir).
 pub fn make_temp_dir(prefix: &str) -> String {
+    let path = make_dir_in(&temp_root(), prefix)
+        .unwrap_or_else(|_| not_ported("ffmpeg-skill", "a run with no private temp directory"));
+    st().temp_dirs.push(path.clone());
+    path
+}
+
+/// tempfile.mkdtemp(prefix=..., dir=...): a new private directory, the caller's to remove.
+pub fn make_dir_in(dir: &str, prefix: &str) -> std::io::Result<String> {
     use std::os::unix::fs::DirBuilderExt;
     let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
     let mut seed = std::time::SystemTime::now()
@@ -2797,13 +2857,14 @@ pub fn make_temp_dir(prefix: &str) -> String {
                 chars[((seed >> 33) % chars.len() as u64) as usize]
             })
             .collect();
-        let path = format!("{}/{prefix}{name}", temp_root());
-        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
-            st().temp_dirs.push(path.clone());
-            return path;
+        let path = crate::py::path_join(dir, &format!("{prefix}{name}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
         }
     }
-    not_ported("ffmpeg-skill", "a run with no private temp directory")
+    Err(std::io::Error::other("no free name"))
 }
 
 /// The end of a `with tempfile.TemporaryDirectory()` block: the directory and what is in it removed.
@@ -2905,8 +2966,13 @@ pub fn sibling_tool(name: &str) -> String {
 /// (`check.py: error: ...`). Past the ceiling it is stopped and its stdout is a timeout failure
 /// document, exit 124, as the reference builds one.
 pub fn run_tool(name: &str, args: &[String]) -> (i32, String, String) {
+    run_tool_env(name, args, &[])
+}
+
+/// run_tool(argv, env=...): variables added to the child's environment.
+pub fn run_tool_env(name: &str, args: &[String], env: &[(&str, String)]) -> (i32, String, String) {
     let limit = child_limit();
-    match run_sibling(name, args, limit) {
+    match run_sibling_env(name, args, limit, env) {
         Some(r) => r,
         None => {
             let msg = format!(
@@ -2927,9 +2993,18 @@ pub fn run_sibling(
     args: &[String],
     limit: Option<f64>,
 ) -> Option<(i32, String, String)> {
+    run_sibling_env(name, args, limit, &[])
+}
+
+fn run_sibling_env(
+    name: &str,
+    args: &[String],
+    limit: Option<f64>,
+    env: &[(&str, String)],
+) -> Option<(i32, String, String)> {
     let mut cmd = vec![sibling_tool(name)];
     cmd.extend(args.iter().cloned());
-    let out = capture_plain(&cmd, limit, false)?;
+    let out = capture_env(&cmd, limit, false, env)?;
     let prefix = format!("{name}: error: ");
     let err: String = out
         .stderr

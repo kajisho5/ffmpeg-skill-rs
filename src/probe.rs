@@ -885,5 +885,5 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
     if role != Role::Inspect {
         st().carry.insert(real, carry);
     }
-    out
+    crate::stage::planned_input(path, role, out)
 }
