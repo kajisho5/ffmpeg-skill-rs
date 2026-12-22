@@ -91,7 +91,17 @@ pub fn pages(
         liked: 1.5,
         longest: 3.2,
     };
-    pages::pages(words, language, &shape, |t| letters.width(t, &look.style))
+    let mut wide = spaced(letters, &look.style);
+    pages::pages(words, language, &shape, |t| wide(t))
+}
+
+/// How wide a text is with the space it ends with, which whoever draws it may leave out.
+fn spaced<'a>(letters: &'a mut impl Measure, style: &'a Style) -> impl FnMut(&str) -> f32 + 'a {
+    let space = letters.width("a b", style) - letters.width("ab", style);
+    move |t| {
+        let bare = t.trim_end();
+        letters.width(bare, style) + if bare.len() < t.len() { space } else { 0.0 }
+    }
 }
 
 /// The size of the band the captions are drawn in.
@@ -143,13 +153,10 @@ impl Title {
         let widest =
             (frame.width as f32 * room as f32).min(frame.height as f32 * 0.95) - size * 0.7;
         let parts = breaks::pieces(text, language);
-        let space = letters.width("a b", &style) - letters.width("ab", &style);
-        let wide: Vec<f32> = parts
-            .iter()
-            .map(|p| {
-                letters.width(p.trim_end(), &style) + if p.ends_with(' ') { space } else { 0.0 }
-            })
-            .collect();
+        let wide: Vec<f32> = {
+            let mut width = spaced(letters, &style);
+            parts.iter().map(|p| width(p)).collect()
+        };
         let total: f32 = wide.iter().sum();
         let wanted = (total / widest).ceil().max(1.0);
         let goal = (total / wanted * 1.12).min(widest);

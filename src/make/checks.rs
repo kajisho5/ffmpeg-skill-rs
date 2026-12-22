@@ -77,7 +77,8 @@ pub fn conditions(
             l.is_some_and(|l| l.peak <= -1.0),
         );
         if let Some(rest) = made.longest_rest.filter(|_| !e.pauses) {
-            say("longest_pause", json!(0.6), few(rest), rest <= 0.6);
+            // half a second is left alone, and an edge is heard to a tenth
+            say("longest_pause", json!(0.7), few(rest), rest <= 0.7);
         }
     }
     let path = &plan.window.path;

@@ -286,9 +286,11 @@ fn shots(src: &Clip, pieces: &[(u64, u64)], seen: &Seen, e: &Edit, across: bool)
 }
 
 /// The first of `places` where a band `tall` high meets no face and nothing `taken`; where all of them
-/// do, the one that covers least. Everything is in parts of the frame, `span` in its frames.
+/// do, the height between the first and last of `within` that covers least, as near to the first
+/// place as it can be. Everything is in parts of the frame, `span` in its frames.
 fn free(
     places: &[f64],
+    within: (f64, f64),
     tall: f64,
     faces: &[(u64, Face)],
     span: (u64, u64),
@@ -299,13 +301,17 @@ fn free(
         .filter(|(n, _)| span.0 <= *n && *n < span.1)
         .map(|(_, f)| f)
         .collect();
-    // how much of a face it lies on; a forehead or a chin just touched is no harm
+    // how much of a face it lies on. A face is found down to its lip or its chin: a beard is below
+    // that; hair or a forehead just touched is no harm
     let covers = |y: f64| {
         let (a, b) = (y - tall / 2.0, y + tall / 2.0);
         let over: Vec<f64> = near
             .iter()
-            .map(|f| b.min((f.y + f.h) as f64) - a.max(f.y as f64))
-            .filter(|o| *o > 0.15 * tall)
+            .map(|f| {
+                let (top, high) = (f.y as f64, f.h as f64);
+                b.min(top + 1.1 * high) - a.max(top + 0.05 * high)
+            })
+            .filter(|o| *o > 0.0)
             .collect();
         if taken.is_some_and(|(p, q)| b > p && a < q) {
             f64::INFINITY
@@ -315,11 +321,17 @@ fn free(
             0.0
         }
     };
+    if let Some(y) = places.iter().find(|y| covers(**y) == 0.0) {
+        return *y;
+    }
+    let steps = ((within.1 - within.0) / 0.01).max(0.0) as usize;
     let mut best = (places[0], covers(places[0]));
-    for y in &places[1..] {
-        let c = covers(*y);
-        if c < best.1 {
-            best = (*y, c);
+    let all = (0..=steps).map(|i| within.0 + i as f64 * 0.01);
+    for y in all {
+        let c = covers(y);
+        let nearer = (y - places[0]).abs() < (best.0 - places[0]).abs();
+        if c < best.1 || (c == best.1 && nearer) {
+            best = (y, c);
         }
     }
     best.0
@@ -428,7 +440,8 @@ pub fn plan(
         } else {
             [low, low - 0.03, low - 0.06]
         };
-        free(&places, tall, &faces, (0, frames), None)
+        let from = if upright { 0.55 } else { low - 0.06 };
+        free(&places, (from, low), tall, &faces, (0, frames), None)
     });
     let title = e
         .title
@@ -448,7 +461,8 @@ pub fn plan(
                 } else {
                     [top, low, 0.5, 0.3]
                 };
-                free(&places, tall, &faces, (0, title.frames), taken)
+                let span = (0, title.frames);
+                free(&places, (top, low), tall, &faces, span, taken)
             });
             title
         });

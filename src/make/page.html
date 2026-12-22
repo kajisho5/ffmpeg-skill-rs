@@ -254,7 +254,7 @@ async function carried() {
     blind: !x,
     words: (i, u) => () => {
       const [w, h] = plan.band, L = plan.letters, s = L.size, box = plan.of.style === 'box', lit = plan.of.accent || '#ffd60a', p = sheet(w, h), c = p.getContext('2d');
-      const lines = plan.pages[i][2], widest = plan.frame[0] * plan.room * 1.04;
+      const lines = plan.pages[i][2], widest = plan.frame[0] * plan.room;
       let y = h / 2 - lines.length * plan.step / 2 + plan.step / 2 + s * 0.36, before = 0;
       for (const l of lines) {
         const line = l.map(v => v[0]), text = line.join(''), long = measure(text, s), k = Math.min(1, widest / long), from = before;

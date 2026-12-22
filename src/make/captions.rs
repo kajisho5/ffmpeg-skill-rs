@@ -26,7 +26,7 @@ pub fn set(page: &Page, frame: &Frame, look: &Look, room: f64, letters: &mut Let
             let texts: Vec<&str> = l.iter().map(|u| u.text.as_str()).collect();
             let line = letters.line(&texts, &look.style);
             // a single word wider than the room is drawn smaller
-            let k = (widest * 1.04 / line.width.max(1.0)).min(1.0);
+            let k = (widest / line.width.max(1.0)).min(1.0);
             (line, k)
         })
         .collect();
