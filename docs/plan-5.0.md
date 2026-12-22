@@ -54,13 +54,17 @@ for `caption --font-size`.
    reference: each change has its own test, and `tests/compare.py` lists it as an expected
    difference.
 5. **Conditions and one-call jobs** (1 and 2 above).
-6. **Measure, then release.**
+6. **Review everything**, once all of the above is in: several readers go through all code and
+   wording, a second reader checks every finding, and the confirmed ones are fixed.
+7. **Measure, then release.** Measuring comes after the review's fixes, so what is measured is what
+   ships.
 
 ## Before it is released
 
 - The same requests are run with 5.0, with the last 4.x and with ffmpeg alone, at least three runs
   each, on ordinary requests and on whole jobs. 5.0 is clearly ahead of both, or it is not ready.
 - Every test and comparison passes on the three systems, and the release waits for them.
+- No confirmed finding of the full review is open, unless the owner decided to leave it.
 - A page lists each breaking change with the old call and the new one.
 
 ## Not decided yet
