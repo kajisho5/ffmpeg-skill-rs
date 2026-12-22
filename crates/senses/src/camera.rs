@@ -6,10 +6,15 @@ use crate::faces::Face;
 
 /// A stretch of the finished video, in frames, whose picture runs on without a cut, and the faces
 /// seen in it: (frame, faces).
+#[derive(Clone, Debug, Default)]
 pub struct Shot {
     pub from: u64,
     pub to: u64,
     pub seen: Vec<(u64, Vec<Face>)>,
+    /// Where somebody put the frame's middle by hand: nothing is followed.
+    pub held: Option<f64>,
+    /// About where the person to follow stands, when it is not the one who fills most of the picture.
+    pub who: Option<f64>,
 }
 
 /// From one frame to another the frame's left edge goes from `x0` to `x1`, in parts of the
@@ -69,9 +74,19 @@ fn followed(shots: &[Shot]) -> Vec<Vec<(u64, Option<Face>)>> {
             let weight = |t: &Vec<(usize, Face)>| -> f32 {
                 t.iter().map(|(_, f)| f.w * f.h * f.score).sum()
             };
-            let main = tracks
-                .into_iter()
-                .max_by(|a, b| weight(a).total_cmp(&weight(b)));
+            let main = match shot.who {
+                Some(x) => tracks.into_iter().min_by(|a, b| {
+                    let apart = |t: &Vec<(usize, Face)>| {
+                        t.iter()
+                            .map(|(_, f)| (f.cx() as f64 - x).abs())
+                            .fold(f64::INFINITY, f64::min)
+                    };
+                    apart(a).total_cmp(&apart(b))
+                }),
+                None => tracks
+                    .into_iter()
+                    .max_by(|a, b| weight(a).total_cmp(&weight(b))),
+            };
             let mut out: Vec<(u64, Option<Face>)> =
                 shot.seen.iter().map(|(n, _)| (*n, None)).collect();
             for (i, f) in main.into_iter().flatten() {
@@ -145,58 +160,25 @@ pub fn plan(shots: &[Shot], wide: f64, rate: f64) -> Path {
             .collect();
         path.looked += seen.len();
         path.with_face += faces.len();
-        if faces.is_empty() {
+        let still = |x: f64| Move {
+            from: shot.from,
+            to: shot.to,
+            x0: x,
+            x1: x,
+        };
+        if let Some(middle) = shot.held {
+            place = (middle - wide / 2.0).clamp(0.0, last);
+            path.moves.push(still(place));
+            known = true;
+        } else if faces.is_empty() {
             // a short look away keeps the frame where it was; a longer one shows the middle
             if !known || (shot.to - shot.from) as f64 / rate > 2.5 {
                 place = middle;
             }
-            path.moves.push(Move {
-                from: shot.from,
-                to: shot.to,
-                x0: place,
-                x1: place,
-            });
-            continue;
-        }
-        known = true;
-        let ideal = |f: &Face| (f.cx() as f64 - wide / 2.0).clamp(0.0, last);
-        // the face may wander this far from the middle of the frame before the camera follows
-        let room: Vec<(f64, f64)> = faces
-            .iter()
-            .map(|(_, f)| {
-                let slack = (0.16 * wide).min(((wide - f.w as f64) / 2.0 - 0.03 * wide).max(0.0));
-                let x = f.cx() as f64 - wide / 2.0;
-                ((x - slack).clamp(0.0, last), (x + slack).clamp(0.0, last))
-            })
-            .collect();
-        let mut centres: Vec<f64> = faces.iter().map(|(_, f)| ideal(f)).collect();
-        centres.sort_by(f64::total_cmp);
-        let typical = centres[centres.len() / 2];
-        let (lo, hi) = room
-            .iter()
-            .fold((0f64, last), |a, r| (a.0.max(r.0), a.1.min(r.1)));
-        if lo <= hi {
-            place = typical.clamp(lo, hi);
-            path.moves.push(Move {
-                from: shot.from,
-                to: shot.to,
-                x0: place,
-                x1: place,
-            });
+            path.moves.push(still(place));
         } else {
-            let first: Vec<f64> = faces
-                .iter()
-                .take((rate / 2.0) as usize)
-                .map(|(_, f)| ideal(f))
-                .collect();
-            let way = tight(&room, first.iter().sum::<f64>() / first.len() as f64);
-            place = glide(
-                &mut path.moves,
-                shot,
-                &faces.iter().map(|f| f.0).collect::<Vec<_>>(),
-                &way,
-                rate,
-            );
+            known = true;
+            follow(&mut path, &mut place, shot, &faces, wide, rate);
         }
         for (n, f) in &faces {
             let x = at(&path.moves, *n);
@@ -206,6 +188,52 @@ pub fn plan(shots: &[Shot], wide: f64, rate: f64) -> Path {
         }
     }
     path
+}
+
+/// One shot with a face in it: still if the face stays well inside, else after it.
+fn follow(
+    path: &mut Path,
+    place: &mut f64,
+    shot: &Shot,
+    faces: &[(u64, &Face)],
+    wide: f64,
+    rate: f64,
+) {
+    let last = 1.0 - wide;
+    let ideal = |f: &Face| (f.cx() as f64 - wide / 2.0).clamp(0.0, last);
+    // the face may wander this far from the middle of the frame before the camera follows
+    let room: Vec<(f64, f64)> = faces
+        .iter()
+        .map(|(_, f)| {
+            let slack = (0.16 * wide).min(((wide - f.w as f64) / 2.0 - 0.03 * wide).max(0.0));
+            let x = f.cx() as f64 - wide / 2.0;
+            ((x - slack).clamp(0.0, last), (x + slack).clamp(0.0, last))
+        })
+        .collect();
+    let mut centres: Vec<f64> = faces.iter().map(|(_, f)| ideal(f)).collect();
+    centres.sort_by(f64::total_cmp);
+    let typical = centres[centres.len() / 2];
+    let (lo, hi) = room
+        .iter()
+        .fold((0f64, last), |a, r| (a.0.max(r.0), a.1.min(r.1)));
+    if lo <= hi {
+        *place = typical.clamp(lo, hi);
+        path.moves.push(Move {
+            from: shot.from,
+            to: shot.to,
+            x0: *place,
+            x1: *place,
+        });
+        return;
+    }
+    let first: Vec<f64> = faces
+        .iter()
+        .take((rate / 2.0) as usize)
+        .map(|(_, f)| ideal(f))
+        .collect();
+    let way = tight(&room, first.iter().sum::<f64>() / first.len() as f64);
+    let frames: Vec<u64> = faces.iter().map(|f| f.0).collect();
+    *place = glide(&mut path.moves, shot, &frames, &way, rate);
 }
 
 /// Turn a way with corners into moves: smoothed over 0.6 s, then as few straight pieces as follow it
@@ -298,6 +326,7 @@ mod tests {
                 .step_by(6)
                 .map(|n| (n, centre(n).map(|c| face(c, 0.1)).into_iter().collect()))
                 .collect(),
+            ..Shot::default()
         }
     }
 
@@ -340,6 +369,22 @@ mod tests {
         assert_eq!(p.moves.len(), 4);
         assert!(
             x[0] < 0.1 && x[1] == x[0] && x[2] > 0.6 && (x[3] - (1.0 - WIDE) / 2.0).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn a_hand_or_a_choice_comes_before_the_biggest_face() {
+        let mut two = shot(0, 90, |_| Some(0.25));
+        for (_, faces) in &mut two.seen {
+            faces.push(face(0.75, 0.2));
+        }
+        let big = plan(&[two.clone()], WIDE, 30.0).moves[0].x0 + WIDE / 2.0;
+        two.who = Some(0.2);
+        let asked = plan(&[two.clone()], WIDE, 30.0).moves[0].x0 + WIDE / 2.0;
+        two.held = Some(0.5);
+        let put = plan(&[two], WIDE, 30.0).moves[0].x0 + WIDE / 2.0;
+        assert!(
+            (big - 0.75).abs() < 0.01 && (asked - 0.25).abs() < 0.01 && (put - 0.5).abs() < 1e-9
         );
     }
 

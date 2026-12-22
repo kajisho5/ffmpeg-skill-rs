@@ -21,12 +21,14 @@ pub struct Shown<'a> {
     pub size: (i64, i64),
     pub seconds: f64,
     pub result: &'a str,
+    pub result_size: (u32, u32),
     pub result_seconds: f64,
     /// Kept stretches of the source.
     pub kept: &'a [(f64, f64)],
-    /// A moment of the source, and the frame's left edge and width there, in parts of its width.
+    /// A moment of the source, and the frame there: whether it moves from side to side, its edge and
+    /// how much it covers, in parts of the picture along that way.
     pub moment: f64,
-    pub window: Option<(f64, f64)>,
+    pub window: Option<(bool, f64, f64)>,
     pub language: &'a str,
     pub lines: Vec<String>,
 }
@@ -106,44 +108,73 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
     };
     let top = 118.0;
     let high = 620.0f32;
-    // the finished clip: two moments of it
-    let (cw, gap) = (((high * 9.0 / 16.0) / 2.0).round() as u32 * 2, 18.0);
-    let right = WIDE as f32 - EDGE - 2.0 * cw as f32 - gap;
+    // the finished clip: two moments of it, or one where it is wide
+    let shape = s.result_size.0 as f32 / s.result_size.1 as f32;
+    let gap = 18.0;
+    let shown = if shape > 1.2 { 1 } else { 2 };
+    let cw = (high * shape).min((720.0 - gap * (shown - 1) as f32) / shown as f32);
+    let (cw, ch) = ((cw / 2.0) as u32 * 2, (cw / shape / 2.0) as u32 * 2);
+    let right = WIDE as f32 - EDGE - shown as f32 * cw as f32 - gap * (shown - 1) as f32;
     let (before, first, second) = std::thread::scope(|t| {
-        let a = t.spawn(|| still(s.result, s.result_seconds * 0.18, cw, high as u32));
-        let b = t.spawn(|| still(s.result, s.result_seconds * 0.68, cw, high as u32));
+        let a = t.spawn(|| {
+            still(
+                s.result,
+                s.result_seconds * if shown == 1 { 0.5 } else { 0.18 },
+                cw,
+                ch,
+            )
+        });
+        let b = (shown == 2).then(|| t.spawn(|| still(s.result, s.result_seconds * 0.68, cw, ch)));
         let room = right - EDGE - 70.0;
         let k = (room / s.size.0 as f32).min(high / s.size.1 as f32);
         let (w, h) = ((s.size.0 as f32 * k) as u32, (s.size.1 as f32 * k) as u32);
         let c = still(s.source, s.moment, w, h);
-        (c, a.join().ok().flatten(), b.join().ok().flatten())
+        (
+            c,
+            a.join().ok().flatten(),
+            b.and_then(|b| b.join().ok().flatten()),
+        )
     });
-    put(&mut on, &first?, right, top);
-    put(&mut on, &second?, right + cw as f32 + gap, top);
+    let after = top + (high - ch as f32) / 2.0;
+    put(&mut on, &first?, right, after);
+    if let Some(p) = second {
+        put(&mut on, &p, right + cw as f32 + gap, after);
+    }
     // the source, as large as the rest of the width allows
     let mut p = before?;
     let (w, h) = (p.width(), p.height());
-    if let Some((left, wide)) = s.window {
-        let (x, ww) = (left as f32 * w as f32, wide as f32 * w as f32);
-        let dark = Ink(12, 12, 14, 0.55);
-        plate(&mut p, 0.0, 0.0, x.max(0.01), h as f32, 0.0, dark);
-        plate(
-            &mut p,
-            x + ww,
-            0.0,
-            (w as f32 - x - ww).max(0.01),
-            h as f32,
-            0.0,
-            dark,
-        );
-        let line = Ink(255, 214, 10, 1.0);
+    if let Some((across, edge, part)) = s.window {
+        let (w, h) = (w as f32, h as f32);
+        let (edge, part) = (edge as f32, part as f32);
+        // the frame's box, and the two parts of the picture outside it
+        let (x, y, fw, fh) = if across {
+            (edge * w, 0.0, part * w, h)
+        } else {
+            (0.0, edge * h, w, part * h)
+        };
+        let outside = if across {
+            [(0.0, 0.0, x, h), (x + fw, 0.0, w - x - fw, h)]
+        } else {
+            [(0.0, 0.0, w, y), (0.0, y + fh, w, h - y - fh)]
+        };
+        for (a, b, c, d) in outside {
+            plate(
+                &mut p,
+                a,
+                b,
+                c.max(0.01),
+                d.max(0.01),
+                0.0,
+                Ink(12, 12, 14, 0.55),
+            );
+        }
         for (a, b, c, d) in [
-            (x, 0.0, 4.0, h as f32),
-            (x + ww - 4.0, 0.0, 4.0, h as f32),
-            (x, 0.0, ww, 4.0),
-            (x, h as f32 - 4.0, ww, 4.0),
+            (x, y, 4.0, fh),
+            (x + fw - 4.0, y, 4.0, fh),
+            (x, y, fw, 4.0),
+            (x, y + fh - 4.0, fw, 4.0),
         ] {
-            plate(&mut p, a, b, c, d, 0.0, line);
+            plate(&mut p, a, b, c, d, 0.0, Ink(255, 214, 10, 1.0));
         }
     }
     let sy = top + (high - h as f32) / 2.0;
@@ -155,7 +186,11 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
     write(&mut on, &note, EDGE + 142.0, 84.0, 24.0, QUIET);
     write(
         &mut on,
-        &about(1080, 1920, s.result_seconds),
+        &about(
+            s.result_size.0 as i64,
+            s.result_size.1 as i64,
+            s.result_seconds,
+        ),
         right + 112.0,
         84.0,
         24.0,

@@ -3,11 +3,18 @@
 
 mod cache;
 mod captions;
+mod checks;
+mod edit;
+mod facts;
 mod level;
 mod listen;
+mod page;
 mod picture;
+mod plan;
+mod render;
 mod short;
 mod sound;
+mod source;
 
 use ffskill::args::{argv, set_call, usage_error};
 
