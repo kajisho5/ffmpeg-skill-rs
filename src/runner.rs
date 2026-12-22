@@ -2912,7 +2912,7 @@ pub fn still_input_args(path: &str) -> Vec<String> {
 
 /// This tool's own name.
 pub fn tool_name() -> String {
-    basename(&std::env::args().next().unwrap_or_default())
+    crate::args::tool()
 }
 
 /// child_args(): the shared flags a tool that runs its siblings forwards to them.
@@ -2946,13 +2946,12 @@ pub fn child_limit_of(t: f64) -> Option<f64> {
     Some(t * 4.0 + 60.0)
 }
 
-/// The path of the sibling tool `name`: the ported binary beside this one.
-pub fn sibling_tool(name: &str) -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(os::program(name))))
+/// The command that starts the tool `name`: this program again, whatever name it was started by.
+pub fn sibling_tool(name: &str) -> Vec<String> {
+    let me = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.to_string())
+        .unwrap_or_else(|_| std::env::args().next().unwrap_or_default());
+    vec![me, crate::tools::BY_NAME.into(), name.into()]
 }
 
 /// run_tool([script, *args]): a sibling tool run to its end under child_limit(), its stdin its
@@ -3010,7 +3009,7 @@ fn run_sibling_env(
     limit: Option<f64>,
     env: &[(&str, String)],
 ) -> (i32, String, String, Option<bool>) {
-    let mut cmd = vec![sibling_tool(name)];
+    let mut cmd = sibling_tool(name);
     cmd.extend(args.iter().cloned());
     let (out, stopped) = capture_child(&cmd, limit, false, env, true);
     let prefix = format!("{name}: error: ");

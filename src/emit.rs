@@ -681,11 +681,7 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         .collect();
     doc.insert("verification".into(), Value::Array(steps));
     if !dry && !extra.iter().any(|(k, _)| k == "unverified") {
-        let tool = std::env::args()
-            .next()
-            .map(|a| crate::runner::basename(&a))
-            .unwrap_or_default();
-        let tool = tool.split('.').next().unwrap_or("").to_string();
+        let tool = crate::args::tool();
         if let Some((_, list)) = UNVERIFIED.iter().find(|(t, _)| *t == tool) {
             let mut list: Vec<&str> = list.to_vec();
             let has = |k: &str| extra.iter().any(|(n, v)| n == k && truthy(v));

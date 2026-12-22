@@ -372,19 +372,6 @@ pub fn rgb_chain_to_bt709(line: &Value, pix_fmt: &str) -> String {
     format!(",{}", rgb_to_bt709_filter(pix_fmt))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn neutral() {
-        assert!(is_neutral_color("black"));
-        assert!(is_neutral_color("0x101010"));
-        assert!(!is_neutral_color("red"));
-        assert!(!is_neutral_color("0xff0000"));
-        assert!(is_neutral_color("#FFFFFF@0.5"));
-    }
-}
-
 /// is_bt2020_sdr(v): BT.2020 primaries on a non-HDR transfer and no Dolby Vision.
 pub fn is_bt2020_sdr(v: &Value) -> bool {
     let trc = v["color_transfer"].as_str().unwrap_or("");
@@ -475,4 +462,17 @@ pub fn mix_color_chains_line(metas: &[Value], line: &Value, draws_colour: bool) 
         .zip(metas)
         .map(|(c, m)| c + &range_chain(m, line))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn neutral() {
+        assert!(is_neutral_color("black"));
+        assert!(is_neutral_color("0x101010"));
+        assert!(!is_neutral_color("red"));
+        assert!(!is_neutral_color("0xff0000"));
+        assert!(is_neutral_color("#FFFFFF@0.5"));
+    }
 }

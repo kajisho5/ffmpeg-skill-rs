@@ -11,6 +11,34 @@ use crate::state::{
 };
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// The tool this process runs, and the words after its name on the command line.
+static CALL: Mutex<(String, Vec<String>)> = Mutex::new((String::new(), Vec::new()));
+
+fn call() -> std::sync::MutexGuard<'static, (String, Vec<String>)> {
+    CALL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Set once, before the tool starts.
+pub fn set_call(tool: &str, words: Vec<String>) {
+    *call() = (tool.to_string(), words);
+}
+
+/// This tool's own name.
+pub fn tool() -> String {
+    call().0.clone()
+}
+
+/// The words after the tool's name on the command line.
+pub fn argv() -> Vec<String> {
+    call().1.clone()
+}
+
+/// The words read in another form than they were typed in (caption's negative --offset).
+pub fn set_argv(words: Vec<String>) {
+    call().1 = words;
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ty {
@@ -349,7 +377,7 @@ fn parse_inner(
         .filter(|o| o.names.iter().filter(|n| n.starts_with("--")).count() > 1)
         .map(|o| o.names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
         .collect();
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv = argv();
     // emit.neutralize() rewrites such an argument wherever a message quotes it
     let unsafe_char = |c: char| {
         let u = c as u32;
@@ -649,7 +677,7 @@ fn help_span(text: &str) -> Option<(String, Option<(f64, f64)>)> {
 
 /// The shared checks every tool makes after parsing (apply_common), in its order.
 pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv = argv();
     let names: Vec<&str> = opts.iter().flat_map(|o| o.names.iter().copied()).collect();
     for a in &argv {
         let flag = a.split('=').next().unwrap();

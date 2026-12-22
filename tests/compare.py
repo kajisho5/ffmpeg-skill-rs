@@ -4388,12 +4388,27 @@ def sample(cases):
 EXE = ".exe" if os.name == "nt" else ""
 
 
+def named_tools(rs: Path, tools, into: Path) -> Path:
+    """The one program under each tool's name, as a link to it: what a caller of `cut` alone has."""
+    program = rs / ("ffmpeg-skill" + EXE)
+    if not program.is_file():
+        sys.exit(f"not found: {program}")
+    into.mkdir()
+    for t in tools:
+        name = into / (t + EXE)
+        try:
+            os.symlink(program, name)
+        except OSError:  # Windows lets only some accounts make one
+            os.link(program, name)
+    return into
+
+
 def main() -> int:
     global EVERY
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
-    ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
+    ap.add_argument("--rs", required=True, help="the folder with the built program (target/release)")
     ap.add_argument("--tool", choices=["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
     ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
     ap.add_argument("--every", type=int, default=1, help="run only every Nth case of each writing and analysis tool")
@@ -4405,10 +4420,10 @@ def main() -> int:
     rs = Path(args.rs).resolve()
     tools = ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
     for t in tools:
-        for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE)):
-            if not p.exists():
-                sys.exit(f"not found: {p}")
+        if not (Path(args.py).resolve() / "scripts" / f"{t}.py").exists():
+            sys.exit(f"not found: {t}.py in {args.py}")
     work = Path(tempfile.mkdtemp(prefix="ffskill-compare-"))
+    rs = named_tools(rs, tools, work / "tools")
     total, failures = 0, 0
     if "probe" in tools:
         n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", rs / ("probe" + EXE), work)

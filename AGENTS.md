@@ -16,4 +16,7 @@ This is the Rust port of ffmpeg-skill. `PORTING.md` has the rules, the order and
   file Python writes in text mode is written with `os::write_text`. Without the other systems at
   hand, `cargo check --target x86_64-pc-windows-gnu` and `--target aarch64-apple-darwin` still build.
 - Put code only one tool needs in a module of its own, so ports made in parallel merge cleanly.
-- Before a push: `cargo fmt --check`, `cargo clippy --release -- -D warnings`, `cargo build --release`.
+- Every tool is a module of `src/tools/` listed in `src/tools/mod.rs`; `src/main.rs` runs the one the
+  first word names. A tool that starts another tool calls `runner::sibling_tool()`.
+- Before a push: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--target
+  x86_64-pc-windows-gnu` and `aarch64-apple-darwin`), `cargo test`, `cargo build --release`.

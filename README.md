@@ -10,7 +10,7 @@ and Windows.
 
 | Tool | Ported | Cases agreeing |
 |---|---|---|
-| `cut` | the stream copy of one `--start`/`--end` span (see the top of `src/bin/cut.rs` for what is not yet) | 21 of 21 |
+| `cut` | the stream copy of one `--start`/`--end` span (see the top of `src/tools/cut.rs` for what is not yet) | 21 of 21 |
 | `probe` | everything but `--analyze` and `--keyframes-near` (refused as not ported); stdout compared byte for byte | 35 of 35 |
 | `deinterlace` | everything but `--plan` and `--hw` (refused as not ported); the result or failure document, stderr's wrote/error/hint/warning lines, the decoded output and the files left compared | 87 of 87 |
 | `denoise` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 99 of 99 |
@@ -28,8 +28,8 @@ and Windows.
 | `cropdetect` | everything but `--plan` (refused as not ported); the result document (or the JSON printed without --json), every stderr line and the files left compared | 47 of 47 |
 | `scenes` | everything but `--beats`, `--find`/`--words`/`--nth` and `--plan` (refused as not ported): cuts, highlights and `--edl`, `--shots`, `--audio-peaks`, `--speech`, `--sheet`; compared as `cropdetect`, the sheet and EDL byte for byte | 66 of 66 |
 | `check` | everything but `--levels` and `--plan` (refused as not ported); compared as `cropdetect` | 125 of 125 |
-| `render` | everything but `--plan`, `--hw` and a stage in a mode its own port refuses (see the top of `src/bin/render.rs`), refused before anything is written; the result or failure document, every stderr line and every file left compared, the cache, the exported timelines and the written projects among them | 362 of 362 |
-| `batch` | everything but `--plan`, `--hw` and a step in a mode its own port refuses (see the top of `src/bin/batch.rs`), refused before the first item; what a step may write is bounded to the batch's directories and `FFMPEG_SKILL_ROOTS` as in the reference; compared as `render`, with nothing left outside those directories | 382 of 382 |
+| `render` | everything but `--plan`, `--hw` and a stage in a mode its own port refuses (see the top of `src/tools/render.rs`), refused before anything is written; the result or failure document, every stderr line and every file left compared, the cache, the exported timelines and the written projects among them | 362 of 362 |
+| `batch` | everything but `--plan`, `--hw` and a step in a mode its own port refuses (see the top of `src/tools/batch.rs`), refused before the first item; what a step may write is bounded to the batch's directories and `FFMPEG_SKILL_ROOTS` as in the reference; compared as `render`, with nothing left outside those directories | 382 of 382 |
 
 The re-encoding tools share a core in the library, ported from ffmpeg-skill's `_common`:
 `state` (the run's flags, commands and collector; die/refuse and the failure document), `args`
@@ -95,5 +95,8 @@ same 15 ffmpeg/ffprobe calls on a 2.5 s copy of a 1080p clip:
 cargo build --release
 python3 tests/compare.py --py ../ffmpeg-skill --rs target/release
 ```
+
+The build is one program, `ffmpeg-skill`: `ffmpeg-skill cut in.mp4 --start 0 --end 2`. It also answers
+to a tool's own name (a link named `cut` is the `cut` tool), which is how the comparison calls it.
 
 Needs `ffmpeg` and `ffprobe` on `PATH`, and an ffmpeg-skill checkout for `--py`.

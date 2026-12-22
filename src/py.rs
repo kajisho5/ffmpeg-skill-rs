@@ -97,30 +97,6 @@ pub fn round_int(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn g_matches_python() {
-        assert_eq!(g(30.0), "30");
-        assert_eq!(g(59.94), "59.94");
-        assert_eq!(g(1e7), "1e+07");
-        assert_eq!(g(-1.0), "-1");
-        assert_eq!(g(0.5), "0.5");
-        assert_eq!(g(123456.0), "123456");
-        assert_eq!(g(1234567.0), "1.23457e+06");
-        assert_eq!(g(0.0001), "0.0001");
-        assert_eq!(g(0.00001), "1e-05");
-        assert_eq!(g(29.97002997002997), "29.97");
-    }
-    #[test]
-    fn repr_matches_python() {
-        assert_eq!(repr("a.mp4"), "'a.mp4'");
-        assert_eq!(repr("it's"), "\"it's\"");
-        assert_eq!(repr("a\nb"), "'a\\nb'");
-    }
-}
-
 /// str() of a JSON value as Python prints it in an f-string: None, True, 30.0.
 pub fn py_str(v: &serde_json::Value) -> String {
     use serde_json::Value;
@@ -320,4 +296,28 @@ pub fn html_escape(s: &str) -> String {
 pub fn path_with_suffix(p: &str, suffix: &str) -> String {
     let new = format!("{}{suffix}", path_stem(p));
     path_with_name(p, &new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn g_matches_python() {
+        assert_eq!(g(30.0), "30");
+        assert_eq!(g(59.94), "59.94");
+        assert_eq!(g(1e7), "1e+07");
+        assert_eq!(g(-1.0), "-1");
+        assert_eq!(g(0.5), "0.5");
+        assert_eq!(g(123456.0), "123456");
+        assert_eq!(g(1234567.0), "1.23457e+06");
+        assert_eq!(g(0.0001), "0.0001");
+        assert_eq!(g(0.00001), "1e-05");
+        assert_eq!(g(29.97002997002997), "29.97");
+    }
+    #[test]
+    fn repr_matches_python() {
+        assert_eq!(repr("a.mp4"), "'a.mp4'");
+        assert_eq!(repr("it's"), "\"it's\"");
+        assert_eq!(repr("a\nb"), "'a\\nb'");
+    }
 }

@@ -599,8 +599,8 @@ fn collapse_spelling_lists(text: &str, every: &[String], typed: &str) -> String 
 /// the caller typed it (every other spelling of it, as a whole word, replaced by the typed one).
 pub fn typed_spellings(text: &str) -> String {
     let aliases = st().long_aliases.clone();
-    let argv: Vec<String> = std::env::args()
-        .skip(1)
+    let argv: Vec<String> = crate::args::argv()
+        .iter()
         .map(|x| x.split('=').next().unwrap_or("").to_string())
         .collect();
     let mut text = text.to_string();

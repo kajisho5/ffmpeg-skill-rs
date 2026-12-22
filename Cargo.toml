@@ -6,108 +6,16 @@ description = "A Rust port of ffmpeg-skill's tools, checked tool by tool against
 license = "MIT"
 publish = false
 
+[lib]
+name = "ffskill"
+path = "src/lib.rs"
+
 [[bin]]
-name = "cut"
-path = "src/bin/cut.rs"
+name = "ffmpeg-skill"
+path = "src/main.rs"
 
 [dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.release]
 strip = true
-
-[[bin]]
-name = "probe"
-path = "src/bin/probe.rs"
-
-[lib]
-name = "ffskill"
-path = "src/lib.rs"
-
-[[bin]]
-name = "deinterlace"
-path = "src/bin/deinterlace.rs"
-
-[[bin]]
-name = "denoise"
-path = "src/bin/denoise.rs"
-
-[[bin]]
-name = "proxy"
-path = "src/bin/proxy.rs"
-
-[[bin]]
-name = "cropdetect"
-path = "src/bin/cropdetect.rs"
-
-[[bin]]
-name = "scenes"
-path = "src/bin/scenes.rs"
-
-[[bin]]
-name = "check"
-path = "src/bin/check.rs"
-
-[[bin]]
-name = "reverse"
-path = "src/bin/reverse.rs"
-
-[[bin]]
-name = "pad"
-path = "src/bin/pad.rs"
-
-[[bin]]
-name = "straighten"
-path = "src/bin/straighten.rs"
-
-[[bin]]
-name = "sphere"
-path = "src/bin/sphere.rs"
-
-[[bin]]
-name = "background"
-path = "src/bin/background.rs"
-
-[[bin]]
-name = "sequence"
-path = "src/bin/sequence.rs"
-
-[[bin]]
-name = "broll"
-path = "src/bin/broll.rs"
-
-[[bin]]
-name = "loop"
-path = "src/bin/loop.rs"
-
-[[bin]]
-name = "loudness"
-path = "src/bin/loudness.rs"
-
-[[bin]]
-name = "metadata"
-path = "src/bin/metadata.rs"
-
-[[bin]]
-name = "sync"
-path = "src/bin/sync.rs"
-
-[[bin]]
-name = "multicam"
-path = "src/bin/multicam.rs"
-
-[[bin]]
-name = "waveform"
-path = "src/bin/waveform.rs"
-
-[[bin]]
-name = "color"
-path = "src/bin/color.rs"
-
-[[bin]]
-name = "batch"
-path = "src/bin/batch.rs"
-
-[[bin]]
-name = "silence"
-path = "src/bin/silence.rs"

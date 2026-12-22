@@ -1037,25 +1037,6 @@ pub fn even(n: f64) -> i64 {
     if v % 2 == 0 { v } else { v + 1 }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn limit_denominator_matches_python() {
-        assert_eq!(limit_denominator(frac_of_f64(25.0), 1001), (25, 1));
-        assert_eq!(limit_denominator(frac_of_f64(12.5), 1001), (25, 2));
-        assert_eq!(
-            limit_denominator(frac_of_f64(3.141592653589793), 1000),
-            (355, 113)
-        );
-    }
-    #[test]
-    fn labels() {
-        assert_eq!(tc_label(90000 * 25 / 25, (25, 1), false), "01:00:00:00");
-        assert_eq!(tc_label(107892, (30000, 1001), true), "01:00:00;00");
-    }
-}
-
 // ---- the time and frame helpers reverse, pad and background use --------------------------------
 
 /// rate_text(fps): a rational --fps exactly (30000/1001), any other rate as `g`.
@@ -2038,5 +2019,24 @@ pub fn no_negative_zero(text: String, zero: &str) -> String {
         zero.to_string()
     } else {
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limit_denominator_matches_python() {
+        assert_eq!(limit_denominator(frac_of_f64(25.0), 1001), (25, 1));
+        assert_eq!(limit_denominator(frac_of_f64(12.5), 1001), (25, 2));
+        assert_eq!(
+            limit_denominator(frac_of_f64(std::f64::consts::PI), 1000),
+            (355, 113)
+        );
+    }
+    #[test]
+    fn labels() {
+        assert_eq!(tc_label(90000 * 25 / 25, (25, 1), false), "01:00:00:00");
+        assert_eq!(tc_label(107892, (30000, 1001), true), "01:00:00;00");
     }
 }
