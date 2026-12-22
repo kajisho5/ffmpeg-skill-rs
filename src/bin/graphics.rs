@@ -42,8 +42,9 @@ use ffskill::runner::{
 use ffskill::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, warn};
 use ffskill::text::{
     SAFE_WIDTH_FRACTION, drawtext_draws_newline_glyph, drawtext_fontfile, font_choice, is_blank,
-    is_printable_ascii, lang_is_vietnamese, pending_multiline, record_font_choice, refuse_bad_lang,
-    require_font_file, resolve_emoji_assets, width_em, wrap_text,
+    is_printable_ascii, lang_is_vietnamese, libass_font_choice, pending_multiline,
+    record_font_choice, refuse_bad_lang, require_font_file, resolve_emoji_assets, width_em,
+    wrap_text,
 };
 use serde_json::{Value, json};
 
@@ -1576,6 +1577,11 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         "wrote {output} ({}, {template})",
         fmt_secs(r["duration"].as_f64())
     ));
+    let font_used = if ass {
+        libass_font_choice(&asked, font_file.as_deref())
+    } else {
+        font_used
+    };
     record_font_choice(&font_used);
     let mut extra: Vec<(String, Value)> = vec![
         ("template".into(), json!(template)),

@@ -164,6 +164,23 @@ pub fn new_file(o: &mut OpenOptions, mode: u32, follow: bool) -> &mut OpenOption
     o
 }
 
+/// open(path, "a") of a log; without `follow` a link at the name is refused.
+pub fn open_log(path: &str, follow: bool) -> std::io::Result<std::fs::File> {
+    let mut o = OpenOptions::new();
+    new_file(o.append(true).create(true), 0o666, follow);
+    #[cfg(windows)]
+    if !follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000; // the link itself, not its target
+        let f = o.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+        if f.metadata()?.is_symlink() {
+            return Err(std::io::Error::other(format!("{path} is a symbolic link")));
+        }
+        return Ok(f);
+    }
+    o.open(path)
+}
+
 /// An output lock's file: on Windows no other run can remove it while this one has it open.
 pub fn held(o: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(windows)]
@@ -501,5 +518,83 @@ mod win {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         pub fn GetFileInformationByHandle(file: *mut c_void, info: *mut FileInformation) -> i32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lean_homebrew_build_gives_way_to_the_full_one() {
+        let root = realpath(&mkdtemp(&temp_root(), "ffskill_brew_").unwrap());
+        let at = |p: &str| format!("{root}/{p}");
+        let program = |p: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(dirname(&at(p))).unwrap();
+            std::fs::write(at(p), "").unwrap();
+            std::fs::set_permissions(at(p), std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        program("Cellar/ffmpeg/8.0/bin/ffmpeg");
+        program("Cellar/ffmpeg-tap/8.0/bin/ffmpeg");
+        std::fs::create_dir(at("bin")).unwrap();
+        std::os::unix::fs::symlink("../Cellar/ffmpeg/8.0/bin/ffmpeg", at("bin/ffmpeg")).unwrap();
+        // no ffmpeg-full installed: what PATH names is what runs
+        assert_eq!(homebrew_full(&at("bin/ffmpeg"), "ffmpeg"), None);
+        program("opt/ffmpeg-full/bin/ffmpeg");
+        let full = Some(at("opt/ffmpeg-full/bin/ffmpeg"));
+        assert_eq!(homebrew_full(&at("bin/ffmpeg"), "ffmpeg"), full);
+        let tap = at("Cellar/ffmpeg-tap/8.0/bin/ffmpeg");
+        assert_eq!(homebrew_full(&tap, "ffmpeg"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_itself_under_any_name() {
+        let dir = mkdtemp(&temp_root(), "ffskill_same_").unwrap();
+        let (a, b) = (path_join(&dir, "a.txt"), path_join(&dir, "b.txt"));
+        write_text(&a, "x\n").unwrap();
+        assert!(!same_file(&a, &b));
+        std::fs::hard_link(&a, &b).unwrap();
+        assert!(same_file(&a, &b) && same_file(&path_join(&dir, "./a.txt"), &a));
+        let c = path_join(&dir, "c.txt");
+        write_text(&c, "x\n").unwrap();
+        assert!(!same_file(&a, &c) && writable(&dir) && readable(&a));
+        // a lock held open, and then let go
+        let lock = path_join(&dir, "lock");
+        let held_file = held(OpenOptions::new().write(true).create_new(true)).open(&lock);
+        assert!(held_file.is_ok());
+        assert_eq!(std::fs::remove_file(&lock).is_err(), WINDOWS);
+        drop(held_file);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_is_not_written_through_a_link() {
+        let dir = mkdtemp(&temp_root(), "ffskill_log_").unwrap();
+        let (log, link) = (path_join(&dir, "log"), path_join(&dir, "link"));
+        assert!(open_log(&log, false).is_ok());
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&log, &link);
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&log, &link);
+        // Windows lets only some accounts make a link
+        if linked.is_ok() {
+            assert!(open_log(&link, false).is_err() && open_log(&link, true).is_ok());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn programs_are_found_and_their_end_read() {
+        let git = which("git").expect("git on PATH");
+        assert!(isabs(&git));
+        assert_eq!(which("ffskill-no-such-program"), None);
+        let status = std::process::Command::new(git)
+            .arg("no-such-command")
+            .stderr(std::process::Stdio::null())
+            .status();
+        assert_eq!(exit_code(status.unwrap()), 1);
     }
 }

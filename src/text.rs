@@ -525,12 +525,23 @@ pub fn font_choice(asked: &str, font_file: Option<&str>) -> Value {
         return json!({"asked": f, "file": f, "family": null, "how": "font_file", "substituted": false});
     }
     match crate::analysis::resolve_font(asked) {
-        None => {
-            json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
-        }
+        None => font_by_name(asked),
         Some((file, family, substituted)) => json!({"asked": asked, "file": file,
             "family": family, "how": "resolved", "substituted": substituted, "via": crate::os::FONT_VIA}),
     }
+}
+
+/// font_choice(..., renderer="libass"): on Windows libass finds the family itself, so no file is
+/// known for it here.
+pub fn libass_font_choice(asked: &str, font_file: Option<&str>) -> Value {
+    if crate::os::WINDOWS && font_file.is_none() {
+        return font_by_name(asked);
+    }
+    font_choice(asked, font_file)
+}
+
+fn font_by_name(asked: &str) -> Value {
+    json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
 }
 
 /// fonts.record_font_choice(choice): a substituted font recorded as a fallback.

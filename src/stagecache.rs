@@ -166,11 +166,9 @@ pub fn audit(event: &str, details: Value, default_path: Option<&str>, plan: Opti
     rec["details"] = details;
     use std::io::Write;
     let line = crate::os::text_mode(&(dumps_sorted(&rec) + "\n"));
-    let mut open = std::fs::OpenOptions::new();
     // a default path is a hidden name in someone's folder: no link is followed there
-    let wrote = crate::os::new_file(open.append(true).create(true), 0o666, named.is_some())
-        .open(path)
-        .and_then(|mut f| f.write_all(line.as_bytes()));
+    let wrote =
+        crate::os::open_log(path, named.is_some()).and_then(|mut f| f.write_all(line.as_bytes()));
     if let Err(e) = wrote {
         let e = os_error(&e, path);
         warn(
