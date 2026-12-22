@@ -368,11 +368,7 @@ fn font_family_of_file(path: &str) -> Option<String> {
                 .to_string(),
         );
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
-    match name.rfind('.') {
-        Some(i) if 0 < i && i < name.len() - 1 => Some(name[..i].to_string()),
-        _ => Some(name.to_string()),
-    }
+    Some(ffskill::py::path_stem(path))
 }
 
 fn main() {
@@ -1327,7 +1323,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             );
             ffskill::state::st()
                 .pending_files
-                .retain(|(p, _)| !p.rsplit('/').next().unwrap_or("").starts_with("t_"));
+                .retain(|(p, _)| !ffskill::os::basename(p).starts_with("t_"));
             return run(a, opts, true);
         }
         warn(
@@ -1385,7 +1381,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             ));
         } else {
             let body = text_overlay_ass(&elements, w, h);
-            if let Err(err) = std::fs::write(&path, format!("\u{feff}{body}")) {
+            if let Err(err) = ffskill::os::write_text(&path, format!("\u{feff}{body}")) {
                 die_with(
                     "output",
                     format!("could not write {path}: {err}"),

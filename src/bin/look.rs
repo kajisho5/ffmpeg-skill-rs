@@ -367,9 +367,10 @@ fn main() {
             "look_no_drawtext",
             vec![],
         );
-        note(
-            "no timecode stamps: this ffmpeg build has no drawtext filter (this ffmpeg build has no drawtext filter: `python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build)",
-        );
+        note(format!(
+            "no timecode stamps: this ffmpeg build has no drawtext filter ({})",
+            ffskill::os::filter_missing_hint("drawtext")
+        ));
     }
     let (font_prefix, mut tc) = if no_timecode {
         (String::new(), String::new())

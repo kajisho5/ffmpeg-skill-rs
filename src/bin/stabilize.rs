@@ -86,7 +86,7 @@ fn main() {
         .unwrap_or_else(|| default_output(&a.input, "stab"));
 
     let tmp = make_temp_dir("ffmpeg-skill-vidstab-");
-    let trf = format!("{tmp}/transforms.trf");
+    let trf = ffskill::os::path_join(&tmp, "transforms.trf");
     let trf_arg = escape_filter_path(&trf);
     let ffmpeg = require_tool("ffmpeg");
     let v = &meta["video"];

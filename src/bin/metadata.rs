@@ -21,13 +21,14 @@ use ffskill::args::{
 };
 use ffskill::decision::{default_output_ext, fmt_chapter_time, time_arg, truthy};
 use ffskill::emit::emit;
+use ffskill::os::path_join;
 use ffskill::probe::{Role, probe};
 use ffskill::py::{g, path_suffix, py_str, repr};
 use ffskill::round_to;
 use ffskill::runner::{
     AUDIO_MEDIA_EXT, absent_word, abspath, carried_stream_maps, ext_of, fail, fail_if_classified,
     ffmpeg_base, make_temp_dir, refuse_env, refuse_output_is_input, remove_temp_dir, require_tool,
-    run_ffmpeg, run_quiet, subtitle_codec_for, subtitle_container_holds, temp_root,
+    run_ffmpeg, run_quiet, subtitle_codec_for, subtitle_container_holds,
 };
 use ffskill::state::{DieOpts, die, die_with, info, not_ported, record_fallback, refuse, st};
 use serde_json::{Value, json};
@@ -258,7 +259,7 @@ fn write_ffmetadata(chapters: &[Chapter], path: &str) {
             format!("title={}", ffmeta_escape(&c.title)),
         ]);
     }
-    if std::fs::write(path, lines.join("\n") + "\n").is_err() {
+    if ffskill::os::write_text(path, lines.join("\n") + "\n").is_err() {
         not_ported(TOOL, "a chapter file that cannot be written");
     }
 }
@@ -380,40 +381,18 @@ fn refuse_uncopyable_streams(streams: &[Stream], src: &str, output: &str) {
 
 /// tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False): the --chapter list.
 fn chapter_list_file(chapters: &[String]) -> String {
-    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-        ^ ((std::process::id() as u64) << 32);
     let body: String = chapters
         .iter()
         .map(|c| c.replacen('=', " ", 1) + "\n")
         .collect();
-    for _ in 0..100 {
-        let name: String = (0..8)
-            .map(|_| {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                chars[((seed >> 33) % chars.len() as u64) as usize]
-            })
-            .collect();
-        let path = format!("{}/tmp{name}.txt", temp_root());
-        if std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .is_ok()
-        {
-            st().temp_files.push(path.clone());
-            if std::fs::write(&path, &body).is_err() {
-                not_ported(TOOL, "a chapter list that cannot be written");
-            }
-            return path;
-        }
+    let Ok(path) = ffskill::os::mkstemp("tmp", ".txt") else {
+        not_ported(TOOL, "a run with no temporary file")
+    };
+    st().temp_files.push(path.clone());
+    if ffskill::os::write_text(&path, &body).is_err() {
+        not_ported(TOOL, "a chapter list that cannot be written");
     }
-    not_ported(TOOL, "a run with no temporary file")
+    path
 }
 
 struct AutoOpts {
@@ -892,7 +871,7 @@ fn main() {
     let map_chapters = match &chapters {
         Some(list) => {
             let dir = make_temp_dir("ffskill_meta_");
-            let ffmeta = format!("{dir}/chapters.ffmeta");
+            let ffmeta = path_join(&dir, "chapters.ffmeta");
             write_ffmetadata(list, &ffmeta);
             cmd.extend(["-i".into(), ffmeta]);
             tmpdir = Some(dir);

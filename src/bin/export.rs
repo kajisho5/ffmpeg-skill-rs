@@ -29,6 +29,7 @@ use ffskill::emit::{emit, stream_inventory_step};
 use ffskill::fitting::{
     Geometry, chain_with_rate, enlarge_args, measure_picture, pad_filters, warn_mostly_cropped,
 };
+use ffskill::os::path_join;
 use ffskill::platforms::resolve;
 use ffskill::probe::{Role, probe};
 use ffskill::py::{g, py_str, repr, round_int};
@@ -1570,7 +1571,6 @@ struct KeyFill<'a> {
 
 /// runner._reserve(d, stem, ext, tag): `.<stem>.ffskill-<tag>-<pid><ext>` created exclusively.
 fn reserve_tagged(path: &str, tag: &str) -> String {
-    use std::os::unix::fs::OpenOptionsExt;
     let d = ffskill::runner::dirname(path);
     let base = ffskill::runner::basename(path);
     let ext = ffskill::runner::ext_of(&base);
@@ -1586,18 +1586,9 @@ fn reserve_tagged(path: &str, tag: &str) -> String {
                 String::new()
             }
         );
-        let p = if d.is_empty() {
-            name
-        } else {
-            format!("{d}/{name}")
-        };
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(0o400000)
-            .mode(0o666)
-            .open(&p)
-        {
+        let p = path_join(&d, &name);
+        let mut o = std::fs::OpenOptions::new();
+        match ffskill::os::new_file(o.write(true).create_new(true), 0o666, false).open(&p) {
             Ok(_) => return p,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
             Err(_) => {
@@ -2042,26 +2033,8 @@ fn png_sequence(
     }
     let stage = {
         let prefix = format!(".{}.ffskill-", ffskill::runner::basename(&abs));
-        let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
-        let mut seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0)
-            ^ ((std::process::id() as u64) << 32);
-        loop {
-            let mut name = prefix.clone();
-            for _ in 0..8 {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                name.push(chars[((seed >> 33) % chars.len() as u64) as usize]);
-            }
-            let p = format!("{parent}/{name}");
-            use std::os::unix::fs::DirBuilderExt;
-            if std::fs::DirBuilder::new().mode(0o700).create(&p).is_ok() {
-                break p;
-            }
-        }
+        ffskill::os::mkdtemp(&parent, &prefix)
+            .unwrap_or_else(|_| not_ported(TOOL, "a folder beside the output that cannot be made"))
     };
     st().temp_dirs.push(stage.clone());
     st().written.insert(ffskill::runner::realpath(&stage));
@@ -2071,7 +2044,7 @@ fn png_sequence(
             *c = c.replace(stage, output);
         }
     };
-    let pattern = format!("{stage}/{pattern_name}");
+    let pattern = path_join(&stage, &pattern_name);
     let mut c = cmd.clone();
     c.extend(tail);
     c.push(pattern.clone());
@@ -2133,7 +2106,7 @@ fn png_sequence(
     ];
     let files: Vec<Value> = frames
         .iter()
-        .map(|f| json!({"name": f, "sha256": sha256_file(&format!("{stage}/{f}"))}))
+        .map(|f| json!({"name": f, "sha256": sha256_file(&path_join(&stage, f))}))
         .collect();
     let rate = if fps.is_empty() {
         Value::Null
@@ -2146,7 +2119,7 @@ fn png_sequence(
     let mut text = String::new();
     dump_indent1(&manifest, 0, &mut text);
     text.push('\n');
-    let _ = std::fs::write(format!("{stage}/manifest.json"), text);
+    let _ = ffskill::os::write_text(&path_join(&stage, "manifest.json"), text);
     if Path::new(output).is_dir() {
         let _ = std::fs::remove_dir(output);
     }
@@ -2772,7 +2745,7 @@ fn main() {
     };
     let passdir = make_temp_dir("ffskill_2pass_");
     if max_mb.is_some() {
-        let log = format!("{passdir}/x264");
+        let log = path_join(&passdir, "x264");
         let mut first = cmd.clone();
         first.extend(sv(&[
             "-pass",

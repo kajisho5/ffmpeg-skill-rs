@@ -3235,7 +3235,8 @@ def make_write_fixtures(fx: Path) -> None:
     frames("sarframes", "-f lavfi -i testsrc2=s=352x240:r=10:d=0.3 -vf setsar=10/11")
     frames("jpgframes", "-f lavfi -i testsrc2=s=160x120:r=10:d=0.3", "f_%04d.jpg")
     # graphics.py and overlay.py --font-file, caption.py --fonts-dir and a brand's font_file: a font file of the machine's own, copied in
-    for font in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"):
+    for font in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
         if os.path.isfile(font):
             shutil.copy(font, fx / "font.ttf")
             break
@@ -3250,18 +3251,16 @@ def _normalise(value, d: Path):
     if isinstance(value, list):
         return [_normalise(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<dir>")
+        # by the case's own name too: inside a filter, a repr or a file: URL the path is spelt otherwise
+        value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
         value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
         value = re.sub(r"ffskill-join-\d+", "ffskill-join-<pid>", value)
-        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
-        value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
-        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
-        value = re.sub(r"ffmpeg-skill-measure-[A-Za-z0-9_]+/t_", "ffmpeg-skill-measure-<tmp>/t_", value)
-        value = re.sub(r"/tmp[a-z0-9_]{8}\.txt", "/tmp<tmp>.txt", value)
+        value = re.sub(r"(ffmpeg-skill-(?:text|vidstab|measure)-)[A-Za-z0-9_]+(?=[/\\])", r"\1<tmp>", value)
+        value = re.sub(r"([/\\])chapters-\d+-", r"\1chapters-<pid>-", value)
+        value = re.sub(r"([/\\])tmp[a-z0-9_]{8}\.txt", r"\1tmp<tmp>.txt", value)
         value = re.sub(r"ffskill_croppath_[a-z0-9_]{8}\.cmd", "ffskill_croppath_<tmp>.cmd", value)
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)
-        value = re.sub(r"ffskill_2pass_[a-z0-9_]+/", "ffskill_2pass_<tmp>/", value)
-        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"(ffskill_2pass_|ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -3560,7 +3559,7 @@ REFERENCE_MAY_VARY = {"stabilize", "audio"}
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     if tool == "render":  # projects, not one input: its own fixtures, cases and runner
         import compare_render
-        return compare_render.compare(py_tool, rs_tool, work, py_twice, only)
+        return compare_render.compare(py_tool, rs_tool, work, py_twice, only, EVERY)
     if tool == "background":
         cases = BACKGROUND_CASES
     elif tool == "insert":
@@ -3595,7 +3594,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
                     and not any(x.startswith(("--rect=", "--wid", "--hei")) for x in a):
                 a = a + extra
             cases.append((n, a))
-    cases = [c for c in cases if only in c[0]]
+    cases = [c for c in cases if only in c[0]][::EVERY]
     failures = 0
     for i, (name, argv) in enumerate(cases):
         results = {}
@@ -4217,7 +4216,7 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         data = p.read_bytes()
         if p.suffix in (".html", ".md"):
             # a report names the folder it was made in (the --after's absolute path)
-            data = data.replace(str(d).encode("utf-8"), b"<dir>")
+            data = data.replace(str(d).encode("utf-8"), b"<dir>").replace(d.name.encode("utf-8"), b"<case>")
             if mask:
                 data = mask(data.decode("utf-8")).encode("utf-8")
         return hashlib.sha256(data).hexdigest()
@@ -4297,7 +4296,7 @@ ANALYSIS_CASES["scenes"] += [
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     common = [] if tool in ("report", "verify") else ANALYSIS_COMMON  # their own cases
-    cases = [c for c in common + ANALYSIS_CASES[tool] if only in c[0]]
+    cases = [c for c in common + ANALYSIS_CASES[tool] if only in c[0]][::EVERY]
     failures = 0
     for i, (name, argv) in enumerate(cases):
         results = {}
@@ -4325,25 +4324,35 @@ def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice
     return len(cases), failures + refused_bad
 
 
+# --every N: a sample, each Nth case of a tool, for a system whose full run is too long for CI
+EVERY = 1
+EXE = ".exe" if os.name == "nt" else ""
+
+
 def main() -> int:
+    global EVERY
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
     ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
     ap.add_argument("--tool", choices=["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
     ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
+    ap.add_argument("--every", type=int, default=1, help="run only every Nth case of each writing and analysis tool")
     ap.add_argument("--py-twice", action="store_true",
                     help="run the Python version on both sides of the writing tools' cases: shows the comparison "
                          "itself is deterministic (x264, x265 and the masks)")
     args = ap.parse_args()
+    EVERY = args.every
+    rs = Path(args.rs).resolve()
     tools = ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
     for t in tools:
-        for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t):
+        for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE)):
             if not p.exists():
                 sys.exit(f"not found: {p}")
     work = Path(tempfile.mkdtemp(prefix="ffskill-compare-"))
     total, failures = 0, 0
     if "probe" in tools:
-        n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", Path(args.rs).resolve() / "probe", work)
+        n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", rs / ("probe" + EXE), work)
         total, failures = total + n, failures + f
     writing = [t for t in tools if t in WRITE_TOOLS]
     if writing:
@@ -4351,7 +4360,7 @@ def main() -> int:
         if writing != ["render"]:
             make_write_fixtures(fx)
         for t in writing:
-            n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+            n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE),
                                       work, fx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f
@@ -4360,7 +4369,7 @@ def main() -> int:
         afx = work / "analysis_fixtures"
         make_analysis_fixtures(afx)
         for t in analysis:
-            n, f = compare_analysis_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+            n, f = compare_analysis_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE),
                                          work, afx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f

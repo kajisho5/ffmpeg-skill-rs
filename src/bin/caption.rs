@@ -3259,12 +3259,18 @@ fn main() {
     } else if c.fonts_dir.is_none() {
         let asked = ass_font_name(&c.font);
         let weight = if c.bold { ":bold" } else { "" };
-        let choice = match ffskill::analysis::resolve_font(&format!("{asked}{weight}")) {
+        // on Windows libass looks the family up itself, so no file is known here
+        let found = if ffskill::os::WINDOWS {
+            None
+        } else {
+            ffskill::analysis::resolve_font(&format!("{asked}{weight}"))
+        };
+        let choice = match found {
             None => {
                 json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
             }
             Some((file, family, substituted)) => json!({"asked": asked, "file": file,
-                "family": family, "how": "resolved", "substituted": substituted, "via": "fc-match"}),
+                "family": family, "how": "resolved", "substituted": substituted, "via": ffskill::os::FONT_VIA}),
         };
         record_font_choice(&choice);
         choice

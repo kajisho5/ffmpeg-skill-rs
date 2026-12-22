@@ -53,7 +53,7 @@ pub struct State {
     /// output path -> it was written by a stream copy only
     pub stream_copy_outputs: HashSet<String>,
     pub encoded_media: bool,
-    pub locks: Vec<String>,
+    pub locks: Vec<(String, std::fs::File)>,
     /// how a tool that changed the output's length moved its chapters (declare_time_map)
     pub time_mapped: Option<String>,
     /// (path, body) of a side file a command reads, written when that command runs

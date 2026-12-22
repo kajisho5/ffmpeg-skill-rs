@@ -856,15 +856,7 @@ fn ts(v: Frac) -> String {
 
 /// Path(path).as_uri()
 fn url(path: &str) -> String {
-    let mut out = String::from("file://");
-    for b in crate::py::path_str(&abspath(path)).bytes() {
-        if b.is_ascii_alphanumeric() || b"_.-~/".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    crate::os::HERE.uri(&abspath(path))
 }
 
 /// _xml_escape(_xml_text(s), {'"': "&quot;"})

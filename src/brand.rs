@@ -336,9 +336,9 @@ pub fn load_brand(path: Option<&str>) -> Value {
     for key in ["logo", "font_file"] {
         if let Some(Value::String(p)) = brand.get(key)
             && !p.is_empty()
-            && !p.starts_with('/')
+            && !crate::os::isabs(p)
         {
-            let joined = crate::py::path_str(&format!("{base}/{p}"));
+            let joined = crate::os::path_child(&base, p);
             brand.insert(key.into(), json!(joined));
         }
     }

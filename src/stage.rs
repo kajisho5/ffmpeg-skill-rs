@@ -52,10 +52,8 @@ pub fn recipe_text_dir() -> Option<String> {
     if !spec.get("recipe").is_some_and(truthy) {
         return None;
     }
-    Some(format!(
-        "{}/drawtext",
-        dirname(&abspath(text(&spec, "output")?))
-    ))
+    let work = dirname(&abspath(text(&spec, "output")?));
+    Some(crate::os::path_join(&work, "drawtext"))
 }
 
 fn at(cmd: &[String], flag: &str) -> Option<usize> {

@@ -951,20 +951,13 @@ pub fn with_cfr(chain: &str, meta: &Value, fps: Option<&Rate>) -> String {
 
 /// <stem>_<suffix>.<ext>, .mp4 for a WebM source or one without an extension.
 pub fn default_output(input: &str, suffix: &str) -> String {
-    let (dir, name) = match input.rfind('/') {
-        Some(i) => (&input[..=i], &input[i + 1..]),
-        None => ("", input),
+    let ext = crate::os::path_suffix(input);
+    let new_ext = match ext.trim_start_matches('.') {
+        "" => "mp4",
+        e if e.eq_ignore_ascii_case("webm") => "mp4",
+        e => e,
     };
-    let ext = crate::runner::ext_of(name);
-    let stem = &name[..name.len() - ext.len()];
-    let new_ext = if ext.to_lowercase() == ".webm" {
-        "mp4".to_string()
-    } else if ext.len() > 1 {
-        ext[1..].to_string()
-    } else {
-        "mp4".to_string()
-    };
-    crate::runner::file_arg(&format!("{dir}{stem}_{suffix}.{new_ext}"))
+    default_output_ext(input, suffix, new_ext)
 }
 
 /// `12.345s`, or `?s` with no duration.
@@ -1730,57 +1723,13 @@ pub fn video_args_for_source(crf: i64, preset: &str, source: &Value) -> Vec<Stri
 
 /// default_output(input, suffix, ext): <stem>_<suffix>.<ext>.
 pub fn default_output_ext(input: &str, suffix: &str, ext: &str) -> String {
-    let (dir, name) = match input.rfind('/') {
-        Some(i) => (&input[..=i], &input[i + 1..]),
-        None => ("", input),
-    };
-    let old = crate::runner::ext_of(name);
-    let stem = &name[..name.len() - old.len()];
-    crate::runner::file_arg(&format!("{dir}{stem}_{suffix}.{ext}"))
+    let name = format!("{}_{suffix}.{ext}", crate::os::path_stem(input));
+    crate::runner::file_arg(&crate::os::path_with_name(input, &name))
 }
 
-/// decision.escape_filter_path() on POSIX.
+/// decision.escape_filter_path(): a file's path as a filter option's value.
 pub fn escape_filter_path(path: &str) -> String {
-    // str(Path(path)): repeated and trailing slashes and "." parts dropped
-    let mut p = {
-        let abs = path.starts_with('/');
-        let lead2 = path.starts_with("//") && !path.starts_with("///");
-        let parts: Vec<&str> = path
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .collect();
-        let body = parts.join("/");
-        if lead2 {
-            format!("//{body}")
-        } else if abs {
-            format!("/{body}")
-        } else if body.is_empty() {
-            ".".into()
-        } else {
-            body
-        }
-    };
-    p = p.replace('\\', "\\\\\\\\");
-    if p.split('/').next().unwrap_or("").contains(':') && !p.starts_with('/') {
-        p = format!("./{p}");
-    }
-    p = p.replace(':', "\\\\:");
-    p = p.replace('\'', "\\\\\\'");
-    for ch in [',', ';', '[', ']'] {
-        p = p.replace(ch, &format!("\\{ch}"));
-    }
-    let lead = p.len() - p.trim_start().len();
-    let trail = p.len() - p.trim_end().len();
-    if lead > 0 || trail > 0 {
-        let body = &p[lead..p.len() - trail];
-        let pre: String = p[..lead].chars().map(|c| format!("\\\\{c}")).collect();
-        let post: String = p[p.len() - trail..]
-            .chars()
-            .map(|c| format!("\\\\{c}"))
-            .collect();
-        p = format!("{pre}{body}{post}");
-    }
-    p
+    crate::os::HERE.filter_path(path)
 }
 
 // ---- the helpers sequence, broll, loop, loudness and metadata use -------------------------------
@@ -1952,6 +1901,12 @@ pub fn concat_list_line(path: &str) -> String {
             json!({"path": path}),
         );
     }
+    // the demuxer reads a backslash as an escape: on Windows it is a separator, written `/`
+    let path = if crate::os::WINDOWS {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
     format!("file '{}'", path.replace('\'', "'\\''"))
 }
 

@@ -519,9 +519,9 @@ _MASKS = [(re.compile(p), r) for p, r in (
     (rf"_work_\d+_{_TMP}", "_work_<tmp>"),
     (r"ffskill-\d+", "ffskill-<pid>"),
     (r"\.normalize-\d+\.", ".normalize-<pid>."),
-    (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=/|\b)", r"\1<tmp>"),
+    (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=[/\\]|\b)", r"\1<tmp>"),
     (rf"(ffskill_(?:render_chapters|meta|join|silence|levels|cut|2pass|verify|compare)_|ffskill-chapters-){_TMP}", r"\1<tmp>"),
-    (rf"/tmp{_TMP}\.txt", "/tmp<tmp>.txt"),
+    (rf"([/\\])tmp{_TMP}\.txt", r"\1tmp<tmp>.txt"),
     (r"chapters-\d+-", "chapters-<pid>-"),
     (r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]"),
     (r"(^|\s)\S*/ffmpeg(?= )", r"\1ffmpeg"),
@@ -540,7 +540,7 @@ def _mask(value, d: Path):
     if isinstance(value, list):
         return [_mask(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<dir>")
+        value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
         for pattern, to in _MASKS:
             value = pattern.sub(to, value)
     return value
@@ -667,11 +667,11 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
     return seen
 
 
-def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = ""):
+def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", every: int = 1):
     fx = work / "render_fixtures"
     make_fixtures(fx)
     py_base, rs_base = [sys.executable, str(py_tool)], [str(rs_tool)]
-    cases = [c for c in RENDER_CASES if only in c[0]]
+    cases = [c for c in RENDER_CASES if only in c[0]][::every]
     failures = 0
     for i, (name, project, argv) in enumerate(cases):
         def side(side_base):

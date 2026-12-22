@@ -294,7 +294,7 @@ pub fn measure_signal_range(path: &str, standard: &str, bit_depth: i64) -> Optio
         out(clo, chi)
     );
     let tmp = make_temp_dir("ffskill_levels_");
-    let stats_file = format!("{tmp}/stats.txt");
+    let stats_file = crate::os::path_join(&tmp, "stats.txt");
     let (pre, head) = seek_args(path, 0.0, None);
     let vf = format!(
         "{head}signalstats=stat=brng,metadata=print:file={},{mask},signalstats,metadata=print:file=-",

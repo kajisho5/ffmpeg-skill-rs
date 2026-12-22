@@ -411,12 +411,8 @@ fn f(v: &Value) -> f64 {
 fn write_staged(path: &str, text: &str) {
     let full = ffskill::runner::abspath(path);
     let dir = ffskill::runner::dirname(&full);
-    let tmp = format!(
-        "{dir}/.tm{}_{}.tmp",
-        std::process::id(),
-        st().commands.len()
-    );
-    if let Err(e) = std::fs::write(&tmp, text) {
+    let tmp = ffskill::os::path_join(&dir, &format!(".tm{}.tmp", ffskill::os::temp_name()));
+    if let Err(e) = ffskill::os::write_text(&tmp, text) {
         let _ = std::fs::remove_file(&tmp);
         die_with(
             "output",
@@ -481,7 +477,7 @@ fn cut_levels(path: &str, tm: &TimeMap, duration: f64) -> Option<Vec<Value>> {
     let half = (CUT_LEVEL_WINDOW * CUT_LEVEL_RATE as f64) as i64;
     let frame = 2 * channels;
     let tmp = make_temp_dir("silence-levels-");
-    let raw = format!("{tmp}/pcm.s16le");
+    let raw = ffskill::os::path_join(&tmp, "pcm.s16le");
     let cmd: Vec<String> = vec![
         require_tool("ffmpeg"),
         "-hide_banner".into(),
