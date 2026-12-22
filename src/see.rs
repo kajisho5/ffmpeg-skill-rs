@@ -4,21 +4,8 @@
 
 use crate::analysis::{PROBED_VIDEO, seek_args};
 use crate::runner::{limit_for, require_tool, stream_child, timed_out};
-use senses::faces::{Face, Finder, sizes};
-
-/// The faces at one moment, the surest first.
-#[derive(Clone, Debug)]
-pub struct Look {
-    pub t: f64,
-    pub faces: Vec<Face>,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Seen {
-    pub looks: Vec<Look>,
-    /// The first moment of each new shot.
-    pub cuts: Vec<f64>,
-}
+pub use editing::facts::{Look, Seen};
+use senses::faces::{Finder, sizes};
 
 /// How different two pictures are before it is another shot (scdet's own default is 10).
 const ANOTHER_SHOT: f64 = 10.0;

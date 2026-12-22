@@ -1,8 +1,8 @@
 //! What was said, in the pieces a person would choose between.
 
 use crate::breaks;
+use crate::facts::Word;
 use crate::pace::ends_sentence;
-use crate::whisper::Word;
 
 /// The words `from..to`, one after the other, that make one thing said.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,11 +36,10 @@ pub fn sentences(words: &[Word], language: &str, longest: f64) -> Vec<Sentence> 
             continue;
         }
         let whole = marked && spoken(&words[from..=i]) <= longest;
-        for j in from..=i {
-            if j == i || !whole && rest(j) > REST {
-                divide(words, language, from, j + 1, longest, &mut out);
-                from = j + 1;
-            }
+        let ends = (from..=i).filter(|j| *j == i || !whole && rest(*j) > REST);
+        for end in ends.collect::<Vec<_>>() {
+            divide(words, language, from, end + 1, longest, &mut out);
+            from = end + 1;
         }
     }
     out
@@ -107,6 +106,48 @@ pub fn text(words: &[Word], language: &str) -> String {
     t
 }
 
+/// Letters and digits only, small: how a word is compared.
+fn bare(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric() || *c == 'ー')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Every place where `text` is said: the first and the last word of each. Marks and capitals do not
+/// count, and it has to be whole words.
+pub fn said(words: &[Word], text: &str) -> Vec<(usize, usize)> {
+    let wanted = bare(text);
+    if wanted.is_empty() {
+        return vec![];
+    }
+    let each: Vec<String> = words.iter().map(|w| bare(&w.text)).collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < words.len() {
+        let mut so_far = String::new();
+        let mut hit = None;
+        for (j, w) in each.iter().enumerate().skip(i) {
+            so_far.push_str(w);
+            if !wanted.starts_with(&so_far) {
+                break;
+            }
+            if so_far == wanted {
+                hit = Some(j);
+                break;
+            }
+        }
+        match hit.filter(|_| !each[i].is_empty()) {
+            Some(j) => {
+                out.push((i, j));
+                i = j + 1;
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
 /// `1-4,7` as numbers from 1 to `most`; what is wrong with it, otherwise.
 pub fn numbers(list: &str, most: usize) -> Result<Vec<usize>, String> {
     let mut out = vec![];
@@ -139,7 +180,7 @@ pub fn numbers(list: &str, most: usize) -> Result<Vec<usize>, String> {
 mod tests {
     use super::*;
 
-    fn said(text: &str) -> Vec<Word> {
+    fn said_words(text: &str) -> Vec<Word> {
         text.split(' ')
             .enumerate()
             .map(|(i, w)| Word {
@@ -153,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_sentence_ends_at_its_mark_or_at_a_rest() {
-        let mut w = said("Hello there. This is one thing we say");
+        let mut w = said_words("Hello there. This is one thing we say");
         for x in &mut w[6..] {
             x.start += 2.0;
             x.end += 2.0;
@@ -166,7 +207,7 @@ mod tests {
 
     #[test]
     fn who_stops_to_think_has_not_ended_the_sentence() {
-        let mut w = said("The first thing that matters is looking closely. And then");
+        let mut w = said_words("The first thing that matters is looking closely. And then");
         for (i, x) in w.iter_mut().enumerate() {
             let rests = [5, 6].iter().filter(|n| i >= **n).count() as f64;
             x.start += 2.0 * rests;
@@ -193,9 +234,21 @@ mod tests {
 
     #[test]
     fn one_that_never_ends_is_divided_at_a_comma() {
-        let s = sentences(&said("one two three four, five six seven eight"), "en", 2.0);
+        let s = sentences(
+            &said_words("one two three four, five six seven eight"),
+            "en",
+            2.0,
+        );
         assert_eq!(s[0].text, "one two three four,");
         assert_eq!(s.iter().map(|s| s.to - s.from).sum::<usize>(), 8);
+    }
+
+    #[test]
+    fn what_was_said_is_found_whatever_its_marks() {
+        let w = said_words("Well, you know, this is, You know what?");
+        assert_eq!(said(&w, "you know"), [(1, 2), (5, 6)]);
+        assert_eq!(said(&w, "well"), [(0, 0)]);
+        assert!(said(&w, "kno").is_empty() && said(&w, "...").is_empty());
     }
 
     #[test]

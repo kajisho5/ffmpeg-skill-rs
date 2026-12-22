@@ -4,13 +4,11 @@
 mod cache;
 mod captions;
 mod checks;
-mod edit;
 mod facts;
 mod level;
 mod listen;
 pub mod page;
 mod picture;
-mod plan;
 mod render;
 mod server;
 mod short;
@@ -56,5 +54,32 @@ pub fn main() {
                 ),
             );
         }
+    }
+}
+
+/// `talk_short.mp4` for `talk.mov`.
+pub fn output_for(input: &str, edit: &editing::edit::Edit) -> String {
+    let suffix = match edit.frame_name() {
+        "9:16" => "short".to_string(),
+        f => f.replace(':', "x"),
+    };
+    format!("{}_{suffix}.mp4", ffskill::captions::splitext_root(input))
+}
+
+#[cfg(test)]
+mod tests {
+    use editing::edit::Edit;
+
+    #[test]
+    fn a_clip_is_named_after_its_source_and_its_shape() {
+        let e = Edit {
+            frame: Some("1:1".into()),
+            ..Edit::default()
+        };
+        assert_eq!(super::output_for("a/talk.mov", &e), "a/talk_1x1.mp4");
+        assert_eq!(
+            super::output_for("talk.mov", &Edit::default()),
+            "talk_short.mp4"
+        );
     }
 }

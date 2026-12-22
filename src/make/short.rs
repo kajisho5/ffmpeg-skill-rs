@@ -5,21 +5,20 @@
 
 use super::cache::{Cache, short as few};
 use super::checks::{self, Condition};
-use super::edit::{self, Edit};
-use super::facts::{self, Ask, Heard};
-use super::plan;
+use super::facts::{self, Ask};
 use super::render::{self, How};
 use super::source::Source;
 use super::{page, picture};
+use editing::edit::{self, Edit};
+use editing::facts::Heard;
+use editing::places::{FRAMES, PLACES};
+use editing::{camera, pace, plan, sentences};
 use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse};
 use ffskill::emit::emit;
 use ffskill::probe::{Role, probe};
 use ffskill::runner::refuse_env;
 use ffskill::state::{die, die_hint, note, st};
-use senses::camera;
 use senses::letters::Letters;
-use senses::pace;
-use senses::sentences;
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "make short";
@@ -27,8 +26,8 @@ const TOOL: &str = "make short";
 const NEEDS_CHOICE: i32 = 3;
 
 fn options() -> Vec<Opt> {
-    let places: Vec<&'static str> = edit::PLACES.iter().map(|p| p.0).collect();
-    let frames: Vec<&'static str> = edit::FRAMES.iter().map(|f| f.0).collect();
+    let places: Vec<&'static str> = PLACES.iter().map(|p| p.name).collect();
+    let frames: Vec<&'static str> = FRAMES.iter().map(|f| f.0).collect();
     let text = |n: &'static str, d: &'static str, help: &'static str| {
         opt(&[n], d, Ty::Str, help, Val::None)
     };
@@ -66,15 +65,23 @@ fn options() -> Vec<Opt> {
         text("--keep", "keep", "the sentences to keep, by number: 1-4,7"),
         text("--drop", "drop", "the sentences to leave out, by number"),
         text(
-            "--cut-words",
-            "cut_words",
-            "words to take out, by number from 0: 12-15,20",
+            "--only",
+            "only",
+            "use only these stretches: 1:00-2:00,2:30-2:45",
+        ),
+        text("--cut", "cut", "take these stretches out: 12.5-14"),
+        opt(
+            &["--take-out"],
+            "take_out",
+            Ty::Append,
+            "words to take out wherever they are said: \"you know\"; can be given again",
+            Val::None,
         ),
         opt(
             &["--fix"],
             "fix",
             Ty::Append,
-            "a word the captions should write differently: HEARD=RIGHT",
+            "words the captions should write differently: HEARD=RIGHT; can be given again",
             Val::None,
         ),
         flag(
@@ -114,7 +121,7 @@ fn options() -> Vec<Opt> {
         text(
             "--edit",
             "edit",
-            "a file with all of this in it, as the review page saves it",
+            "all of this at once, as the review page hands it over: a file, or the JSON itself",
         ),
         flag(
             "--page",
@@ -152,7 +159,12 @@ fn wanted(a: &Parsed) -> Edit {
     let text = |k: &str| a.str(k).filter(|v| !v.is_empty());
     let mut e = match text("edit") {
         Some(f) => {
-            let read = std::fs::read_to_string(&f).map_err(|e| e.to_string());
+            // an edit is so short that it can stand in the call itself
+            let read = if f.trim_start().starts_with('{') {
+                Ok(f.clone())
+            } else {
+                std::fs::read_to_string(&f).map_err(|e| e.to_string())
+            };
             read.and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
                 .and_then(|v| Edit::from_json(&v))
                 .unwrap_or_else(|e| die(format!("--edit {f}: {e}")))
@@ -191,6 +203,16 @@ fn wanted(a: &Parsed) -> Edit {
     if text("captions").as_deref() == Some("off") {
         e.captions = false;
     }
+    let time = |flag: &str, t: String| {
+        edit::ranges(&t)
+            .unwrap_or_else(|x| die_hint(format!("{flag} {t}: {x}"), "--only 1:00-2:00,2:30-2:45"))
+    };
+    if let Some(t) = text("only") {
+        e.only = time("--only", t);
+    }
+    if let Some(t) = text("cut") {
+        e.cut.extend(time("--cut", t));
+    }
     e
 }
 
@@ -198,12 +220,13 @@ fn wanted(a: &Parsed) -> Edit {
 fn named(e: &mut Edit, a: &Parsed, h: &Heard) {
     let text = |k: &str| a.str(k).filter(|v| !v.is_empty());
     let (keep, drop) = (text("keep"), text("drop"));
-    let fixes = match a.get("fix") {
+    let list = |k: &str| match a.get(k) {
         Val::List(l) => l.clone(),
         _ => vec![],
     };
+    let (fixes, gone) = (list("fix"), list("take_out"));
     let by_number = keep.is_some() || drop.is_some() || a.flag("sentences") || e.keep.is_some();
-    if (by_number || !fixes.is_empty() || text("cut_words").is_some()) && h.words.is_empty() {
+    if (by_number || !fixes.is_empty() || !gone.is_empty()) && h.words.is_empty() {
         die_hint(
             "there is nothing to choose from: the words of this video are not known",
             if h.known {
@@ -235,61 +258,68 @@ fn named(e: &mut Edit, a: &Parsed, h: &Heard) {
         k.sort_unstable();
         k.dedup();
     }
-    if let Some(list) = text("cut_words") {
-        for part in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-            let (x, y) = part.split_once('-').unwrap_or((part, part));
-            match (x.trim().parse(), y.trim().parse()) {
-                (Ok(x), Ok(y)) => e.cut.push((x, y)),
-                _ => die(format!(
-                    "--cut-words {list}: {part:?} is not a number or a range of them"
-                )),
-            }
-        }
-    }
-    for f in fixes {
-        let Some((heard, right)) = f.split_once('=') else {
-            die_hint(format!("--fix {f} has no ="), "--fix fmpeg=FFmpeg");
-        };
-        let bare = |w: &str| {
-            w.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        };
-        let hits: Vec<usize> = (0..h.words.len())
-            .filter(|i| bare(&h.words[*i].text) == bare(heard))
-            .collect();
+    // where something is said, as the first and the last word of each place
+    let said = |flag: &str, text: &str| {
+        let hits = sentences::said(&h.words, text);
         if hits.is_empty() {
             die_hint(
-                format!("--fix {f}: nobody says {heard:?}"),
+                format!("{flag}: nobody says {text:?}"),
                 "--sentences shows what was heard",
             );
         }
-        for i in hits {
-            // the marks around the word stay
-            let w = &h.words[i].text;
-            let core = w.trim_matches(|c: char| !c.is_alphanumeric());
-            e.fix.insert(
-                i,
-                if core.is_empty() {
-                    right.to_string()
-                } else {
-                    w.replace(core, right)
-                },
-            );
+        hits
+    };
+    for text in &gone {
+        for (first, last) in said("--take-out", text) {
+            e.cut.push((h.words[first].start, h.words[last].end));
         }
     }
-    if let Err(x) = e.check(most, h.words.len()) {
+    for f in &fixes {
+        let Some((heard, right)) = f.split_once('=') else {
+            die_hint(format!("--fix {f} has no ="), "--fix fmpeg=FFmpeg");
+        };
+        for (first, last) in said("--fix", heard) {
+            let middle = |i: usize| (h.words[i].start + h.words[i].end) / 2.0;
+            // the marks around the words stay
+            let mark = |c: char| !c.is_alphanumeric();
+            let (one, end) = (&h.words[first].text, &h.words[last].text);
+            let before = &one[..one.len() - one.trim_start_matches(mark).len()];
+            let after = &end[end.trim_end_matches(mark).len()..];
+            e.fix
+                .push((middle(first), format!("{before}{right}{after}")));
+            // what it takes the place of is not written
+            e.fix
+                .extend((first + 1..=last).map(|i| (middle(i), String::new())));
+        }
+    }
+    let thousandth = |t: f64| (t * 1e3).round() / 1e3;
+    for c in &mut e.cut {
+        *c = (thousandth(c.0), thousandth(c.1));
+    }
+    for f in &mut e.fix {
+        f.0 = thousandth(f.0);
+    }
+    if let Err(x) = e.check(most) {
         die(x);
     }
 }
 
 /// `needs_choice`: the clip would be too long, and which words matter is not for a program to say.
-fn ask(input: &str, h: &Heard, kept: &[(f64, f64)], most: f64, only_list: bool) -> ! {
+fn ask(
+    (input, only): (&str, Option<&str>),
+    h: &Heard,
+    kept: &[(f64, f64)],
+    most: f64,
+    only_list: bool,
+) -> ! {
     let long: f64 = kept.iter().map(|k| k.1 - k.0).sum();
     let own =
         |s: &sentences::Sentence| pace::moved_near(s.end, kept) - pace::moved_near(s.start, kept);
     let next = format!(
-        "ffmpeg-skill make short {} --keep NUMBERS",
-        ffskill::py::shell_quote(input)
+        "ffmpeg-skill make short {}{} --keep NUMBERS",
+        ffskill::py::shell_quote(input),
+        // the numbers count what is said in these stretches
+        only.map_or(String::new(), |o| format!(" --only {o}")),
     );
     let why = format!(
         "without its pauses this is {long:.1} s and may be {most:.0} s: name the sentences to keep"
@@ -337,7 +367,7 @@ pub fn main() {
     let mut clock = Clock::start();
     let mut e = wanted(&a);
     let src = Source::open(&a.input);
-    let output = text("output").unwrap_or_else(|| edit::output_for(&a.input, &e));
+    let output = text("output").unwrap_or_else(|| super::output_for(&a.input, &e));
     let cache = Cache::about(&src.path, !a.flag("no_cache"));
 
     // what is so
@@ -345,6 +375,7 @@ pub fn main() {
         file: text("captions").filter(|c| c != "off"),
         language: text("language"),
         model: text("model"),
+        within: facts::hull(&e, &src),
     };
     let (h, seen) = facts::both(&src, &how, &cache);
     clock.lap("listen and look");
@@ -352,13 +383,15 @@ pub fn main() {
 
     // what will be done
     let kept = plan::kept(&src, &h, &e);
+    let only = text("only");
+    let asked = (a.input.as_str(), only.as_deref());
     if a.flag("sentences") {
-        ask(&a.input, &h, &kept, e.most(), true);
+        ask(asked, &h, &kept, e.most(), true);
     }
     let long: f64 = kept.iter().map(|k| k.1 - k.0).sum();
     if long > e.most() + 0.05 {
         if h.sentences.len() > 1 {
-            ask(&a.input, &h, &kept, e.most(), false);
+            ask(asked, &h, &kept, e.most(), false);
         }
         die_hint(
             format!(
@@ -370,7 +403,7 @@ pub fn main() {
     }
     let seen = seen.unwrap_or_else(|| facts::seen(&src, &kept, &cache));
     let mut letters = Letters::new(&h.language, &[]);
-    let plan = plan::plan(&src, &h, &seen, &e, &mut letters);
+    let plan = plan::plan(&src, &h, &seen, &e, &mut letters).unwrap_or_else(|x| die(x));
     clock.lap("plan");
 
     // doing it
@@ -664,7 +697,7 @@ impl Told<'_> {
             extra.push(("language".into(), json!(h.language)));
             extra.push(("sentences".into(), json!(h.sentences.len())));
         }
-        let page = |p: &senses::pages::Page| json!([few(p.start), few(p.end), p.text()]);
+        let page = |p: &editing::pages::Page| json!([few(p.start), few(p.end), p.text()]);
         extra.push((
             "captions".into(),
             self.plan.pages.iter().map(page).collect(),

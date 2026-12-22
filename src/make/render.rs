@@ -2,15 +2,17 @@
 
 use super::captions::{self, Written};
 use super::level::Sound;
-use super::plan::Plan;
 use super::sound::{self, Level};
 use super::source::Source;
+use editing::camera::Move;
+use editing::captions::{band, top};
+use editing::pace;
+use editing::plan::Plan;
 use ffskill::analysis::square_pixels;
 use ffskill::runner::{ffmpeg_base, make_temp_dir, remove_temp_dir, run_ffmpeg};
 use ffskill::state::st;
-use senses::camera::Move;
 use senses::letters::Letters;
-use senses::{pace, voice};
+use senses::voice;
 
 /// How the picture is encoded.
 pub struct How {
@@ -50,14 +52,14 @@ pub fn render(
             letters,
             &at("captions.mov"),
         );
-        let top = captions::top(frame, captions::band(frame, &plan.look).1, plan.captions_at);
+        let top = top(frame, band(frame, &plan.look).1, plan.captions_at);
         films.push((at("captions.mov"), (0, top)));
         let (x, y, cw, ch) = w.filled;
         made.captions = Some((w, (x, top + y, cw, ch)));
     }
     if let Some(t) = &plan.title {
-        let (_, h) = t.film(frame, letters, &at("title.mov"));
-        films.push((at("title.mov"), (0, captions::top(frame, h, t.at))));
+        let (_, h) = captions::title_film(t, frame, letters, &at("title.mov"));
+        films.push((at("title.mov"), (0, top(frame, h, t.at))));
     }
     let mut finished: Sound = vec![];
     if src.sound {
@@ -213,14 +215,13 @@ fn encode(
         "[0:V:0]{square}fps={rate}:start_time=0,select='{choose}',setpts=N*{}/({}*TB),{window},setsar=1,format=yuv420p[p0]",
         src.rate.1, src.rate.0
     );
-    let mut input = 1 + usize::from(sound.is_some());
     for (i, (_, (x, y))) in films.iter().enumerate() {
+        let input = 1 + usize::from(sound.is_some()) + i;
         graph.push_str(&format!(
             ";[{input}:v:0]scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[f{i}];\
              [p{i}][f{i}]overlay={x}:{y}:eof_action=pass:format=yuv420[p{}]",
             i + 1
         ));
-        input += 1;
     }
     let mut cmd = ffmpeg_base();
     if first > 0 {

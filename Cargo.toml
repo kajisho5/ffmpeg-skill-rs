@@ -15,12 +15,15 @@ name = "ffmpeg-skill"
 path = "src/main.rs"
 
 [dependencies]
+editing = { path = "crates/editing" }
 senses = { path = "crates/senses" }
+miniz_oxide = "0.8"
 tiny-skia = "0.12"
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [workspace]
-members = ["crates/senses"]
+members = ["crates/editing", "crates/in-page", "crates/senses"]
+default-members = [".", "crates/editing", "crates/senses"]
 
 # the models and the letters are slow without it, and seldom compiled
 [profile.dev.package."*"]
@@ -35,3 +38,11 @@ debug = "line-tables-only"
 
 [profile.release]
 strip = true
+
+# what a browser loads with the review page: small first
+[profile.in-page]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

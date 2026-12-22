@@ -2,7 +2,7 @@
 //! is well inside, moves only when it has to, starts and stops gently, and jumps only where the
 //! picture jumps anyway (at a cut).
 
-use crate::faces::Face;
+use crate::facts::Face;
 
 /// A stretch of the finished video, in frames, whose picture runs on without a cut, and the faces
 /// seen in it: (frame, faces).

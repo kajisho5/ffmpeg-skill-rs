@@ -126,6 +126,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "editing"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -150,6 +157,8 @@ dependencies = [
 name = "ffmpeg-skill-rs"
 version = "0.1.0"
 dependencies = [
+ "editing",
+ "miniz_oxide 0.8.9",
  "senses",
  "serde_json",
  "tiny-skia",
@@ -227,6 +236,14 @@ name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
+
+[[package]]
+name = "in-page"
+version = "0.1.0"
+dependencies = [
+ "editing",
+ "serde_json",
+]
 
 [[package]]
 name = "indexmap"
@@ -520,6 +537,7 @@ name = "senses"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "editing",
  "png",
  "rten",
  "rten-tensor",

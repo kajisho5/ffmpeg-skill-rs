@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+editing = { path = "../editing" }
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 rten = "0.28"
 rten-tensor = "0.28"

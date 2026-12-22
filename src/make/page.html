@@ -41,6 +41,7 @@ select{appearance:none;background:var(--raise) url("data:image/svg+xml,%3Csvg xm
 .meter.over i::after{background:var(--bad)}
 .acts{flex:1;display:flex;justify-content:flex-end;align-items:center;gap:6px}
 .icon{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;color:var(--soft)}
+.icon[aria-pressed=true]{background:#4a430f;color:var(--lit)}
 .icon:hover:not(:disabled){background:var(--raise);color:var(--text)}
 .go{position:relative;overflow:hidden;height:34px;min-width:104px;padding:0 18px;border-radius:9px;background:var(--lit);color:var(--onlit);font-weight:700;font-size:14px;isolation:isolate;margin-left:6px}
 .go:hover:not(:disabled){filter:brightness(1.07)}
@@ -77,7 +78,7 @@ select{appearance:none;background:var(--raise) url("data:image/svg+xml,%3Csvg xm
 #pic,#done{display:block;border-radius:12px;background:#000;box-shadow:0 12px 50px #0009;touch-action:none}
 #done{position:absolute}
 .bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:0 16px;gap:12px}
-.bar .t{font-variant-numeric:tabular-nums;color:var(--soft)}
+.bar .t{display:flex;align-items:center;gap:8px;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--soft)}
 .bar .t b{color:var(--text);font-weight:600}
 .seg{display:flex;background:var(--raise);border-radius:8px;padding:3px;justify-self:end}
 .seg button{height:26px;padding:0 11px;border-radius:6px;color:var(--soft);font-weight:500;white-space:nowrap}
@@ -179,7 +180,7 @@ select{appearance:none;background:var(--raise) url("data:image/svg+xml,%3Csvg xm
 <section id="said"></section>
 <section id="stage">
   <div id="room"><canvas id="pic"></canvas><video id="done" controls playsinline hidden></video></div>
-  <div class="bar"><span class="t" id="clock"></span><button class="play" id="play"></button><div class="seg" id="views" role="radiogroup"></div></div>
+  <div class="bar"><span class="t"><button class="icon" id="cutter"><svg width="18" height="18" viewBox="0 0 18 18"><circle cx="4.5" cy="4.5" r="2.2"/><circle cx="4.5" cy="13.5" r="2.2"/><path d="M6.3 6 15 13M6.3 12 15 5"/></svg></button><span id="clock"></span></span><button class="play" id="play"></button><div class="seg" id="views" role="radiogroup"></div></div>
 </section>
 <aside id="look"></aside>
 <nav class="tabs" role="tablist"></nav>
@@ -188,6 +189,7 @@ select{appearance:none;background:var(--raise) url("data:image/svg+xml,%3Csvg xm
 <div id="toast" role="status"></div>
 <dialog id="keys"></dialog>
 <video id="v0" playsinline preload="auto" hidden></video><video id="v1" playsinline preload="auto" muted hidden></video><video id="v2" playsinline preload="metadata" muted hidden></video>
+<script type="text/plain" id="film">/*FILM*/</script>
 <script>
 'use strict';
 const DATA = /*DATA*/null;
@@ -220,11 +222,67 @@ const ask = async (path, body) => {
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 };
-const engine = {
+const served = {
   plan: e => ask('plan', e),
-  words: (id, page, unit) => `letters/${id}/${page}/${unit}.png`,
-  title: id => `letters/${id}/title.png`,
+  words: (page, unit) => `letters/${plan.id}/${page}/${unit}.png`,
+  title: () => `letters/${plan.id}/title.png`,
 };
+/* A page sent as a file has the program's own planner in it, built for browsers, so it cuts and frames
+   exactly as the program will. Only the letters are the browser's. */
+const FACE = '"ffmpeg-skill captions", "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", "Noto Sans CJK JP", system-ui, sans-serif';
+async function carried() {
+  const open = async t => new Uint8Array(await new Response(new Blob([Uint8Array.from(atob(t), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  try { document.fonts.add(await new FontFace('ffmpeg-skill captions', await open(DATA.font), {weight: '800'}).load()); } catch (e) { console.warn(e); }
+  const rule = document.createElement('canvas').getContext('2d'), wide = new Map();
+  const style = (c, size) => { c.font = `800 ${size}px ${FACE}`; c.letterSpacing = `${-0.01 * size}px`; };
+  const measure = (text, size) => {
+    const key = size + text; let w = wide.get(key);
+    if (w === undefined) { style(rule, size); w = rule.measureText(text).width; wide.set(key, w); }
+    return w;
+  };
+  // without the planner (a copy of the program built without it, a viewer that forbids it) the page
+  // shows what was made, and hands changes over without showing them
+  let x = null;
+  const page = {width: (at, bytes, size) => measure(new TextDecoder().decode(new Uint8Array(x.memory.buffer, at, bytes)), size)};
+  try { x = (await WebAssembly.instantiate(await open(DATA.planner), {page})).instance.exports; } catch (e) { console.warn(e); }
+  const put = v => { const b = new TextEncoder().encode(JSON.stringify(v)), at = x.buffer(b.length); new Uint8Array(x.memory.buffer, at, b.length).set(b); };
+  if (x) { put(DATA.about); if (!x.open()) x = null; }
+  const sheet = (w, h) => { const c = el('canvas', {width: w, height: h}); c.ok = true; return c; };
+  const drawn = (c, line, x0, y, size, ink) => { let before = ''; line.forEach((t, n) => { c.fillStyle = ink(n); c.fillText(t, x0 + measure(before, size), y); before += t; }); };
+  return {
+    plan: !x ? async () => DATA.plan : async e => { put(e); const at = x.plan(); return JSON.parse(new TextDecoder().decode(new Uint8Array(x.memory.buffer, at, x.answered()))); },
+    blind: !x,
+    words: (i, u) => () => {
+      const [w, h] = plan.band, L = plan.letters, s = L.size, box = plan.of.style === 'box', lit = plan.of.accent || '#ffd60a', p = sheet(w, h), c = p.getContext('2d');
+      const lines = plan.pages[i][2], widest = plan.frame[0] * plan.room * 1.04;
+      let y = h / 2 - lines.length * plan.step / 2 + plan.step / 2 + s * 0.36, before = 0;
+      for (const l of lines) {
+        const line = l.map(v => v[0]), text = line.join(''), long = measure(text, s), k = Math.min(1, widest / long), from = before;
+        c.save(); c.translate(w / 2, y - s * 0.36); c.scale(k, k); c.translate(-w / 2, s * 0.36 - y);
+        style(c, s); c.lineJoin = 'round';
+        const x0 = (w - long) / 2;
+        if (box) { c.fillStyle = '#0a0a0ccc'; c.beginPath(); c.roundRect(x0 - s * 0.32, y - s * 0.95, long + s * 0.64, s * 1.3, s * 0.26); c.fill(); }
+        else {
+          c.save(); c.shadowColor = '#0000008c'; c.shadowBlur = L.soft * 2; c.shadowOffsetY = L.drop; c.strokeStyle = '#0c0c0e'; c.lineWidth = L.edge * 2; c.strokeText(text, x0, y); c.restore();
+        }
+        drawn(c, line, x0, y, s, n => from + n === u ? lit : '#fff');
+        c.restore(); y += plan.step; before += line.length;
+      }
+      return p;
+    },
+    title: () => () => {
+      const t = plan.title, s = t.size, around = s * 0.8, w = plan.frame[0], p = sheet(w, Math.ceil((t.height = t.lines.length * t.step) + 2 * around)), c = p.getContext('2d');
+      t.lines.forEach((l, i) => {
+        const long = measure(l, s), k = Math.min(1, t.widest / long), y = around + (i + 0.5) * t.step + s * 0.36, x0 = (w - long) / 2;
+        c.save(); c.translate(w / 2, y - s * 0.36); c.scale(k, k); c.translate(-w / 2, s * 0.36 - y);
+        style(c, s); c.fillStyle = '#fff'; c.beginPath(); c.roundRect(x0 - s * 0.35, y - s * 1.02, long + s * 0.7, t.step + 1, s * 0.3); c.fill();
+        c.fillStyle = '#141418'; c.fillText(l, x0, y); c.restore();
+      });
+      return p;
+    },
+  };
+}
+let engine = served;
 
 let asking = false, again = false;
 async function replan() {
@@ -235,7 +293,7 @@ async function replan() {
     const e = edit, p = await engine.plan(e);
     if (p.error) toast(p.error, true);
     // the letters belong to the edit this plan was made from, not to what was typed since
-    else { plan = p; plan.of = e; settled(); }
+    else { plan = p; plan.of = engine.blind ? DATA.edit : e; settled(); }
   } catch (e) { lost(e); }
   asking = false;
   if (again) { again = false; replan(); }
@@ -270,22 +328,59 @@ function step(by) {
   here += by; edit = past[here]; last.key = ''; paint(); replan();
 }
 
-/* which words stay, and the shortest way to write it */
+/* which words stay: a stretch of time holds the words whose middle lies in it */
+const middle = w => (w[1] + w[2]) / 2;
+const within = (all, t) => (all || []).some(r => r[0] <= t && t < r[1]);
 function stays() {
-  const n = about.words.length, s = new Array(n).fill(!edit.keep);
+  const s = about.words.map(w => !edit.keep);
   for (const k of edit.keep || []) { const r = about.sentences[k - 1]; if (r) s.fill(true, r[0], r[1]); }
-  for (const [a, b] of edit.cut_words || []) s.fill(false, a, b + 1);
+  about.words.forEach((w, i) => { if (edit.only && !within(edit.only, middle(w)) || within(edit.cut, middle(w))) s[i] = false; });
   return s;
 }
+const joined = all => [...all].sort((x, y) => x[0] - y[0]).reduce((out, r) => {
+  const l = out[out.length - 1];
+  if (l && r[0] <= l[1] + 0.02) l[1] = Math.max(l[1], r[1]); else out.push([...r]);
+  return out;
+}, []);
+/* write down which words stay, as little as it takes: what was marked by hand stays as it was marked */
 function keepOnly(s) {
-  const keep = [], cut = [];
-  about.sentences.forEach(([a, b], i) => { if (s.slice(a, b).some(Boolean)) keep.push(i + 1); });
-  for (const k of keep) {
-    const [a, b] = about.sentences[k - 1];
-    for (let i = a; i < b; i++) if (!s[i]) { const l = cut[cut.length - 1]; if (l && l[1] === i - 1) l[1] = i; else cut.push([i, i]); }
+  if (!s.some(Boolean)) return toast(say('Something has to stay.', 'ひとつは残してください。'), true);
+  const W = about.words, runs = pick => {
+    const all = []; let from = -1;
+    W.forEach((w, i) => {
+      if (pick(i) && from < 0) from = i;
+      if (from >= 0 && (!pick(i) || i === W.length - 1)) { all.push([W[from][1], W[pick(i) ? i : i - 1][2]]); from = -1; }
+    });
+    return all;
+  };
+  let only = edit.only || null, cut = (edit.cut || []).filter(r => !W.some((w, i) => s[i] && within([r], middle(w))));
+  const quiet = cut.some(r => !W.some(w => within([r], middle(w))));
+  if (only) only = joined([...only, ...runs(i => s[i] && !within(edit.only, middle(W[i])))]);
+  cut = joined([...cut, ...runs(i => !s[i] && !within(cut, middle(W[i])) && (!only || within(only, middle(W[i]))))]);
+  let best = {only, cut};
+  // the same said the other way round, when that is shorter and nothing without words was marked
+  const long = o => (o.only || []).length + (o.cut || []).length;
+  if (!quiet) for (const o of [{only: null, cut: runs(i => !s[i])}, {only: runs(i => s[i]), cut: null}]) if (long(o) < long(best)) best = o;
+  change({keep: null, ...best});
+}
+/* the same by time, for what has no words */
+let range = null;
+const mark = (a, b) => [+a.toFixed(2), +b.toFixed(2)];
+const without = (all, a, b) => all.flatMap(r => [mark(r[0], Math.min(r[1], a)), mark(Math.max(r[0], b), r[1])]).filter(r => r[1] - r[0] > 0.01);
+const TIMES = {
+  out: (a, b) => change({cut: joined([...(edit.cut || []), mark(a, b)])}),
+  back: (a, b) => change({cut: without(edit.cut || [], a, b), only: edit.only && joined([...edit.only, mark(a, b)])}),
+  only: (a, b) => change({keep: null, only: [mark(a, b)], cut: without(edit.cut || [], a, b).length ? edit.cut : null}),
+};
+/* what was corrected, by word */
+function fixed() {
+  const f = {};
+  for (const [t, text] of edit.fix || []) {
+    const far = w => Math.max(w[1] - t, t - w[2], 0);
+    let best = -1; about.words.forEach((w, i) => { if (best < 0 || far(w) < far(about.words[best])) best = i; });
+    if (best >= 0 && far(about.words[best]) < 0.3) f[best] = text;
   }
-  if (!keep.length) return toast(say('Something has to stay.', 'ひとつは残してください。'), true);
-  change({keep: keep.length === about.sentences.length ? null : keep, cut_words: cut});
+  return f;
 }
 function take(a, b, away) { const s = stays(); s.fill(!away, a, b + 1); keepOnly(s); }
 
@@ -357,22 +452,26 @@ async function copyOf(what) {
   }
 }
 let copied = false;
-V[0].addEventListener('error', async () => {
+// it says so, or it plays the sound and shows nothing
+V[0].addEventListener('error', other_way);
+V[0].addEventListener('loadedmetadata', () => { if (!V[0].videoWidth) other_way(); });
+async function other_way() {
   if (copied || !DATA.live) return;
   copied = true;
   toast(say('This browser cannot play the source: making a copy to look at…', 'このブラウザでは元の映像を再生できないので、見るための写しを作っています…'), false, 1e6);
   try { load(await copyOf('source')); toast(say('Ready.', '見られるようになりました。'), false, 1200); }
   catch (e) { toast(String(e.message || e), true); }
-});
+}
 function load(url) { for (const v of [...V, $('v2')]) { v.src = url; v.load(); } const at = pos; V[0].addEventListener('loadedmetadata', () => { cur().currentTime = at; ahead(); strip(); }, {once: true}); }
 
 /* ---------- the picture ---------- */
 const pic = $('pic'), ctx = pic.getContext('2d');
 const letters = new Map();
-function letter(key, url) {
+function letter(key, how) {
   let l = letters.get(key);
   if (!l) {
-    l = new Image(); l.onload = () => { l.ok = true; if (!playing) draw(); }; l.src = url;
+    if (typeof how === 'function') l = how();
+    else { l = new Image(); l.onload = () => { l.ok = true; if (!playing) draw(); }; l.src = how; }
     letters.set(key, l);
     if (letters.size > 400) letters.delete(letters.keys().next().value);
   }
@@ -386,11 +485,11 @@ function wordsPicture(i, c) {
   const units = unitsOf(i), key = pageKey(i);
   let u = -1;
   units.forEach((x, j) => { if (x[1] <= c + 0.5 / fps()) u = j; });
-  const now = letter(`${key}|${u}`, engine.words(plan.id, i, u < 0 ? 'none' : u));
+  const now = letter(`${key}|${u}`, engine.words(i, u < 0 ? 'none' : u));
   // the rest of this page and the next one, before they are needed
-  units.forEach((_, j) => letter(`${key}|${j}`, engine.words(plan.id, i, j)));
-  if (plan.pages[i + 1]) letter(`${pageKey(i + 1)}|0`, engine.words(plan.id, i + 1, 0));
-  return now || letter(`${key}|${Math.max(0, u - 1)}`, engine.words(plan.id, i, Math.max(0, u - 1)));
+  units.forEach((_, j) => letter(`${key}|${j}`, engine.words(i, j)));
+  if (plan.pages[i + 1]) letter(`${pageKey(i + 1)}|0`, engine.words(i + 1, 0));
+  return now || letter(`${key}|${Math.max(0, u - 1)}`, engine.words(i, Math.max(0, u - 1)));
 }
 function edgeAt(frame) {
   const m = plan.moves.find(x => x[0] <= frame && frame < x[1]) || plan.moves[plan.moves.length - 1];
@@ -427,7 +526,7 @@ function draw() {
     if (p) ctx.drawImage(p, 0, captionsTop() * s, plan.band[0] * s, plan.band[1] * s);
   }
   if (plan.title && c < plan.title.seconds) {
-    const p = letter(`${plan.frame}|t|${plan.of.title}`, engine.title(plan.id));
+    const p = letter(`${plan.frame}|t|${plan.of.title}`, engine.title());
     if (p) ctx.drawImage(p, 0, titleAt() * H - p.height * s / 2, W, p.height * s);
   }
   if (dragging && dragging.what !== 'frame') {
@@ -449,7 +548,7 @@ function facesNow() {
   for (const f of about.faces) if (!best || Math.abs(f[0] - pos) < Math.abs(best[0] - pos)) best = f;
   return best && Math.abs(best[0] - pos) < 0.3 ? best[1] : [];
 }
-let over = -1;
+let hot = -1;
 function source(v, W, H) {
   if (v) ctx.drawImage(v, 0, 0, W, H);
   const unit = Math.max(2, W / 500);
@@ -463,7 +562,7 @@ function source(v, W, H) {
     ctx.beginPath(); ctx.roundRect(x + unit, y + unit, w - 2 * unit, h - 2 * unit, unit * 5); ctx.stroke();
   }
   facesNow().forEach(([x, y, w, h], i) => {
-    ctx.strokeStyle = i === over ? '#ffffff' : '#ffffff80'; ctx.lineWidth = i === over ? unit * 1.4 : unit * 0.7;
+    ctx.strokeStyle = i === hot ? '#ffffff' : '#ffffff80'; ctx.lineWidth = i === hot ? unit * 1.4 : unit * 0.7;
     ctx.beginPath(); ctx.roundRect(x * W, y * H, w * W, h * H, unit * 3); ctx.stroke();
   });
 }
@@ -479,7 +578,7 @@ function under([x, y]) {
     return a >= edge && a <= edge + plan.part ? {what: 'frame', from: a, edge0: edge, edge} : null;
   }
   const c = toClip(pos);
-  if (plan.title && c < plan.title.seconds && Math.abs(y - plan.title.at) < plan.title.height / plan.frame[1] / 2 + 0.01) return {what: 'title', from: y, at0: plan.title.at, at: plan.title.at};
+  if (plan.title && c < plan.title.seconds && Math.abs(y - plan.title.at) < plan.title.lines.length * plan.title.step / plan.frame[1] / 2 + 0.01) return {what: 'title', from: y, at0: plan.title.at, at: plan.title.at};
   const top = plan.captions_top / plan.frame[1], tall = plan.band[1] / plan.frame[1];
   if (pageAt(c) >= 0 && y > top && y < top + tall) return {what: 'captions', from: y, at0: top + tall / 2, at: top + tall / 2};
   return null;
@@ -502,7 +601,7 @@ pic.onpointermove = e => {
   if (!dragging) {
     const u = under(p), f = u && u.what === 'face' ? u.f : -1;
     pic.style.cursor = !u ? 'default' : u.what === 'face' ? 'pointer' : 'grab';
-    if (f !== over) { over = f; if (!playing) draw(); }
+    if (f !== hot) { hot = f; if (!playing) draw(); }
     return;
   }
   if (!pressed.moved) return;
@@ -562,7 +661,7 @@ function transcript() {
 }
 function words() {
   if (!spans.length) return;
-  const s = stays(), fix = edit.fix_words || {};
+  const s = stays(), fix = fixed();
   spans.forEach((w, i) => {
     const f = fix[i], text = f === undefined ? about.words[i][0].trim() : f || about.words[i][0].trim();
     if (!w.firstElementChild && w.textContent !== text) w.textContent = text;
@@ -623,22 +722,37 @@ function popup() {
   const r = about.sentences.find(x => a >= x[0] && a < x[1]);
   if (r && !(a <= r[0] && b >= r[1] - 1)) p.append(el('button', {onclick: () => { sel = [r[0], Math.max(b, r[1] - 1)]; words(); popup(); }}, say('Sentence', '文ごと')));
   const q = spans[a].getBoundingClientRect(), z = spans[b].getBoundingClientRect();
-  p.hidden = false;
-  const w = p.offsetWidth / 2 + 8, x = q.top === z.top ? (q.left + z.right) / 2 : q.left + 60;
-  p.style.left = `${clamp(x, w, innerWidth - w)}px`; p.style.top = `${Math.max(50, q.top - 8)}px`;
+  over(q.top === z.top ? (q.left + z.right) / 2 : q.left + 60, q.top - 8);
 }
+function over(x, y) {
+  const p = $('pop'); p.hidden = false;
+  const w = p.offsetWidth / 2 + 8;
+  p.style.left = `${clamp(x, w, innerWidth - w)}px`; p.style.top = `${Math.max(50, y)}px`;
+}
+function rangePopup() {
+  const p = $('pop'); p.textContent = '';
+  if (!range) { p.hidden = true; return; }
+  const [a, b] = range, kept = plan ? plan.kept.reduce((s, k) => s + Math.max(0, Math.min(k[1], b) - Math.max(k[0], a)), 0) : 0;
+  const does = f => () => { f(a, b); unrange(); };
+  if (kept > 0.05) p.append(el('button', {onclick: does(TIMES.out)}, say('Take out', '消す'), el('kbd', {}, '⌫')));
+  if (within(edit.cut, (a + b) / 2) || edit.only && !within(edit.only, (a + b) / 2)) p.append(el('button', {onclick: does(TIMES.back)}, say('Put back', '戻す')));
+  p.append(el('button', {onclick: does(TIMES.only)}, say('Only this', 'ここだけ')), el('button', {onclick: unrange, 'aria-label': say('Close', '閉じる')}, '✕'));
+  const r = tl.getBoundingClientRect();
+  over(r.left + 10 + xOf((a + b) / 2, r.width - 20), r.top - 4);
+}
+function unrange() { range = null; $('pop').hidden = true; buttons(); timeline(); }
 function rewrite(i) {
-  const w = spans[i], fix = edit.fix_words || {}, was = fix[i] !== undefined ? fix[i] : about.words[i][0].trim();
+  const w = spans[i], fix = fixed(), was = fix[i] !== undefined ? fix[i] : about.words[i][0].trim();
   $('pop').hidden = true; sel = null; words();
   const box = el('input', {value: was, 'aria-label': say('What was said', '正しい言葉')});
   const wide = () => { ctx.save(); ctx.font = '16px Inter, system-ui, sans-serif'; box.style.width = `${ctx.measureText(box.value).width + 14}px`; ctx.restore(); };
   w.textContent = ''; w.append(box); wide(); box.focus(); box.select();
-  let over = false;
+  let left = false;
   const end = keep => {
-    if (over) return; over = true;
+    if (left) return; left = true;
     const v = box.value.trim(); box.remove();
     const f = {...fix};
-    if (keep && v !== was) { if (v === about.words[i][0].trim()) delete f[i]; else f[i] = v; change({fix_words: Object.keys(f).length ? f : null}); } else words();
+    if (keep && v !== was) { if (v === about.words[i][0].trim()) delete f[i]; else f[i] = v; change({fix: Object.entries(f).map(([k, x]) => [+middle(about.words[k]).toFixed(2), x])}); } else words();
   };
   box.oninput = wide;
   box.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter' && !e.isComposing) end(true); else if (e.key === 'Escape') end(false); };
@@ -688,15 +802,43 @@ function timeline() {
     const a = toSource(p[0]), b = toSource(p[1] - 0.001), x = xOf(a, w), y = xOf(b, w), now = pos >= a && pos < b;
     c.fillStyle = now ? '#ffd60a' : '#4b4b57'; c.beginPath(); c.roundRect(x + 1, H - 14 * dpr, Math.max(2, y - x - 2), 6 * dpr, 3 * dpr); c.fill();
   }
+  if (range) {
+    const [a, b] = range.map(s => xOf(s, w));
+    c.fillStyle = '#ffd60a40'; c.fillRect(a, top, b - a, H - top - 18 * dpr); c.fillStyle = '#ffd60a';
+    for (const g of [a, b]) { c.beginPath(); c.roundRect(g - 3 * dpr, top - 3 * dpr, 6 * dpr, H - top - 12 * dpr, 3 * dpr); c.fill(); }
+  }
   const x = xOf(pos, w);
   c.fillStyle = '#fff'; c.fillRect(x - dpr, 4 * dpr, 2 * dpr, H - 10 * dpr);
   c.beginPath(); c.arc(x, 6 * dpr, 4.5 * dpr, 0, 7); c.fill();
 }
 const timeAt = e => { const r = tl.getBoundingClientRect(); return clamp(span[0] + (e.clientX - r.left - 10) / (r.width - 20) * (span[1] - span[0]), 0, about.seconds); };
-let scrub = false;
-tl.onpointerdown = e => { if (!about) return; scrub = true; play(false); if (view === 'done') look('clip'); tl.setPointerCapture(e.pointerId); go(timeAt(e), true); };
-tl.onpointermove = e => { if (scrub) go(timeAt(e), true); };
-tl.onpointerup = () => { scrub = false; if (about) go(pos); };
+let scrub = null;
+const grip = e => { if (!range) return -1; const r = tl.getBoundingClientRect(), x = e.clientX - r.left - 10, d = range.map(s => Math.abs(xOf(s, r.width - 20) - x)); const i = d[0] <= d[1] ? 0 : 1; return d[i] < (e.pointerType === 'touch' ? 22 : 9) ? i : -1; };
+tl.onpointerdown = e => {
+  if (!about) return;
+  play(false); if (view === 'done') look('clip');
+  tl.setPointerCapture(e.pointerId); $('pop').hidden = true;
+  const t = timeAt(e), g = grip(e);
+  if (g >= 0) scrub = {fixed: range[1 - g]};
+  else if (e.shiftKey) { scrub = {fixed: t}; range = [t, t]; }
+  else { scrub = {}; if (range) range = null; go(t, true); }
+};
+tl.onpointermove = e => {
+  if (!scrub) { tl.style.cursor = grip(e) >= 0 ? 'ew-resize' : 'pointer'; return; }
+  const t = timeAt(e);
+  if (scrub.fixed === undefined) return go(t, true);
+  range = [Math.min(t, scrub.fixed), Math.max(t, scrub.fixed)];
+  // what is under the edge being moved
+  if (Math.abs(cur().currentTime - t) > 0.05) cur().currentTime = t;
+  timeline();
+};
+tl.onpointerup = () => {
+  const s = scrub; scrub = null; if (!about || !s) return;
+  if (s.fixed === undefined) return go(pos);
+  if (range[1] - range[0] < 0.05) return unrange();
+  buttons(); rangePopup();
+};
+$('cutter').onclick = () => { if (range) return unrange(); if (!about) return; play(false); if (view === 'done') look('clip'); const w = clamp((span[1] - span[0]) / 12, 0.4, 20); range = [clamp(pos - w / 2, 0, about.seconds - w), clamp(pos + w / 2, w, about.seconds)]; buttons(); timeline(); rangePopup(); };
 tl.onwheel = e => {
   if (!about) return; e.preventDefault();
   const long = span[1] - span[0];
@@ -776,18 +918,19 @@ const TOLD = {
 function checks() {
   if (!made) return '';
   const ok = 'M4 9.5l3.5 3.5L14.5 5.5', no = 'M5 5l8 8M13 5l-8 8';
-  return el('section', {}, heading(say('Checked in the finished file', '完成した動画を確認'), made.conditions.every(c => c.result === 'pass') ? say('all good', 'すべて合格') : ''),
+  return el('section', {}, heading(say('Checked in the finished file', '完成した動画を確認'), made.of !== JSON.stringify(edit) ? say('before your changes', '変更する前のもの') : made.conditions.every(c => c.result === 'pass') ? say('all good', 'すべて合格') : ''),
     el('ul', {class: 'checks'}, ...made.conditions.map(c => el('li', {class: c.result === 'pass' ? '' : 'bad'}, svg(c.result === 'pass' ? ok : no), el('span', {}, c.got === null ? `${c.name}: ${say('not measured', '測れなかった')}` : (TOLD[c.name] || (x => x.name))(c), c.result === 'fail' ? say(` (wanted ${JSON.stringify(c.want)})`, `（目標 ${JSON.stringify(c.want)}）`) : '')))),
     made.url ? el('a', {class: 'plain', href: made.url, download: made.name}, say('Save a copy', 'この端末に保存')) : '');
 }
-const command = () => `${DATA.command || `ffmpeg-skill make short ${quote(about.path || about.name)}`} --edit '${JSON.stringify(edit).replace(/'/g, "'\\''")}'`;
 const quote = s => /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+const command = () => `ffmpeg-skill make short ${quote(about.path)} --edit ${quote(JSON.stringify(edit))}`;
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); } catch { const t = el('textarea', {style: 'position:fixed;opacity:0'}); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
+  toast(done);
+}
+const forAI = () => copy(say(`Make the clip with this edit:\n${command()}`, `この編集で動画を作ってください:\n${command()}`), say('Copied. Paste it to your AI.', 'コピーしました。AIに貼り付けてください。'));
 function handover() {
-  const copy = async (text, done) => {
-    try { await navigator.clipboard.writeText(text); } catch { const t = el('textarea', {style: 'position:fixed;opacity:0'}); t.value = text; document.body.append(t); t.select(); document.execCommand('copy'); t.remove(); }
-    toast(done);
-  };
-  return el('section', {}, el('button', {class: 'plain', style: 'margin:0', onclick: () => copy(say(`Make the clip with this edit:\n${command()}`, `この編集で動画を作ってください:\n${command()}`), say('Copied. Paste it to your AI.', 'コピーしました。AIに貼り付けてください。'))}, say('Copy for your AI', 'AIに渡す文をコピー')),
+  return el('section', {}, DATA.live ? el('button', {class: 'plain', style: 'margin:0', onclick: forAI}, say('Copy for your AI', 'AIに渡す文をコピー')) : '',
     DATA.live ? el('button', {class: 'plain', onclick: async () => { const r = await ask('save', edit); toast(r.error || say(`Saved ${r.saved}`, `${r.saved} に保存しました`), !!r.error); }}, say('Save this edit as a file', 'この編集をファイルに保存')) : '',
     here || Object.keys(edit).length ? el('button', {class: 'plain', onclick: () => set({})}, say('Start over', '最初からやり直す')) : '',
     DATA.live ? el('button', {class: 'plain', onclick: finish}, say('Done, close the program', '終わる')) : '');
@@ -795,10 +938,11 @@ function handover() {
 async function finish() { ended = true; try { await ask('done', edit); } catch {} document.body.replaceChildren(el('div', {class: 'say', style: 'grid-area:stage;place-self:center;font-size:16px'}, say('Done. You can close this page.', '終わりました。このページは閉じてかまいません。'))); }
 function buttons() {
   const p = $('play'); p.replaceChildren(svg(playing ? 'M4 3h3.5v12H4zM10.5 3H14v12h-3.5z' : 'M5 2.5v13l10.5-6.5z')); p.setAttribute('aria-label', playing ? say('Pause', '止める') : say('Play', '再生'));
-  $('views').replaceChildren(...[['clip', say('Clip', '仕上がり')], ['source', say('Source', '元の映像')], ...(made ? [['done', say('Finished', '完成品')]] : [])].map(([v, n]) => radio(v === view, n, {onclick: () => look(v)}, n)));
+  $('views').replaceChildren(...[['clip', say('Clip', '仕上がり')], ['source', say('Source', '元の映像')], ...(made && made.url ? [['done', say('Finished', '完成品')]] : [])].map(([v, n]) => radio(v === view, n, {onclick: () => look(v)}, n)));
+  $('cutter').setAttribute('aria-pressed', String(!!range));
   const m = $('make'), busy = job && job.running, over = plan && plan.seconds > plan.most + 0.05;
   m.className = 'go' + (busy ? ' busy' + (job.percent > 45 ? ' half' : '') : ''); m.style.setProperty('--done', busy ? job.percent / 100 : 0);
-  m.disabled = !plan || busy || over; m.lastElementChild.textContent = busy ? `${Math.round(job.percent)}%` : say('Make it', '作る');
+  m.disabled = !plan || busy || over || !DATA.live && !here; m.lastElementChild.textContent = busy ? `${Math.round(job.percent)}%` : DATA.live ? say('Make it', '作る') : say('Copy for AI', 'AIに渡す');
   const t = $('meter'); t.hidden = !plan;
   if (plan) { t.className = 'meter' + (over ? ' over' : ''); t.style.setProperty('--of', Math.min(1, plan.seconds / plan.most)); t.lastElementChild.replaceChildren(el('b', {}, round(plan.seconds)), ` / ${round(plan.most)}`, over ? el('em', {}, say(` take out ${round(plan.seconds - plan.most + 0.5)}`, ` あと${round(plan.seconds - plan.most + 0.5)}消す`)) : ''); t.title = over ? say(`Take out ${Math.ceil(plan.seconds - plan.most)} s more`, `あと${Math.ceil(plan.seconds - plan.most)}秒消してください`) : ''; m.title = t.title; }
 }
@@ -814,6 +958,7 @@ function settled() {
   words(); panel(); buttons(); draw();
 }
 async function make() {
+  if (!DATA.live) { if (!$('make').disabled) forAI(); return; }
   if (!plan || job && job.running) return;
   play(false);
   const r = await ask('make', edit).catch(lost); if (!r) return;
@@ -825,7 +970,7 @@ async function make() {
   toast(say(`Made ${made.name}`, `${made.name} を作りました`));
 }
 async function finished() {
-  const r = job.result; made = {...r, name: (r.output || '').split(/[\\/]/).pop(), url: `made?${Date.now()}`, kept: plan.kept};
+  const r = job.result; made = {...r, name: (r.output || '').split(/[\\/]/).pop(), url: `made?${Date.now()}`, kept: plan.kept, of: JSON.stringify(plan.of)};
   const d = $('done');
   try { d.src = KIND === 'mp4' ? made.url : await copyOf('made'); } catch { d.src = made.url; }
   look('done'); d.play().catch(() => {});
@@ -840,7 +985,7 @@ $('done').addEventListener('timeupdate', () => {
 for (const on of ['play', 'pause', 'ended']) $('done').addEventListener(on, () => { if (view === 'done') { playing = !$('done').paused; buttons(); } });
 
 /* ---------- keys ---------- */
-const KEYS = [['Space', say('Play, pause', '再生 / 止める')], ['← →', say('One frame (with Shift: one second)', '1コマ（Shiftで1秒）')], ['⌫', say('Take the chosen words out, or put them back', '選んだ言葉を消す / 戻す')], ['↵', say('Change the chosen word', '選んだ言葉を直す')], ['⌘Z ⇧⌘Z', say('Undo, redo', '取り消す / やり直す')], ['1 2 3', say('Clip, source, finished', '仕上がり / 元の映像 / 完成品')], ['M', say('Make it', '作る')]];
+const KEYS = [['Space', say('Play, pause', '再生 / 止める')], ['← →', say('One frame (with Shift: one second)', '1コマ（Shiftで1秒）')], ['⌫', say('Take the chosen words out, or put them back', '選んだ言葉を消す / 戻す')], ['↵', say('Change the chosen word', '選んだ言葉を直す')], ['X', say('Mark a stretch of time', '時間で区切る')], ['⌘Z ⇧⌘Z', say('Undo, redo', '取り消す / やり直す')], ['1 2 3', say('Clip, source, finished', '仕上がり / 元の映像 / 完成品')], ['M', say('Make it', '作る')]];
 $('help').onclick = () => { $('keys').replaceChildren(el('dl', {}, ...KEYS.flatMap(([a, b]) => [el('dt', {}, a), el('dd', {}, b)]))); $('keys').showModal(); };
 $('keys').onclick = () => $('keys').close();
 window.addEventListener('keydown', e => {
@@ -852,31 +997,44 @@ window.addEventListener('keydown', e => {
   else if (mod || e.altKey) return;
   else if (e.key === ' ') { if (e.target.closest('button') && e.target.id !== 'play') return; done(); unselect(); play(); }
   else if (key === 'arrowleft' || key === 'arrowright') { done(); play(false); const d = (key === 'arrowleft' ? -1 : 1) * (e.shiftKey ? 1 : 1 / fps()); if (view === 'done') $('done').currentTime += d; else if (view === 'clip' && plan) go(toSource(clamp(toClip(pos) + d, 0, plan.seconds - 0.5 / fps()))); else go(pos + d); }
+  else if ((key === 'backspace' || key === 'delete') && range) { done(); TIMES.out(...range); unrange(); }
   else if ((key === 'backspace' || key === 'delete') && sel) { done(); const [a, b] = sel, on = stays().slice(a, b + 1).some(Boolean); take(a, b, on); unselect(); }
   else if (e.key === 'Enter' && sel && !e.target.closest('button')) { done(); rewrite(sel[0]); }
-  else if (e.key === 'Escape') unselect();
-  else if (key === '1') look('clip'); else if (key === '2') look('source'); else if (key === '3' && made) look('done');
+  else if (e.key === 'Escape') { unselect(); unrange(); }
+  else if (key === 'x') $('cutter').click();
+  else if (key === '1') look('clip'); else if (key === '2') look('source'); else if (key === '3' && made && made.url) look('done');
   else if (key === 'm') make();
 });
 $('undo').onclick = () => step(-1); $('redo').onclick = () => step(1); $('play').onclick = () => play(); $('make').onclick = make;
 $('undo').title = say('Undo', '取り消す'); $('redo').title = say('Redo', 'やり直す'); $('help').title = say('Keys', 'キーの一覧');
-for (const b of ['undo', 'redo', 'help']) $(b).setAttribute('aria-label', $(b).title);
+$('cutter').title = say('Mark a stretch of time to take out or to keep (or drag on the timeline with Shift)', '時間で区切って消す・残す（時間軸をShiftを押しながらドラッグでも）');
+for (const b of ['undo', 'redo', 'help', 'cutter']) $(b).setAttribute('aria-label', $(b).title);
 $('place').onchange = e => { change({for: e.target.value === 'shorts' ? null : e.target.value, frame: null}); e.target.blur(); };
 $('place').setAttribute('aria-label', say('Where it goes', '出す場所'));
 document.querySelector('.tabs').append(...[['said', say('Words', '言葉')], ['look', say('Look', '見た目')]].map(([t, n]) => el('button', {role: 'tab', 'aria-selected': String(t === 'said'), onclick: e => { document.body.dataset.tab = t; for (const b of e.target.parentNode.children) b.setAttribute('aria-selected', String(b === e.target)); }}, n)));
 new ResizeObserver(() => { fit(); draw(); timeline(); }).observe($('room'));
 
 /* ---------- begin ---------- */
+function film() {
+  const t = $('film').textContent.trim(); if (!t) return '';
+  return URL.createObjectURL(new Blob([Uint8Array.from(atob(t), c => c.charCodeAt(0))], {type: 'video/mp4'}));
+}
 async function begin() {
   let known = false, looked = -1;
   for (;;) {
     let s; try { s = DATA.live ? await ask('state') : DATA; } catch (e) { return lost(e); }
     const first = !about; about = s.about;
+    if (first && !DATA.live) {
+      engine = await carried();
+      if (engine.blind) toast(say('What you change here is not shown, but it is handed over.', 'この画面では変更が映像に反映されませんが、内容はそのまま渡せます。'), false, 9000);
+      if (DATA.conditions.length) made = {conditions: DATA.conditions, kept: DATA.plan.kept, of: JSON.stringify(s.edit)};
+      const d = $('done'); d.onloadedmetadata = () => { made = {...made, url: DATA.made, name: DATA.made.split('/').pop()}; buttons(); panel(); }; d.src = DATA.made;
+    }
     if (first) {
       edit = s.edit || {}; past = [edit]; document.title = about.name; $('file').textContent = about.name;
       span = [0, about.seconds];
       $('place').replaceChildren(...about.places.map(p => el('option', {value: p[0]}, NAMES[p[0]] || p[0])));
-      transcript(); fit(); load(s.source); buttons(); marks();
+      transcript(); fit(); load(film() || s.source); buttons(); marks();
     }
     if (about.words && !known) { known = true; transcript(); paint(); await replan(); }
     else if (known && about.looked !== looked) replan();

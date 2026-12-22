@@ -2,9 +2,9 @@
 //! what was not measured never counts as passed.
 
 use super::cache::short as few;
-use super::edit::Edit;
-use super::plan::Plan;
 use super::render::Made;
+use editing::edit::Edit;
+use editing::plan::Plan;
 use serde_json::{Value, json};
 
 pub struct Condition {

@@ -2,29 +2,12 @@
 //! an editor would do it. An agent gives it as options, a person as presses in the review page; both
 //! end up here, and a file of it (`--edit`) makes the same clip again.
 
-use ffskill::captions::splitext_root;
-use ffskill::platforms::{self, Safe};
-use senses::letters::Ink;
-use senses::sentences;
+use crate::near::close_match;
+use crate::places::{FRAMES, PLACES, Safe, WIDEST, place};
+use crate::sentences;
+use crate::style::Ink;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
 
-/// A frame, by the shape people call it.
-pub const FRAMES: &[(&str, (u32, u32))] = &[
-    ("9:16", (1080, 1920)),
-    ("4:5", (1080, 1350)),
-    ("1:1", (1080, 1080)),
-    ("16:9", (1920, 1080)),
-];
-/// Where a clip goes: its frame and the most seconds it may have there.
-pub const PLACES: &[(&str, &str, f64)] = &[
-    ("shorts", "9:16", 180.0),
-    ("reels", "9:16", 180.0),
-    ("tiktok", "9:16", 600.0),
-    ("x", "1:1", 140.0),
-    ("linkedin", "1:1", 600.0),
-    ("youtube", "16:9", 43200.0),
-];
 pub const STYLES: &[&str] = &["bold", "box"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,10 +17,13 @@ pub struct Edit {
     pub most: Option<f64>,
     /// The sentences to keep, numbered from 1; None is all of them.
     pub keep: Option<Vec<usize>>,
-    /// Words taken out, first and last, numbered from 0.
-    pub cut: Vec<(usize, usize)>,
-    /// What a word should have been. Empty: it is said but not written.
-    pub fix: BTreeMap<usize, String>,
+    /// The only stretches of the source to use, in its seconds; none is all of it.
+    pub only: Vec<(f64, f64)>,
+    /// Stretches taken out, in the source's seconds. A word belongs to the stretch its middle lies in
+    /// and is never cut in two, so these hold whoever listens and however often.
+    pub cut: Vec<(f64, f64)>,
+    /// What the word said at a moment should have been. Empty: it is said but not written.
+    pub fix: Vec<(f64, String)>,
     pub pauses: bool,
     pub captions: bool,
     pub style: String,
@@ -61,8 +47,9 @@ impl Default for Edit {
             frame: None,
             most: None,
             keep: None,
+            only: vec![],
             cut: vec![],
-            fix: BTreeMap::new(),
+            fix: vec![],
             pauses: false,
             captions: true,
             style: "bold".into(),
@@ -88,7 +75,7 @@ impl Edit {
     pub fn frame_name(&self) -> &str {
         self.frame
             .as_deref()
-            .or_else(|| PLACES.iter().find(|p| p.0 == self.place).map(|p| p.1))
+            .or_else(|| place(&self.place).map(|p| p.frame))
             .unwrap_or("9:16")
     }
 
@@ -102,34 +89,28 @@ impl Edit {
 
     pub fn most(&self) -> f64 {
         self.most
-            .or_else(|| PLACES.iter().find(|p| p.0 == self.place).map(|p| p.2))
+            .or_else(|| place(&self.place).map(|p| p.most))
             .unwrap_or(180.0)
     }
 
     /// What the app draws over the picture.
     pub fn safe(&self) -> Safe {
-        let edges = |v: f64| Safe {
-            top: v,
-            bottom: v,
-            left: v,
-            right: v,
-        };
         if self.frame_name() != "9:16" {
-            return edges(0.05);
+            return Safe::all(0.05);
         }
-        platforms::frame_and_safe(&self.place).map_or(edges(0.15), |f| f.1)
+        place(&self.place).map_or(WIDEST, |p| p.covers)
     }
 
     pub fn accent(&self) -> Option<Ink> {
         self.accent.as_deref().and_then(Ink::hex)
     }
 
-    /// What is wrong with it, before anything is done. `sentences` and `words`: how many there are.
-    pub fn check(&self, sentences: usize, words: usize) -> Result<(), String> {
+    /// What is wrong with it, before anything is done. `sentences`: how many there are.
+    pub fn check(&self, sentences: usize) -> Result<(), String> {
         one_of(
             "the place",
             &self.place,
-            &PLACES.iter().map(|p| p.0).collect::<Vec<_>>(),
+            &PLACES.iter().map(|p| p.name).collect::<Vec<_>>(),
         )?;
         if let Some(f) = &self.frame {
             one_of(
@@ -154,16 +135,13 @@ impl Edit {
                 ));
             }
         }
-        if let Some(c) = self.cut.iter().find(|c| c.0 > c.1 || c.1 >= words) {
-            return Err(format!(
-                "there are no words {} to {}: there are {words}, counted from 0",
-                c.0, c.1
-            ));
-        }
-        if let Some(n) = self.fix.keys().find(|n| **n >= words) {
-            return Err(format!(
-                "there is no word {n}: there are {words}, counted from 0"
-            ));
+        for (what, all) in [("only", &self.only), ("cut", &self.cut)] {
+            if let Some(r) = all.iter().find(|r| !(0.0 <= r.0 && r.0 < r.1)) {
+                return Err(format!(
+                    "{what}: {} to {} is not a stretch of the video, in seconds",
+                    r.0, r.1
+                ));
+            }
         }
         for (what, v) in [
             ("captions_at", self.captions_at),
@@ -213,17 +191,9 @@ impl Edit {
         put("frame", self.frame.is_some(), json!(self.frame));
         put("max_seconds", self.most.is_some(), json!(self.most));
         put("keep", self.keep.is_some(), json!(self.keep));
-        put("cut_words", !self.cut.is_empty(), json!(self.cut));
-        put(
-            "fix_words",
-            !self.fix.is_empty(),
-            json!(
-                self.fix
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), json!(v)))
-                    .collect::<Map<_, _>>()
-            ),
-        );
+        put("only", !self.only.is_empty(), json!(self.only));
+        put("cut", !self.cut.is_empty(), json!(self.cut));
+        put("fix", !self.fix.is_empty(), json!(self.fix));
         put("pauses", self.pauses, json!(true));
         put("captions", !self.captions, json!(false));
         put("style", self.style != plain.style, json!(self.style));
@@ -265,23 +235,13 @@ impl Edit {
                     };
                     e.keep = Some(list);
                 }
-                "cut_words" => {
-                    let pair = |p: &Value| match whole_numbers(p)?[..] {
-                        [a, b] => Some((a, b)),
-                        _ => None,
-                    };
-                    e.cut = v
-                        .as_array()
-                        .and_then(|a| a.iter().map(pair).collect())
-                        .ok_or_else(wrong)?;
-                }
-                "fix_words" => {
-                    let one = |(k, v): (&String, &Value)| {
-                        Some((k.parse().ok()?, v.as_str()?.to_string()))
-                    };
+                "only" => e.only = stretches(v).ok_or_else(wrong)?,
+                "cut" => e.cut = stretches(v).ok_or_else(wrong)?,
+                "fix" => {
+                    let one = |p: &Value| Some((p[0].as_f64()?, p[1].as_str()?.to_string()));
                     e.fix = v
-                        .as_object()
-                        .and_then(|m| m.iter().map(one).collect())
+                        .as_array()
+                        .and_then(|a| a.iter().map(one).collect())
                         .ok_or_else(wrong)?;
                 }
                 "pauses" => e.pauses = yes()?,
@@ -307,13 +267,14 @@ impl Edit {
                 }
                 "lufs" => e.lufs = number()?,
                 _ => {
-                    const KNOWN: [&str; 16] = [
+                    const KNOWN: [&str; 17] = [
                         "for",
                         "frame",
                         "max_seconds",
                         "keep",
-                        "cut_words",
-                        "fix_words",
+                        "only",
+                        "cut",
+                        "fix",
                         "pauses",
                         "captions",
                         "style",
@@ -325,7 +286,7 @@ impl Edit {
                         "follow",
                         "lufs",
                     ];
-                    let near = ffskill::brand::close_match(k, &KNOWN);
+                    let near = close_match(k, &KNOWN);
                     return Err(format!(
                         "an edit has no {k:?}{}",
                         near.map_or(String::new(), |n| format!("; did you mean {n:?}?"))
@@ -337,20 +298,57 @@ impl Edit {
     }
 }
 
+/// Stretches of time: pairs of seconds, or the text [`ranges`] reads.
+fn stretches(v: &Value) -> Option<Vec<(f64, f64)>> {
+    if let Some(t) = v.as_str() {
+        return ranges(t).ok();
+    }
+    v.as_array()?
+        .iter()
+        .map(|p| Some((p[0].as_f64()?, p[1].as_f64()?)))
+        .collect()
+}
+
+/// `1:00-2:00, 95.5-99`: stretches of time in seconds, minutes or hours, as people write them.
+pub fn ranges(text: &str) -> Result<Vec<(f64, f64)>, String> {
+    let time = |t: &str| -> Option<f64> {
+        let mut parts = t.trim().rsplit(':');
+        let seconds: f64 = parts.next()?.trim().parse().ok()?;
+        let mut more = 0.0;
+        let mut of = 60.0;
+        for p in parts {
+            more += p.trim().parse::<u32>().ok()? as f64 * of;
+            of *= 60.0;
+        }
+        (seconds.is_finite() && seconds >= 0.0 && of <= 216000.0).then_some(seconds + more)
+    };
+    let one = |p: &str| {
+        let (a, b) = p.split_once(['-', '–'])?;
+        let (a, b) = (time(a)?, time(b)?);
+        (a < b).then_some((a, b))
+    };
+    text.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            one(p)
+                .ok_or_else(|| format!("{p:?} is not a stretch of time like 12.5-14 or 1:00-2:00"))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|r| {
+            if r.is_empty() {
+                Err("no stretch of time is given".into())
+            } else {
+                Ok(r)
+            }
+        })
+}
+
 fn whole_numbers(v: &Value) -> Option<Vec<usize>> {
     v.as_array()?
         .iter()
         .map(|n| n.as_u64().map(|n| n as usize))
         .collect()
-}
-
-/// `talk_short.mp4` for `talk.mov`.
-pub fn output_for(input: &str, edit: &Edit) -> String {
-    let suffix = match edit.frame_name() {
-        "9:16" => "short".to_string(),
-        f => f.replace(':', "x"),
-    };
-    format!("{}_{suffix}.mp4", splitext_root(input))
 }
 
 #[cfg(test)]
@@ -362,8 +360,9 @@ mod tests {
         assert_eq!(Edit::default().to_json(), json!({}));
         let e = Edit {
             keep: Some(vec![1, 2, 5]),
-            cut: vec![(3, 4)],
-            fix: BTreeMap::from([(7, "FFmpeg".to_string())]),
+            only: vec![(60.0, 120.5)],
+            cut: vec![(3.25, 4.0)],
+            fix: vec![(7.1, "FFmpeg".to_string())],
             title: Some("Three things".into()),
             frame: Some("1:1".into()),
             look_at: vec![(1.0, 2.5, 0.3)],
@@ -390,13 +389,24 @@ mod tests {
             keep: Some(vec![1, 9]),
             ..Edit::default()
         };
-        assert!(e.check(8, 50).unwrap_err().contains("1 to 8"));
+        assert!(e.check(8).unwrap_err().contains("1 to 8"));
+        assert!(Edit::default().check(0).is_ok());
         let e = Edit {
-            fix: BTreeMap::from([(50, "x".to_string())]),
+            cut: vec![(5.0, 4.0)],
             ..Edit::default()
         };
-        assert!(e.check(8, 50).is_err());
-        assert!(Edit::default().check(0, 0).is_ok());
+        assert!(e.check(8).is_err());
+    }
+
+    #[test]
+    fn stretches_of_time_are_read_as_people_write_them() {
+        assert_eq!(
+            ranges("1:00-2:00, 95.5-99,1:00:00-1:00:01.5").unwrap(),
+            [(60.0, 120.0), (95.5, 99.0), (3600.0, 3601.5)]
+        );
+        for wrong in ["", "12", "5-4", "a-b", "-3", "1:2:3:4-9", "1e999-2"] {
+            assert!(ranges(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]
@@ -406,7 +416,5 @@ mod tests {
             ..Edit::default()
         };
         assert_eq!((e.size(), e.most()), ((1080, 1080), 140.0));
-        assert_eq!(output_for("a/talk.mov", &e), "a/talk_1x1.mp4");
-        assert_eq!(output_for("talk.mov", &Edit::default()), "talk_short.mp4");
     }
 }

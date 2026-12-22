@@ -21,10 +21,19 @@ fn ffmpeg() -> Vec<String> {
     .to_vec()
 }
 
-/// The whole first sound track as the ear hears it: 16 kHz, one channel, starting at the file's
-/// own zero.
-pub fn for_the_ear(path: &str) -> Vec<f32> {
+/// The first sound track as the ear hears it: 16 kHz, one channel, starting at the file's own zero.
+/// `within`: from and to in seconds, and it starts there.
+pub fn for_the_ear(path: &str, within: Option<(f64, f64)>) -> Vec<f32> {
     let mut cmd = ffmpeg();
+    if let Some((from, to)) = within {
+        let part = [
+            "-ss",
+            &format!("{from:.3}"),
+            "-t",
+            &format!("{:.3}", to - from),
+        ];
+        cmd.extend(part.map(String::from));
+    }
     cmd.extend(
         [
             "-i",

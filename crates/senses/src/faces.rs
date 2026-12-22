@@ -8,37 +8,13 @@ use rten::{Model, NodeId, ValueOrView};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
 
+pub use editing::facts::Face;
+
 static MODEL: &[u8] = include_bytes!("../assets/faces/yunet-2023mar.onnx");
 /// The longer side of the picture the model is given. A face is found from about 1/60 of it.
 pub const LONG_SIDE: usize = 640;
 /// Below this score the model is guessing (a ball, a clock).
 const LEAST_SCORE: f32 = 0.7;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Face {
-    pub score: f32,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    /// Right eye, left eye, nose, right and left corner of the mouth.
-    pub marks: [(f32, f32); 5],
-}
-
-impl Face {
-    pub fn cx(&self) -> f32 {
-        self.x + self.w / 2.0
-    }
-    pub fn cy(&self) -> f32 {
-        self.y + self.h / 2.0
-    }
-    pub fn overlap(&self, o: &Face) -> f32 {
-        let w = (self.x + self.w).min(o.x + o.w) - self.x.max(o.x);
-        let h = (self.y + self.h).min(o.y + o.h) - self.y.max(o.y);
-        let both = w.max(0.0) * h.max(0.0);
-        both / (self.w * self.h + o.w * o.h - both).max(1e-9)
-    }
-}
 
 pub struct Finder {
     model: Model,

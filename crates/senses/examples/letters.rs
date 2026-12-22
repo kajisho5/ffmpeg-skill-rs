@@ -9,7 +9,7 @@ fn main() {
     let folder = std::env::var("FONTS").unwrap_or_default();
     let mut l = Letters::new(&a[3], &[folder.as_str()]);
     eprintln!("fonts {:.1?}", t.elapsed());
-    let cjk = senses::breaks::unspaced(&a[3]);
+    let cjk = editing::breaks::unspaced(&a[3]);
     let size = on.width() as f32 * if cjk { 0.068 } else { 0.072 };
     let mut s = Style::caption(size);
     if let Some(f) = a.get(7) {
@@ -21,7 +21,7 @@ fn main() {
     let mut n = 0;
     for (i, text) in a[4].split('|').enumerate() {
         let words = if cjk {
-            senses::breaks::pieces(text, &a[3])
+            editing::breaks::pieces(text, &a[3])
         } else {
             text.split_inclusive(' ').map(String::from).collect()
         };

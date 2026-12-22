@@ -2,8 +2,8 @@
 //! leaves the breath a listener expects (longer between sentences than inside one), and never takes
 //! the first or last sound of a word.
 
-use crate::voice;
-use crate::whisper::Word;
+use crate::facts::Word;
+use crate::speaking;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
@@ -46,7 +46,7 @@ pub fn speech(pcm: &[f32], chances: &[f32], words: &[Word]) -> Vec<(f64, f64)> {
     if level.is_empty() {
         return vec![];
     }
-    let mut spans = voice::spans(chances, 0.15, 0.06);
+    let mut spans = speaking::spans(chances, 0.15, 0.06);
     // a word the detector missed (a whisper, a laugh) is still a word
     for w in words
         .iter()
@@ -256,7 +256,7 @@ pub fn moved_near(t: f64, kept: &[(f64, f64)]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice::STEP;
+    use crate::speaking::STEP;
 
     fn word(text: &str, start: f64, end: f64) -> Word {
         Word {

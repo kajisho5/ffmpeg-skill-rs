@@ -79,3 +79,18 @@ Everything in the last column of the first table, and: reasons for the commonest
 (`input_missing`, `no_video_stream`, `no_audio_stream`, `asr_engine_missing`), `status` in `probe`,
 `side_files` in `caption`, `look`'s document over MCP, `--lang` on `overlay`, `platform` in a
 project, the version in a saved plan, and a list of ranges read from a file by `cut --segments`.
+
+## The review page
+
+| 4.x | 5.0 |
+|---|---|
+| a page that shows a finished file and takes notes, to be handed to an agent | an editor: the words are listed while the program still listens, and striking one cuts the picture |
+| a change is seen after the agent has made the file again | seen at once over the source: the program's own planner answers in 0.2 ms inside the page, 12 ms from the program for a source of seven minutes |
+| a note in prose, up to a page of JSON | one line: `ffmpeg-skill make short talk.mp4 --edit '{"cut":[[4.03,4.22]]}'` |
+| needs an agent to do anything | "Make it" runs the job from the page: no agent, no tokens |
+| captions drawn by the browser, near what they will be | the very pictures the clip will have, when the program serves the page |
+| the page needs its video beside it | `--page` writes one file with the planner, the letters and a small copy of the video in it: it works from a phone, and can be sent to somebody who has nothing installed |
+
+What an edit names it names by time, not by number: a word belongs to the stretch its middle lies in
+and is never cut in two. So an edit made in the page holds when only a part of the source is listened
+to again, or with another speech model.

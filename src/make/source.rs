@@ -1,5 +1,6 @@
 //! The file a job works on.
 
+use editing::facts::Clip;
 use ffskill::analysis::display_size;
 use ffskill::decision::fps_value;
 use ffskill::probe::{Role, probe};
@@ -9,12 +10,15 @@ use serde_json::Value;
 pub struct Source {
     pub path: String,
     pub meta: Value,
-    /// The size it is shown at, in square pixels.
-    pub shown: (i64, i64),
-    /// The frame rate to deliver, as a fraction.
-    pub rate: (u32, u32),
-    pub seconds: f64,
+    pub clip: Clip,
     pub sound: bool,
+}
+
+impl std::ops::Deref for Source {
+    type Target = Clip;
+    fn deref(&self) -> &Clip {
+        &self.clip
+    }
 }
 
 impl Source {
@@ -38,22 +42,14 @@ impl Source {
         let (rate, sound) = (rate_of(v), !meta["audio"].is_null());
         Source {
             path: path.into(),
-            shown,
-            rate,
-            seconds,
+            clip: Clip {
+                shown,
+                rate,
+                seconds,
+            },
             sound,
             meta,
         }
-    }
-
-    pub fn frame(&self, t: f64) -> u64 {
-        (t * self.rate.0 as f64 / self.rate.1 as f64)
-            .round()
-            .max(0.0) as u64
-    }
-
-    pub fn time(&self, frame: u64) -> f64 {
-        frame as f64 * self.rate.1 as f64 / self.rate.0 as f64
     }
 }
 

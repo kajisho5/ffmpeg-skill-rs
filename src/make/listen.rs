@@ -1,9 +1,9 @@
 //! Who said what, and when: from the caller's own cue file, or heard by the program itself with a
 //! speech model that was fetched once (`ffmpeg-skill setup speech`).
 
+use editing::breaks;
 use ffskill::captions::{parse_srt, strip_markup, whisper_word_timings};
 use ffskill::state::{die_hint, info};
-use senses::breaks;
 use senses::whisper::{FILES, Listener, Word};
 use std::path::{Path, PathBuf};
 

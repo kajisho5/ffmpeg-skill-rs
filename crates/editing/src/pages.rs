@@ -3,8 +3,8 @@
 //! belongs to the next one, and its two lines are about as long as each other.
 
 use crate::breaks;
+use crate::facts::Word;
 use crate::pace::ends_sentence;
-use crate::whisper::Word;
 
 /// What is lit up together: a word, or in a language without spaces a phrase.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,5 +1,6 @@
 //! pace MODEL_FOLDER FILE.f32: the words, the detector's stretches, the edges, what is kept.
-use senses::{pace, voice, whisper::Listener};
+use editing::pace;
+use senses::{voice, whisper::Listener};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let raw = std::fs::read(&a[2]).unwrap();

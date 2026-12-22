@@ -5,9 +5,10 @@
 //! two and silence, which makes whisper invent sentences, is never listened to. Every window stands
 //! alone: a mistake in one is not carried into the next.
 
-use crate::breaks;
 use crate::mel::{COLUMNS, HOP, log_mel};
 use crate::voice;
+use editing::breaks;
+pub use editing::facts::Word;
 use rten::{Model, NodeId, Value, ValueOrView};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
@@ -32,16 +33,6 @@ const LONG_SILENCE: f64 = 4.0;
 const MARGIN: f64 = 0.2;
 /// Tokens one window can hold (whisper's own limit is 224).
 const MOST_TOKENS: usize = 220;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Word {
-    /// As it is read: `there,` with its mark, without a space.
-    pub text: String,
-    pub start: f64,
-    pub end: f64,
-    /// How sure the model was, 0 to 1.
-    pub sure: f32,
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct Heard {
@@ -212,6 +203,32 @@ fn windows(chances: &[f32], seconds: f64) -> Vec<(f64, f64)> {
                 (out[i].1 + MARGIN).min(after.max(out[i].1)),
             )
         })
+        .collect()
+}
+
+/// Seconds of voice without a word that are worth a second question; an "um" is shorter.
+const SKIPPED: f64 = 0.7;
+
+/// The stretches of `from..to` in which somebody certainly speaks and no word was written down.
+fn skipped(speaking: &[bool], words: &[Word], from: f64, to: f64) -> Vec<(f64, f64)> {
+    let step = voice::STEP as f64 / RATE;
+    // from, to, and the seconds of voice in between
+    let mut out: Vec<(f64, f64, f64)> = vec![];
+    let voiced = speaking.iter().enumerate().filter(|(_, v)| **v);
+    for t in voiced.map(|(i, _)| (i as f64 + 0.5) * step) {
+        let told = |w: &Word| w.start - 0.25 < t && t < w.end + 0.25;
+        if t < from || t > to || words.iter().any(told) {
+            continue;
+        }
+        let between = |a: f64| words.iter().any(|w| a < w.start && w.start < t);
+        match out.last_mut() {
+            Some(s) if t - s.1 < 2.0 && !between(s.1) => (s.1, s.2) = (t, s.2 + step),
+            _ => out.push((t, t, step)),
+        }
+    }
+    out.retain(|s| s.2 >= SKIPPED);
+    out.iter()
+        .map(|s| ((s.0 - MARGIN).max(from), (s.1 + MARGIN).min(to)))
         .collect()
 }
 
@@ -583,7 +600,7 @@ impl Listener {
             ),
             None => None,
         };
-        for (from, to) in parts {
+        let mut hear = |from: f64, to: f64| -> Result<Vec<Word>, String> {
             let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());
             let part = &pcm[sample(from)..sample(to)];
             let sound = self.encode(part)?;
@@ -606,13 +623,30 @@ impl Listener {
                 })
                 .collect();
             let tokens = self.decode(&sound, lang, &voiced)?;
-            for mut w in self.words(&tokens, &heard.language) {
+            let mut words = self.words(&tokens, &heard.language);
+            for w in &mut words {
                 w.start += from;
                 w.end = (w.end + from).min(to);
-                heard.words.push(w);
             }
-            told(to, &heard.words);
+            Ok(words)
+        };
+        let mut all: Vec<Word> = vec![];
+        for (from, to) in parts {
+            let mut words = hear(from, to)?;
+            // the model sometimes passes over a sentence or two: what it said nothing about, although
+            // somebody speaks, it is asked about on its own
+            for (a, b) in skipped(&speaking, &words, from, to) {
+                let more = hear(a, b)?;
+                let at = words
+                    .iter()
+                    .position(|w| w.start >= a)
+                    .unwrap_or(words.len());
+                words.splice(at..at, more);
+            }
+            all.extend(words);
+            told(to, &all);
         }
+        heard.words = all;
         for i in 1..heard.words.len() {
             let before = heard.words[i - 1].start;
             let w = &mut heard.words[i];
@@ -767,5 +801,24 @@ mod tests {
         let m = view(200, &[(0, 30), (30, 68), (68, 135), (135, 169), (169, 170)]);
         let s = place(&m, 5, &voiced);
         assert_eq!(s, [(0, 30), (60, 75), (122, 135), (135, 169), (169, 170)]);
+    }
+
+    #[test]
+    fn a_sentence_the_model_passed_over_is_found() {
+        let step = voice::STEP as f64 / RATE;
+        let spoken =
+            |t: f64| (1.0..3.0).contains(&t) || (5.0..7.0).contains(&t) || (8.0..8.3).contains(&t);
+        let speaking: Vec<bool> = (0..320).map(|i| spoken((i as f64 + 0.5) * step)).collect();
+        let word = |start: f64, end: f64| Word {
+            text: "w".into(),
+            start,
+            end,
+            sure: 1.0,
+        };
+        let s = skipped(&speaking, &[word(1.0, 2.0), word(2.1, 2.9)], 0.0, 10.0);
+        // the second stretch whole; the short sound after it belongs to it, being so near
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert!(s[0].0 < 5.0 && s[0].1 > 7.0, "{s:?}");
+        assert!(skipped(&speaking, &[word(1.0, 2.9), word(5.1, 6.9)], 0.0, 10.0).is_empty());
     }
 }

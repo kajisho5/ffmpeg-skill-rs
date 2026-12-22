@@ -14,77 +14,16 @@ use tiny_skia::{
 };
 use unicode_script::Script;
 
-static OWN_FACE: &[u8] = include_bytes!("../assets/fonts/Inter-ExtraBold.ttf");
-/// The family of the face the program carries.
-pub const OWN: &str = "Inter";
+pub use editing::style::{Ink, Measure, OWN, Style};
 
-/// A colour and how solid it is, 0 to 1.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Ink(pub u8, pub u8, pub u8, pub f32);
-
-impl Ink {
-    pub const WHITE: Ink = Ink(255, 255, 255, 1.0);
-    pub const BLACK: Ink = Ink(0, 0, 0, 1.0);
-    pub const NONE: Ink = Ink(0, 0, 0, 0.0);
-
-    /// `#rrggbb` or `rrggbb`.
-    pub fn hex(text: &str) -> Option<Ink> {
-        let t = text.trim().trim_start_matches('#');
-        if t.len() != 6 || !t.is_ascii() {
-            return None;
-        }
-        let part = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok();
-        Some(Ink(part(0)?, part(2)?, part(4)?, 1.0))
-    }
-
-    pub fn at(self, solid: f32) -> Ink {
-        Ink(self.0, self.1, self.2, self.3 * solid)
-    }
-
-    fn paint(self) -> Paint<'static> {
-        let mut p = Paint::default();
-        let a = (self.3.clamp(0.0, 1.0) * 255.0).round() as u8;
-        p.set_color_rgba8(self.0, self.1, self.2, a);
-        p.anti_alias = true;
-        p
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Style {
-    /// A family by name; [`OWN`] is always there.
-    pub family: String,
-    pub weight: u16,
-    /// The height of the letters' box in pixels.
-    pub size: f32,
-    /// Between letters, in parts of the size.
-    pub spacing: f32,
-    pub ink: Ink,
-    /// The outline: how far it reaches outside the letter, in pixels.
-    pub edge: f32,
-    pub edge_ink: Ink,
-    /// The shadow: how far down, how soft.
-    pub drop: f32,
-    pub soft: f32,
-    pub drop_ink: Ink,
-}
-
-impl Style {
-    /// White with a dark edge and a soft shadow: readable over anything.
-    pub fn caption(size: f32) -> Style {
-        Style {
-            family: OWN.into(),
-            weight: 800,
-            size,
-            spacing: -0.01,
-            ink: Ink::WHITE,
-            edge: size * 0.07,
-            edge_ink: Ink(12, 12, 14, 1.0),
-            drop: size * 0.05,
-            soft: size * 0.14,
-            drop_ink: Ink(0, 0, 0, 0.55),
-        }
-    }
+/// The face the program carries, for whoever draws letters elsewhere.
+pub static OWN_FACE: &[u8] = include_bytes!("../assets/fonts/Inter-ExtraBold.ttf");
+fn paint(ink: Ink) -> Paint<'static> {
+    let mut p = Paint::default();
+    let a = (ink.3.clamp(0.0, 1.0) * 255.0).round() as u8;
+    p.set_color_rgba8(ink.0, ink.1, ink.2, a);
+    p.anti_alias = true;
+    p
 }
 
 struct Glyph {
@@ -331,11 +270,6 @@ impl Letters {
         line
     }
 
-    /// The width `text` takes.
-    pub fn width(&mut self, text: &str, style: &Style) -> f32 {
-        self.line(&[text], style).width
-    }
-
     /// The outlines of the glyphs `keep` picks, moved to where the line is drawn.
     fn outlines(
         &mut self,
@@ -384,7 +318,7 @@ impl Letters {
         if let Some(all) = self.outlines(line, x, y, |_| true) {
             if style.drop_ink.3 > 0.0 && (style.soft > 0.0 || style.drop != 0.0) {
                 let mut shade = |c: &mut Pixmap, t: Transform| {
-                    let p = Ink::BLACK.paint();
+                    let p = paint(Ink::BLACK);
                     c.fill_path(&all, &p, FillRule::Winding, t, None);
                     if style.edge > 0.0 {
                         c.stroke_path(&all, &p, &edge, t, None);
@@ -396,7 +330,7 @@ impl Letters {
             if style.edge > 0.0 && style.edge_ink.3 > 0.0 {
                 on.stroke_path(
                     &all,
-                    &style.edge_ink.paint(),
+                    &paint(style.edge_ink),
                     &edge,
                     Transform::identity(),
                     None,
@@ -414,7 +348,7 @@ impl Letters {
             if let Some(p) = self.outlines(line, x, y, |w| ink(w) == colour) {
                 on.fill_path(
                     &p,
-                    &colour.paint(),
+                    &paint(colour),
                     FillRule::Winding,
                     Transform::identity(),
                     None,
@@ -555,11 +489,17 @@ pub fn plate(on: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, radius: f32, ink: 
     if let Some(p) = p.finish() {
         on.fill_path(
             &p,
-            &ink.paint(),
+            &paint(ink),
             FillRule::Winding,
             Transform::identity(),
             None,
         );
+    }
+}
+
+impl Measure for Letters {
+    fn width(&mut self, text: &str, style: &Style) -> f32 {
+        self.line(&[text], style).width
     }
 }
 

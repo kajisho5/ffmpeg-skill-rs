@@ -5,18 +5,20 @@
 use super::cache::{Cache, short as few};
 use super::captions;
 use super::checks::Condition;
-use super::edit::{self, Edit};
-use super::facts::{self, Ask, Heard};
-use super::plan::{self, Plan};
+use super::facts::{self, Ask};
 use super::server::{Answer, Asked, Server};
 use super::source::Source;
+use editing::edit::Edit;
+use editing::facts::{Heard, Seen};
+use editing::plan::{self, Plan};
 use ffskill::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse};
-use ffskill::see::Seen;
+use ffskill::signals;
 use ffskill::state::{die, die_hint, st};
 use senses::letters::Letters;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 const PAGE: &str = include_str!("page.html");
 
@@ -29,74 +31,12 @@ fn about(src: &Source, h: Option<&Heard>, seen: &Seen, levels: &[u8]) -> Value {
     let name = Path::new(&src.path)
         .file_name()
         .map_or(src.path.clone(), |n| n.to_string_lossy().into());
-    let pair = |p: &(f64, f64)| json!([few(p.0), few(p.1)]);
-    let face = |f: &senses::faces::Face| -> Value {
-        [f.x, f.y, f.w, f.h]
-            .iter()
-            .map(|v| json!((*v as f64 * 1e3).round() / 1e3))
-            .collect()
-    };
-    let mut v = json!({
-        "name": name,
-        "path": src.path,
-        "seconds": few(src.seconds),
-        "size": [src.shown.0, src.shown.1],
-        "rate": [src.rate.0, src.rate.1],
-        "sound": src.sound,
-        "cuts": seen.cuts.iter().map(|c| few(*c)).collect::<Vec<_>>(),
-        "faces": seen.looks.iter().map(|l| json!([few(l.t), l.faces.iter().map(face).collect::<Vec<_>>()])).collect::<Vec<_>>(),
-        "levels": levels,
-        "places": edit::PLACES.iter().map(|p| json!([p.0, p.1, p.2])).collect::<Vec<_>>(),
-        "frames": edit::FRAMES.iter().map(|f| json!([f.0, f.1.0, f.1.1])).collect::<Vec<_>>(),
-        "styles": edit::STYLES,
-    });
-    if let Some(h) = h {
-        v["words"] = h
-            .words
-            .iter()
-            .map(|w| json!([w.text, few(w.start), few(w.end), few(w.sure as f64)]))
-            .collect();
-        v["sentences"] = h.sentences.iter().map(|s| json!([s.from, s.to])).collect();
-        v["speech"] = h.speech.iter().map(pair).collect();
-        v["language"] = json!(h.language);
-        v["from"] = json!(h.from);
-        v["known"] = json!(h.known);
-        v["unspaced"] = json!(senses::breaks::unspaced(&h.language));
-    }
+    let mut v = editing::page::about(src, h, seen);
+    v["name"] = json!(name);
+    v["path"] = json!(src.path);
+    v["sound"] = json!(src.sound);
+    v["levels"] = json!(levels);
     v
-}
-
-/// A plan as the page draws it.
-fn drawn(p: &Plan, e: &Edit) -> Value {
-    let pair = |p: &(f64, f64)| json!([few(p.0), few(p.1)]);
-    let unit = |u: &senses::pages::Unit| json!([u.text, few(u.start), few(u.end)]);
-    let page = |p: &senses::pages::Page| {
-        let lines: Vec<Vec<Value>> = p
-            .lines
-            .iter()
-            .map(|l| l.iter().map(unit).collect())
-            .collect();
-        json!([few(p.start), few(p.end), lines])
-    };
-    let part = |v: f64| json!((v * 1e5).round() / 1e5);
-    let (bw, bh) = captions::band(&p.frame, &p.look);
-    json!({
-        "seconds": few(p.seconds()),
-        "most": e.most(),
-        "frame": [p.frame.width, p.frame.height],
-        "frames": p.frame.frames,
-        "kept": p.kept.iter().map(pair).collect::<Vec<_>>(),
-        "across": p.window.across,
-        "part": part(p.window.part),
-        "moves": p.window.path.moves.iter().map(|m| json!([m.from, m.to, part(m.x0), part(m.x1)])).collect::<Vec<_>>(),
-        "looks": [p.window.path.with_face, p.window.path.in_frame],
-        "pages": p.pages.iter().map(page).collect::<Vec<_>>(),
-        "band": [bw, bh],
-        "safe": [e.safe().top, e.safe().bottom, e.safe().left, e.safe().right],
-        "size": p.look.style.size,
-        "captions_top": captions::top(&p.frame, bh, p.captions_at),
-        "title": p.title.as_ref().map(|t| json!({"at": few(t.at), "seconds": few(p.frame.seconds(t.frames)), "height": t.height()})),
-    })
 }
 
 /// How loud each 1/20 s is, 0 to 99, for the timeline.
@@ -104,7 +44,7 @@ fn levels(src: &Source) -> Vec<u8> {
     if !src.sound {
         return vec![];
     }
-    super::sound::for_the_ear(&src.path)
+    super::sound::for_the_ear(&src.path, None)
         .chunks(800)
         .map(|c| {
             let top = c.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-5);
@@ -122,10 +62,35 @@ fn inline(v: &Value) -> String {
         .replace(['\u{2028}', '\u{2029}'], " ")
 }
 
-/// The page with what it is to show put in.
-fn html(data: &Value) -> String {
+/// The page with what it is to show put in. `film`: a small copy of the source, as base64.
+fn html(data: &Value, film: &str) -> String {
     PAGE.replacen("/*DATA*/null", &inline(data), 1)
+        .replacen("/*FILM*/", film, 1)
 }
+
+/// Bytes as text a page can hold.
+fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            let sign = SIGNS[(n >> (18 - 6 * i)) as usize & 63] as char;
+            out.push(if i <= c.len() { sign } else { '=' });
+        }
+    }
+    out
+}
+
+fn packed(bytes: &[u8]) -> String {
+    base64(&miniz_oxide::deflate::compress_to_vec(bytes, 8))
+}
+
+/// The planner for the page's browser; empty when this copy of the program was built without it.
+static PLANNER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/in-page.wasm"));
 
 pub struct Facts<'a> {
     pub src: &'a Source,
@@ -139,14 +104,12 @@ pub struct Facts<'a> {
 fn link(path: &str, folder: &Path) -> String {
     let full = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
     let home = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let slashes = |p: &Path| p.to_string_lossy().replace('\\', "/");
     let (text, start) = match full.strip_prefix(&home) {
-        Ok(near) => (near.to_string_lossy().replace('\\', "/"), String::new()),
+        Ok(near) => (slashes(near), ""),
         Err(_) => (
-            full.to_string_lossy()
-                .replace('\\', "/")
-                .trim_start_matches('/')
-                .to_string(),
-            "file:///".into(),
+            slashes(&full).trim_start_matches('/').to_string(),
+            "file:///",
         ),
     };
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~/:".contains(&b);
@@ -163,26 +126,88 @@ fn link(path: &str, folder: &Path) -> String {
     format!("{start}{coded}")
 }
 
-/// Write the page as one file beside the clip.
+/// The longest source whose copy goes into the page, and the most bytes that copy may have.
+const FILM_SECONDS: f64 = 300.0;
+const FILM_BYTES: f64 = 10e6;
+
+/// A small copy of the source to look at inside the page, as base64. Empty: the source is too long
+/// for that, and the page links to it instead.
+fn film(src: &Source) -> String {
+    if src.seconds > FILM_SECONDS {
+        return String::new();
+    }
+    let work = ffskill::runner::make_temp_dir("page-");
+    let out = format!("{work}/film.mp4");
+    let sound = 64e3;
+    let picture = (FILM_BYTES * 8.0 / src.seconds - sound).min(900e3) as u64;
+    let args = [
+        "-v",
+        "error",
+        "-nostdin",
+        "-y",
+        "-i",
+        &src.path,
+        "-map",
+        "0:V:0",
+        "-map",
+        "0:a:0?",
+        "-vf",
+        "scale=w='if(gt(iw,ih),-2,min(iw,480))':h='if(gt(iw,ih),min(ih,480),-2)':flags=fast_bilinear,format=yuv420p",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-g",
+        "24",
+        "-b:v",
+        &picture.to_string(),
+        "-maxrate",
+        &(picture * 3 / 2).to_string(),
+        "-bufsize",
+        &(picture * 2).to_string(),
+        "-c:a",
+        "aac",
+        "-b:a",
+        "64k",
+        "-ac",
+        "1",
+        "-movflags",
+        "+faststart",
+        &out,
+    ];
+    let ran = std::process::Command::new(ffskill::runner::require_tool("ffmpeg"))
+        .args(args)
+        .output();
+    let text = match ran {
+        Ok(o) if o.status.success() => std::fs::read(&out).map(|b| base64(&b)).unwrap_or_default(),
+        _ => String::new(),
+    };
+    ffskill::runner::remove_temp_dir(&work);
+    text
+}
+
+/// Write the page as one file: everything it needs is in it, so it can be sent to somebody else, who
+/// edits in it and sends back a line of text.
 pub fn write(f: &Facts, output: &str, conditions: &[Condition], name: &str) {
-    let folder = Path::new(name).parent().map_or(PathBuf::from("."), |p| {
-        if p.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            p.to_path_buf()
-        }
-    });
-    let data = json!({
+    let folder = Path::new(name)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or(PathBuf::from("."), Path::to_path_buf);
+    let film = film(f.src);
+    let mut data = json!({
         "live": false,
         "source": link(&f.src.path, &folder),
         "made": link(output, &folder),
-        "command": format!("ffmpeg-skill make short {}", ffskill::py::shell_quote(&f.src.path)),
         "about": about(f.src, Some(f.h), f.seen, &levels(f.src)),
         "edit": f.e.to_json(),
-        "plan": drawn(f.plan, f.e),
+        "plan": editing::page::drawn(f.plan, f.e),
         "conditions": conditions.iter().map(Condition::to_json).collect::<Vec<_>>(),
     });
-    if let Err(e) = std::fs::write(name, html(&data)) {
+    if !PLANNER.is_empty() {
+        data["planner"] = json!(packed(PLANNER));
+        data["font"] = json!(packed(senses::letters::OWN_FACE));
+    }
+    if let Err(e) = std::fs::write(name, html(&data, &film)) {
         die(format!("could not write {name}: {e}"));
     }
 }
@@ -200,6 +225,20 @@ struct Job {
     output: Option<String>,
 }
 
+/// A plan the page may ask the letters of.
+struct Asking {
+    id: u64,
+    plan: Plan,
+    room: f64,
+}
+
+struct Copy {
+    /// The file it is of, when that was written, and the kind of copy.
+    of: String,
+    /// Its own file, or why there is none; None while it is being made.
+    file: Option<Result<String, String>>,
+}
+
 struct Session {
     src: Source,
     ask: Ask,
@@ -213,12 +252,11 @@ struct Session {
     levels: Mutex<Vec<u8>>,
     letters: Mutex<Option<Letters>>,
     /// The last few plans, for the letters the page asks for.
-    plans: Mutex<Vec<(u64, Arc<(Plan, f64)>)>>,
+    plans: Mutex<Vec<Arc<Asking>>>,
     count: Mutex<u64>,
     job: Mutex<Job>,
-    /// Copies of the source and of what was made, for a browser that cannot play those: what each is
-    /// of, and its file when it is there.
-    copies: Mutex<Vec<(String, Option<Result<String, String>>)>>,
+    /// Copies of the source and of what was made, for a browser that cannot play those.
+    copies: Mutex<Vec<Copy>>,
     work: String,
     made: Mutex<Vec<String>>,
 }
@@ -230,10 +268,10 @@ impl Session {
             s.spawn(|| *held(&self.levels) = levels(&self.src));
             s.spawn(|| {
                 let h = facts::heard(&self.src, &self.ask, &self.cache, |to, words| {
-                    let language = senses::breaks::script_of(words.last().map_or("", |w| &w.text));
+                    let language = editing::breaks::script_of(words.last().map_or("", |w| &w.text));
                     *held(&self.hearing) = (
                         to / self.src.seconds.max(0.1),
-                        senses::sentences::text(words, language),
+                        editing::sentences::text(words, language),
                     );
                 });
                 *held(&self.letters) = Some(Letters::new(&h.language, &[]));
@@ -288,12 +326,12 @@ impl Session {
         let v: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
         let e = Edit::from_json(&v)?;
         let h = held(&self.heard).clone().ok_or("still listening")?;
-        e.check(h.sentences.len(), h.words.len())?;
+        e.check(h.sentences.len())?;
         let seen = held(&self.seen).0.clone();
         let mut letters = held(&self.letters);
         let letters = letters.as_mut().ok_or("still listening")?;
-        let p = plan::plan(&self.src, &h, &seen, &e, letters);
-        let mut answer = drawn(&p, &e);
+        let p = plan::plan(&self.src, &h, &seen, &e, letters)?;
+        let mut answer = editing::page::drawn(&p, &e);
         let id = {
             let mut n = held(&self.count);
             *n += 1;
@@ -301,7 +339,8 @@ impl Session {
         };
         answer["id"] = json!(id);
         let mut plans = held(&self.plans);
-        plans.push((id, Arc::new((p, plan::room(&e.safe())))));
+        let room = plan::room(&e.safe());
+        plans.push(Arc::new(Asking { id, plan: p, room }));
         if plans.len() > 6 {
             plans.remove(0);
         }
@@ -314,12 +353,12 @@ impl Session {
     fn letters(&self, path: &str) -> Option<Vec<u8>> {
         let parts: Vec<&str> = path.trim_end_matches(".png").split('/').collect();
         let id: u64 = parts.first()?.parse().ok()?;
-        let p = held(&self.plans).iter().find(|p| p.0 == id)?.1.clone();
-        let (plan, room) = (&p.0, p.1);
+        let p = Arc::clone(held(&self.plans).iter().find(|p| p.id == id)?);
+        let (plan, room) = (&p.plan, p.room);
         let mut letters = held(&self.letters);
         let letters = letters.as_mut()?;
         let picture = if parts.get(1) == Some(&"title") {
-            plan.title.as_ref()?.picture(letters)
+            captions::title_picture(plan.title.as_ref()?, letters)
         } else {
             let page = plan.pages.get(parts.get(1)?.parse::<usize>().ok()?)?;
             let set = captions::set(page, &plan.frame, &plan.look, room, letters);
@@ -330,7 +369,7 @@ impl Session {
 
     /// Where the next clip goes: the usual name, or a numbered one where that is somebody else's.
     fn next_output(&self, e: &Edit) -> String {
-        let plain = edit::output_for(&self.src.path, e);
+        let plain = super::output_for(&self.src.path, e);
         let ours = held(&self.made);
         let free = |p: &str| ours.iter().any(|m| m == p) || !Path::new(p).exists();
         let stem = ffskill::captions::splitext_root(&plain);
@@ -482,15 +521,18 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let name = format!("{of}|{written:?}|{kind}");
         let mut copies = held(&self.copies);
-        if let Some(i) = copies.iter().position(|c| c.0 == name) {
-            return match &copies[i].1 {
+        if let Some(i) = copies.iter().position(|c| c.of == name) {
+            return match &copies[i].file {
                 None => Ok(json!({})),
                 Some(Ok(_)) => Ok(json!({"url": format!("copy/{i}")})),
                 Some(Err(e)) => Err(e.clone()),
             };
         }
         let i = copies.len();
-        copies.push((name, None));
+        copies.push(Copy {
+            of: name,
+            file: None,
+        });
         drop(copies);
         let me = Arc::clone(self);
         std::thread::spawn(move || {
@@ -542,29 +584,29 @@ impl Session {
                 Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
                 Err(e) => Err(e.to_string()),
             };
-            held(&me.copies)[i].1 = Some(made);
+            held(&me.copies)[i].file = Some(made);
         });
         Ok(json!({}))
     }
 
     /// The page is closed for good: say what came of it, and end.
-    fn done(&self) -> Value {
+    fn end(&self) -> ! {
+        // a clip on its way is finished first; Ctrl-C reaches the job as well, and it stops
+        while held(&self.job).running {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let made = held(&self.made).last().cloned();
-        let doc =
-            json!({"status": "completed", "output": made, "edit": held(&self.edit).to_json()});
-        let work = self.work.clone();
-        std::thread::spawn(move || {
-            // the page still gets its answer
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            match (st().json, &made) {
-                (true, _) => println!("{doc}"),
-                (_, Some(m)) => println!("{m}"),
-                _ => eprintln!("nothing was made"),
-            }
-            ffskill::runner::remove_temp_dir(&work);
-            std::process::exit(0);
-        });
-        json!({})
+        let edit = held(&self.edit).to_json();
+        match (st().json, &made) {
+            (true, _) => println!(
+                "{}",
+                json!({"status": "completed", "output": made, "edit": edit})
+            ),
+            (_, Some(m)) => println!("{m}"),
+            _ => eprintln!("nothing was made"),
+        }
+        ffskill::state::remove_temp_dirs();
+        std::process::exit(0);
     }
 
     fn save(&self, body: &[u8]) -> Result<Value, String> {
@@ -585,13 +627,13 @@ impl Session {
         };
         let made = || held(&self.made).last().cloned();
         match (asked.method.as_str(), asked.path.as_str()) {
-            ("GET", "/") => Answer::Page(html(&json!({"live": true}))),
+            ("GET", "/") => Answer::Page(html(&json!({"live": true}), "")),
             ("GET", "/state") => Answer::Json(self.state().to_string()),
             ("GET" | "HEAD", "/source") => Answer::File(self.src.path.clone()),
             ("GET" | "HEAD", p) if p.starts_with("/copy/") => {
                 let i: usize = p[6..].parse().unwrap_or(usize::MAX);
-                match held(&self.copies).get(i) {
-                    Some((_, Some(Ok(f)))) => Answer::File(f.clone()),
+                match held(&self.copies).get(i).and_then(|c| c.file.clone()) {
+                    Some(Ok(f)) => Answer::File(f),
                     _ => Answer::Missing("no such copy".into()),
                 }
             }
@@ -610,7 +652,15 @@ impl Session {
             ("POST", "/make") => or_error(self.make(&asked.body)),
             ("POST", "/save") => or_error(self.save(&asked.body)),
             ("POST", "/copy") => or_error(self.copy(&asked.body)),
-            ("POST", "/done") => Answer::Json(self.done().to_string()),
+            ("POST", "/done") => {
+                let me = Arc::clone(self);
+                std::thread::spawn(move || {
+                    // the page still gets its answer
+                    std::thread::sleep(Duration::from_millis(300));
+                    me.end();
+                });
+                Answer::Json("{}".into())
+            }
             _ => Answer::Missing("there is nothing here".into()),
         }
     }
@@ -732,6 +782,7 @@ pub fn main() {
             file: text("captions"),
             language: text("language"),
             model: text("model"),
+            within: None,
         },
         src,
         edit: Mutex::new(e),
@@ -767,5 +818,14 @@ pub fn main() {
     }
     let me = Arc::clone(&session);
     std::thread::spawn(move || me.find_out());
+    // Ctrl-C is how somebody who looks at the terminal ends it
+    signals::install();
+    let me = Arc::clone(&session);
+    std::thread::spawn(move || {
+        while signals::pending() == 0 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        me.end();
+    });
     server.run(move |asked| session.answer(asked));
 }

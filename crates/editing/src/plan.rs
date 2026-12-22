@@ -1,19 +1,15 @@
 //! From what is so and what is wanted to what will be done, down to the frame. Nothing is read or
 //! written here, so a plan costs a moment: the review page asks for one after every press.
 
-use super::captions::{self, Frame};
-use super::edit::Edit;
-use super::facts::Heard;
-use super::source::Source;
-use ffskill::platforms::Safe;
-use ffskill::see::Seen;
-use senses::breaks;
-use senses::camera::{self, Path, Shot};
-use senses::faces::Face;
-use senses::letters::Letters;
-use senses::pace::{self, Pace, Part};
-use senses::pages::Page;
-use senses::whisper::Word;
+use crate::breaks;
+use crate::camera::{self, Path, Shot};
+use crate::captions::{self, Frame};
+use crate::edit::Edit;
+use crate::facts::{Clip, Face, Heard, Look, Seen, Word};
+use crate::pace::{self, Pace, Part};
+use crate::pages::Page;
+use crate::places::Safe;
+use crate::style::Measure;
 
 pub struct Plan {
     pub frame: Frame,
@@ -46,8 +42,9 @@ impl Plan {
     }
 }
 
-/// The stretches of the source an edit keeps, before they are put on whole frames.
-pub fn kept(src: &Source, h: &Heard, e: &Edit) -> Vec<(f64, f64)> {
+/// The stretches of the source an edit keeps, before they are put on whole frames. None at all when
+/// everything was taken out.
+pub fn kept(src: &Clip, h: &Heard, e: &Edit) -> Vec<(f64, f64)> {
     let plain = Pace::default();
     let pace = if e.pauses {
         Pace {
@@ -58,20 +55,87 @@ pub fn kept(src: &Source, h: &Heard, e: &Edit) -> Vec<(f64, f64)> {
         plain
     };
     let chosen = chosen(h, e);
-    if chosen.iter().all(|c| *c) {
-        return if h.speech.is_empty() || e.pauses {
+    if !h.words.is_empty() && !chosen.contains(&true) {
+        return vec![];
+    }
+    let said = if !chosen.contains(&false) {
+        if h.speech.is_empty() || e.pauses {
             vec![(0.0, src.seconds)]
         } else {
             pace::keep(&h.speech, &h.words, src.seconds, &pace)
-        };
+        }
+    } else {
+        pace::keep_parts(
+            &h.speech,
+            &h.words,
+            src.seconds,
+            &pace,
+            &parts(&chosen, &h.words, src.seconds),
+        )
+    };
+    let staying: Vec<&Word> = h
+        .words
+        .iter()
+        .zip(&chosen)
+        .filter(|(_, c)| **c)
+        .map(|(w, _)| w)
+        .collect();
+    in_time(said, &staying, e)
+}
+
+/// What the edit says about time, where no word tells it already. An edge never cuts into a word that
+/// stays.
+fn in_time(said: Vec<(f64, f64)>, staying: &[&Word], e: &Edit) -> Vec<(f64, f64)> {
+    /// The breath a word has before and after it.
+    const BEFORE: f64 = 0.15;
+    const AFTER: f64 = 0.25;
+    let mut out = said;
+    if !e.only.is_empty() {
+        let mut only: Vec<(f64, f64)> = e
+            .only
+            .iter()
+            .map(|(a, b)| {
+                let first = staying.iter().find(|w| w.end > *a);
+                let last = staying.iter().rfind(|w| w.start < *b);
+                (
+                    first
+                        .filter(|w| w.start < a + BEFORE)
+                        .map_or(*a, |w| w.start - BEFORE),
+                    last.filter(|w| w.end > b - AFTER)
+                        .map_or(*b, |w| w.end + AFTER),
+                )
+            })
+            .collect();
+        only.sort_by(|x, y| x.0.total_cmp(&y.0));
+        out = only
+            .iter()
+            .flat_map(|o| {
+                out.iter()
+                    .map(|k| (k.0.max(o.0), k.1.min(o.1)))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
     }
-    pace::keep_parts(
-        &h.speech,
-        &h.words,
-        src.seconds,
-        &pace,
-        &parts(&chosen, &h.words, src.seconds),
-    )
+    for (a, b) in &e.cut {
+        let within = |t: f64| staying.iter().find(|w| w.start < t && t < w.end);
+        let (a, b) = (
+            within(*a).map_or(*a, |w| w.end),
+            within(*b).map_or(*b, |w| w.start),
+        );
+        out = out
+            .into_iter()
+            .flat_map(|k| [(k.0, k.1.min(a)), (k.0.max(b), k.1)])
+            .collect();
+    }
+    // where two stretches of `only` lie over each other a moment is still shown once
+    let mut once: Vec<(f64, f64)> = vec![];
+    for k in out.into_iter().filter(|k| k.1 - k.0 > 0.01) {
+        match once.last_mut() {
+            Some(l) if k.0 <= l.1 => l.1 = l.1.max(k.1),
+            _ => once.push(k),
+        }
+    }
+    once
 }
 
 /// Which words stay.
@@ -82,10 +146,21 @@ pub fn chosen(h: &Heard, e: &Edit) -> Vec<bool> {
             stays[s.from..s.to].fill(true);
         }
     }
-    for (a, b) in &e.cut {
-        stays[*a..=*b].fill(false);
+    let within = |all: &[(f64, f64)], w: &Word| {
+        let middle = (w.start + w.end) / 2.0;
+        all.iter().any(|r| r.0 <= middle && middle < r.1)
+    };
+    for (stay, w) in stays.iter_mut().zip(&h.words) {
+        *stay &= (e.only.is_empty() || within(&e.only, w)) && !within(&e.cut, w);
     }
     stays
+}
+
+/// The word an edit's correction is for: the one said at that moment, or right beside it.
+fn at(words: &[Word], t: f64) -> Option<usize> {
+    let far = |w: &Word| (w.start - t).max(t - w.end).max(0.0);
+    let near = (0..words.len()).min_by(|a, b| far(&words[*a]).total_cmp(&far(&words[*b])))?;
+    (far(&words[near]) < 0.3).then_some(near)
 }
 
 /// Every run of words that stay as a part of the sound.
@@ -124,7 +199,7 @@ fn parts(stays: &[bool], words: &[Word], seconds: f64) -> Vec<Part> {
 }
 
 /// To whole frames; two that touch become one.
-fn whole(src: &Source, kept: &[(f64, f64)]) -> Vec<(u64, u64)> {
+fn whole(src: &Clip, kept: &[(f64, f64)]) -> Vec<(u64, u64)> {
     let last = src.frame(src.seconds).max(1);
     let mut out: Vec<(u64, u64)> = vec![];
     for (from, to) in kept {
@@ -134,9 +209,6 @@ fn whole(src: &Source, kept: &[(f64, f64)]) -> Vec<(u64, u64)> {
             _ if y > x => out.push((x, y)),
             _ => {}
         }
-    }
-    if out.is_empty() {
-        out.push((0, last));
     }
     out
 }
@@ -155,7 +227,7 @@ fn along(f: &Face, across: bool) -> Face {
     }
 }
 
-fn shots(src: &Source, pieces: &[(u64, u64)], seen: &Seen, e: &Edit, across: bool) -> Vec<Shot> {
+fn shots(src: &Clip, pieces: &[(u64, u64)], seen: &Seen, e: &Edit, across: bool) -> Vec<Shot> {
     let mut out = vec![];
     let mut before = 0;
     let cuts: Vec<u64> = seen.cuts.iter().map(|t| src.frame(*t)).collect();
@@ -175,9 +247,7 @@ fn shots(src: &Source, pieces: &[(u64, u64)], seen: &Seen, e: &Edit, across: boo
         edges.dedup();
         for w in edges.windows(2) {
             let (a, b) = (w[0], w[1]);
-            let faces = |l: &ffskill::see::Look| {
-                l.faces.iter().map(|f| along(f, across)).collect::<Vec<_>>()
-            };
+            let faces = |l: &Look| l.faces.iter().map(|f| along(f, across)).collect::<Vec<_>>();
             let mut looks: Vec<(u64, Vec<Face>)> = seen
                 .looks
                 .iter()
@@ -260,8 +330,18 @@ pub fn room(safe: &Safe) -> f64 {
     1.0 - 2.0 * safe.left.max(safe.right)
 }
 
-pub fn plan(src: &Source, h: &Heard, seen: &Seen, e: &Edit, letters: &mut Letters) -> Plan {
+/// The plan, or why there is none.
+pub fn plan(
+    src: &Clip,
+    h: &Heard,
+    seen: &Seen,
+    e: &Edit,
+    letters: &mut impl Measure,
+) -> Result<Plan, String> {
     let pieces = whole(src, &kept(src, h, e));
+    if pieces.is_empty() {
+        return Err("nothing is left of the video".into());
+    }
     let kept: Vec<(f64, f64)> = pieces
         .iter()
         .map(|p| (src.time(p.0), src.time(p.1)))
@@ -301,6 +381,11 @@ pub fn plan(src: &Source, h: &Heard, seen: &Seen, e: &Edit, letters: &mut Letter
 
     // the words on the finished clip's clock, as they should be written
     let stays = chosen(h, e);
+    let right: Vec<(usize, &String)> = e
+        .fix
+        .iter()
+        .filter_map(|(t, text)| Some((at(&h.words, *t)?, text)))
+        .collect();
     let words: Vec<Word> = h
         .words
         .iter()
@@ -312,7 +397,8 @@ pub fn plan(src: &Source, h: &Heard, seen: &Seen, e: &Edit, letters: &mut Letter
                     .any(|k| x.start < k.1 && k.0 < x.end.max(x.start + 0.01))
         })
         .filter_map(|(i, x)| {
-            let text = e.fix.get(&i).cloned().unwrap_or_else(|| x.text.clone());
+            let fixed = right.iter().rfind(|f| f.0 == i).map(|f| f.1.clone());
+            let text = fixed.unwrap_or_else(|| x.text.clone());
             (!text.trim().is_empty()).then(|| Word {
                 text,
                 start: pace::moved_near(x.start, &kept),
@@ -366,7 +452,7 @@ pub fn plan(src: &Source, h: &Heard, seen: &Seen, e: &Edit, letters: &mut Letter
             });
             title
         });
-    Plan {
+    Ok(Plan {
         frame,
         pieces,
         kept,
@@ -376,5 +462,94 @@ pub fn plan(src: &Source, h: &Heard, seen: &Seen, e: &Edit, letters: &mut Letter
         look,
         captions_at,
         title,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A word every half second, 0.4 s long, over `seconds`.
+    fn talk(seconds: f64) -> (Clip, Heard) {
+        let words: Vec<Word> = (0..(seconds * 2.0) as usize)
+            .map(|i| Word {
+                text: format!("w{i}"),
+                start: i as f64 * 0.5,
+                end: i as f64 * 0.5 + 0.4,
+                sure: 1.0,
+            })
+            .collect();
+        let clip = Clip {
+            shown: (1920, 1080),
+            rate: (25, 1),
+            seconds,
+        };
+        let speech = vec![(0.0, seconds)];
+        (
+            clip,
+            Heard::new(words, speech, "en".into(), String::new(), true),
+        )
+    }
+
+    fn near(a: &[(f64, f64)], b: &[(f64, f64)]) -> bool {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(x, y)| (x.0 - y.0).abs() < 0.3 && (x.1 - y.1).abs() < 0.3)
+    }
+
+    #[test]
+    fn time_that_is_named_is_kept_or_taken_out_without_cutting_a_word() {
+        let (clip, h) = talk(60.0);
+        let edit = |only: &[(f64, f64)], cut: &[(f64, f64)]| Edit {
+            only: only.to_vec(),
+            cut: cut.to_vec(),
+            ..Edit::default()
+        };
+        for (e, want) in [
+            (edit(&[(10.2, 20.3)], &[]), vec![(10.0, 20.4)]),
+            (edit(&[], &[(10.0, 20.0)]), vec![(0.0, 10.0), (20.0, 60.0)]),
+            (
+                edit(&[(5.0, 30.0)], &[(10.0, 20.0)]),
+                vec![(5.0, 10.0), (20.0, 30.0)],
+            ),
+            // the same moment asked for twice is shown once
+            (edit(&[(5.0, 9.0), (7.0, 12.0)], &[]), vec![(5.0, 12.0)]),
+            (edit(&[], &[(0.0, 60.0)]), vec![]),
+        ] {
+            let k = kept(&clip, &h, &e);
+            assert!(near(&k, &want), "{:?} {:?} gave {k:?}", e.only, e.cut);
+            for (w, stays) in h.words.iter().zip(chosen(&h, &e)) {
+                let all = k.iter().any(|k| k.0 <= w.start && w.end <= k.1);
+                let none = k
+                    .iter()
+                    .all(|k| w.end <= k.0 + 0.16 || k.1 - 0.26 <= w.start);
+                assert!(
+                    if stays { all } else { none },
+                    "{} is cut in two: {k:?}",
+                    w.text
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_video_without_words_is_cut_by_time_alone() {
+        let (clip, _) = talk(60.0);
+        let h = Heard::new(vec![], vec![], String::new(), String::new(), false);
+        let e = Edit {
+            only: vec![(12.0, 30.0)],
+            cut: vec![(14.0, 15.5)],
+            ..Edit::default()
+        };
+        assert_eq!(kept(&clip, &h, &e), [(12.0, 14.0), (15.5, 30.0)]);
+    }
+
+    #[test]
+    fn a_correction_finds_its_word_by_the_moment() {
+        let (_, h) = talk(5.0);
+        assert_eq!(at(&h.words, 1.2), Some(2));
+        assert_eq!(at(&h.words, 1.45), Some(2));
+        assert_eq!(at(&h.words, 9.0), None);
     }
 }
