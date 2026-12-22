@@ -46,6 +46,7 @@ RENDER_FIXTURES = [
 # text files a project names: written like a fixture, when it is named
 TEXTS = {
     "cues.txt": "0-0.8 Hello there\n1-1.8 Second cue\n",
+    "accent.txt": "0-0.8 Caf\u00e9\n",
     "subs.srt": "1\n00:00:00,000 --> 00:00:00,900\nHello <i>there</i>\n\n2\n00:00:01,000 --> 00:00:01,800\nTwo\n",
     "chapters.txt": "0:00 Intro\n0:01 Main\n",
     "brand.json": '{"logo": "logo.png", "logo_scale": 30, "logo_position": "bottom-left", "safe_margin": 6, '
@@ -484,7 +485,7 @@ PLAN_CASES = [
 RENDER_REFUSED = [
     (P(_CUT), _RUN + ["--hw"]),
     (P(_CUT, snap={"to": "beats"}), _RUN),
-    (P(captions={"text": "Caf\u00e9"}), _RUN),
+    (P(captions={"text": "accent.txt"}), _RUN),
     (P(_CUT, overlays=[{"text": "\u3053"}], export=_X_EX), _RUN),
     (P(graphics=[{"template": "title", "title": "\u2014"}], export=_X_EX), _RUN),
     (P([{"src": "tone.wav"}], audiogram={"background": "black", "title": "Hi"}), _RUN),
