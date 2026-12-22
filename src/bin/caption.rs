@@ -393,12 +393,17 @@ fn glue_negative_offset() {
     }
     if out != argv {
         let exe = std::env::current_exe().unwrap_or_else(|_| "caption".into());
-        let code = std::process::Command::new(exe)
-            .args(&out)
-            .status()
-            .map(|s| s.code().unwrap_or(1))
-            .unwrap_or(1);
-        std::process::exit(code);
+        let mut again = std::process::Command::new(exe);
+        again.args(&out);
+        // in this process: a signal then reaches the run itself
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let _ = again.exec();
+            std::process::exit(1);
+        }
+        #[cfg(not(unix))]
+        std::process::exit(again.status().ok().and_then(|s| s.code()).unwrap_or(1));
     }
 }
 
@@ -2006,56 +2011,6 @@ struct Claims {
     claimed: Vec<(String, String)>,
 }
 
-/// refuse_existing_outputs(paths): every existing file named together.
-fn refuse_existing_outputs(paths: &[String]) {
-    let mut existing: Vec<String> = vec![];
-    let mut facts: Vec<Value> = vec![];
-    for output in paths {
-        if output.is_empty() {
-            continue;
-        }
-        let real = realpath(output);
-        let Ok(m) = std::fs::metadata(output) else {
-            continue;
-        };
-        if !m.is_file() || st().written.contains(&real) {
-            continue;
-        }
-        let ident = ffskill::runner::file_identity(output).unwrap_or(json!({}));
-        if !existing.contains(output) {
-            existing.push(output.clone());
-            facts.push(json!({"path": output, "resolved": real, "size": ident["size"], "mtime_ns": ident["mtime_ns"]}));
-        }
-    }
-    if existing.is_empty() || st().overwrite {
-        return;
-    }
-    let hint = Some("pass --overwrite, or choose another -o path".to_string());
-    if existing.len() == 1 {
-        refuse(
-            "input",
-            "output_exists",
-            format!(
-                "refusing to overwrite existing output {}: pass --overwrite to replace it, or choose another -o path",
-                repr(&existing[0])
-            ),
-            hint,
-            json!({"outputs": facts}),
-        );
-    }
-    let names: Vec<String> = existing.iter().map(|p| repr(p)).collect();
-    refuse(
-        "input",
-        "output_exists",
-        format!(
-            "refusing to overwrite existing outputs {}: pass --overwrite to replace them, or choose another -o path",
-            names.join(", ")
-        ),
-        hint,
-        json!({"outputs": facts}),
-    );
-}
-
 impl Claims {
     fn claim(&mut self, items: &[(String, &str)], side_inputs: &[String]) {
         let mut todo: Vec<String> = vec![];
@@ -2094,7 +2049,7 @@ impl Claims {
                 _ => {}
             }
         }
-        refuse_existing_outputs(&todo);
+        ffskill::runner::refuse_existing_outputs(&todo);
         let inputs: Vec<&str> = side_inputs.iter().map(String::as_str).collect();
         for p in &todo {
             guard_sidecar(p, &inputs, &[]);

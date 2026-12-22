@@ -196,17 +196,22 @@ pub fn py_text(value: &Value) -> String {
 
 /// A child that met a mode this port does not have: the run is refused the same way, exit 2.
 pub fn refuse_unported_child(tool: &str, name: &str, code: i32, stderr: &str) {
+    if let Some(what) = unported_child(name, code, stderr) {
+        not_ported(tool, &what);
+    }
+}
+
+/// What a child that exited 2 said this port does not have, None when it said nothing of the kind.
+pub fn unported_child(name: &str, code: i32, stderr: &str) -> Option<String> {
     if code != 2 {
-        return;
+        return None;
     }
-    let tail = " is not ported to Rust yet";
-    for line in stderr.lines() {
-        if let Some(what) = line.strip_suffix(tail) {
-            let what = what.split_once(": error: ").map_or(what, |(_, w)| w);
-            let what = what.strip_prefix(&format!("{name}: ")).unwrap_or(what);
-            not_ported(tool, &format!("{name}: {what}"));
-        }
-    }
+    let what = stderr
+        .lines()
+        .find_map(|l| l.strip_suffix(" is not ported to Rust yet"))?;
+    let what = what.split_once(": error: ").map_or(what, |(_, w)| w);
+    let what = what.strip_prefix(&format!("{name}: ")).unwrap_or(what);
+    Some(format!("{name}: {what}"))
 }
 
 fn command_complete(line: &str) -> bool {

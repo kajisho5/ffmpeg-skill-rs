@@ -5,12 +5,15 @@
 //! PCM and its RMS envelope, a picture decoded to small grey frames, scdet's scene cuts, and the
 //! guards of a side file a tool writes itself (guard_sidecar, write_sidecar).
 
+use crate::bounds::{
+    as_file, refuse_changed_output, refuse_input_outside, refuse_output_outside, remember,
+};
 use crate::decision::truthy;
 use crate::probe::{Role, fraction, probe};
 use crate::py::{cmdline, repr};
 use crate::runner::{
-    Output, capture_plain, check_existing_output, check_output_path, fail, guard_input_names,
-    limit_for, realpath, refuse_url_media, require_tool, same_file, timed_out,
+    Lock, Output, capture_plain, check_output_path, fail, guard_input_names, limit_for, realpath,
+    refuse_existing_outputs, refuse_url_media, require_tool, same_file, sibling_temp, timed_out,
 };
 use crate::state::{die_hint, parse_py_float, record_skip, refuse, st};
 use serde_json::{Value, json};
@@ -571,6 +574,10 @@ pub fn guard_sidecar(path: &str, inputs: &[&str], siblings: &[&str]) {
         }
     }
     check_output_path(&[path.to_string()]);
+    if path != "/dev/null" {
+        // "-" and "pipe:1" are files of that name here, not ffmpeg's stdout
+        refuse_output_outside(&as_file(path));
+    }
     let real = realpath(path);
     for inp in inputs.iter().filter(|i| !i.is_empty()) {
         if same_file(inp, path) {
@@ -587,19 +594,38 @@ pub fn guard_sidecar(path: &str, inputs: &[&str], siblings: &[&str]) {
             );
         }
     }
-    check_existing_output(&[path.to_string()]);
+    refuse_existing_outputs(&[path.to_string()]);
 }
 
-/// runner.write_sidecar(): the text written, the file counted as this run's own.
+/// runner.write_sidecar(): the text written under the path's output lock, the file counted as this
+/// run's own: an existing one in place, a new one linked into place, so one that appeared since the
+/// output check is not written over.
 pub fn write_sidecar(path: &str, text: &str) {
-    if let Err(e) = crate::os::write_text(path, text) {
-        crate::state::die_with(
-            "output",
-            format!("could not write {path}: {e}"),
-            Default::default(),
-        );
+    {
+        let _lock = Lock::take(path);
+        refuse_changed_output(path, None);
+        let wrote = if Path::new(path).exists() {
+            crate::os::write_text(path, text)
+        } else {
+            let tmp = sibling_temp(path, "side");
+            let done = crate::os::write_text(&tmp, text).and_then(|_| {
+                std::fs::hard_link(&tmp, path).or_else(|_| {
+                    refuse_changed_output(path, Some(&tmp));
+                    std::fs::rename(&tmp, path)
+                })
+            });
+            let _ = std::fs::remove_file(&tmp);
+            done
+        };
+        if let Err(e) = wrote {
+            crate::state::die_with(
+                "output",
+                format!("could not write {path}: {e}"),
+                Default::default(),
+            );
+        }
     }
-    st().written.insert(realpath(path));
+    remember(path);
 }
 
 /// emit.refuse_still(meta, path, why): a still picture where a clip with a length is needed.
@@ -644,6 +670,7 @@ pub fn normalize_text(text: &str) -> String {
 /// runner.read_text_or_die(path, flag): a caller's UTF-8 text file, or a `kind: input` refusal
 /// naming the flag.
 pub fn read_text_or_die(path: &str, flag: &str) -> String {
+    refuse_input_outside(path);
     let p = Path::new(path);
     if p.is_dir() {
         crate::state::die(format!("{flag}: {path} is a directory, not a text file"));

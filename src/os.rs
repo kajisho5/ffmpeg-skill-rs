@@ -29,6 +29,8 @@ pub const SYSTEM: &str = if WINDOWS {
 
 /// os.sep
 pub const SEP: char = if WINDOWS { '\\' } else { '/' };
+/// os.devnull
+pub const DEVNULL: &str = if WINDOWS { "nul" } else { "/dev/null" };
 /// os.pathsep
 pub const LIST_SEP: char = if WINDOWS { ';' } else { ':' };
 

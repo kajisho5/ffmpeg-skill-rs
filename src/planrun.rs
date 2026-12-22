@@ -21,7 +21,7 @@ use std::path::Path;
 const TOOL: &str = "render";
 
 /// The tools ffmpeg-skill has (scripts/*.py) that a plan can name.
-const TOOLS: [&str; 41] = [
+pub const TOOLS: [&str; 41] = [
     "audio",
     "background",
     "batch",
@@ -281,9 +281,6 @@ pub fn execute(plan: &Value, path: &str) -> ! {
         .map(py_text)
         .filter(|a| !(a.starts_with("--json-") && "--json-brief".starts_with(a.as_str())))
         .collect();
-    if tool == "batch" {
-        not_ported(TOOL, "a plan of the batch tool");
-    }
     if tool == "silence" && plan.get("cut_plan").is_some() {
         not_ported(TOOL, "a silence plan with a cut_plan (a pacing profile's)");
     }

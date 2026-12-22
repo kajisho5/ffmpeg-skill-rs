@@ -80,6 +80,13 @@ pub struct State {
     pub stage_verification: Vec<Value>,
     /// what a stage adds to its recipe for render's one-pass render (stage::stage_command)
     pub recipe_extra: Map<String, Value>,
+    /// output path -> (its folder, what was there) at the output check or this run's own write
+    /// (bounds::refuse_changed_output)
+    pub checked: HashMap<String, (String, crate::bounds::Found)>,
+    /// files this run delivered before its last step (the bool: beside the output, not the output),
+    /// and what was at a destination before a child wrote it: what a stopped run keeps
+    pub delivered: Vec<(String, bool)>,
+    pub watched: Option<(String, Option<Value>)>,
 }
 
 impl Default for State {
@@ -127,6 +134,9 @@ impl Default for State {
             smpte_hint: None,
             stage_verification: vec![],
             recipe_extra: Map::new(),
+            checked: HashMap::new(),
+            delivered: vec![],
+            watched: None,
         }
     }
 }
@@ -296,7 +306,16 @@ pub fn merge_collector(doc: &mut Map<String, Value>) {
 
 /// End the run (emit.die): "error: ..." and "hint: ..." on stderr, under --json the failure
 /// document on stdout, exit code 1 unless `opts.code` says otherwise.
-pub fn die_with(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> ! {
+pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
+    let code = say_failure(kind, msg, opts);
+    remove_temp_dirs();
+    crate::runner::release_locks();
+    std::process::exit(code)
+}
+
+/// What die() prints, without ending the run: its exit code (batch goes on after an item whose
+/// project it may not read).
+pub fn say_failure(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> i32 {
     if opts.hint.is_none() && kind == "input" {
         // an hh:mm:ss:ff flag read past a timecoded source's end (#411)
         opts.hint = st().smpte_hint.clone();
@@ -343,9 +362,7 @@ pub fn die_with(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> ! {
         merge_collector(&mut doc);
         println!("{}", pretty(&Value::Object(doc)));
     }
-    remove_temp_dirs();
-    crate::runner::release_locks();
-    std::process::exit(code)
+    code
 }
 
 pub fn die(msg: impl Into<String>) -> ! {

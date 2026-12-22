@@ -12,11 +12,10 @@
 //!
 //! Not ported (refused, exit 2): --hw; a stage in a mode its port refuses (beat snapping, a
 //! character outside printable ASCII in drawn text, an audiogram's title or brand, ...), met by
-//! the dry run a render makes of itself first, before anything is written; a plan of batch, of a
+//! the dry run a render makes of itself first, before anything is written; a plan of a
 //! sequence bound to its frame list, or of silence with a pacing cut_plan; a project that is not
 //! UTF-8 or holds what the JSON reader here cannot (NaN, Infinity, a whole number past 64 bits, a
-//! lone surrogate); a frame side past nine digits; a timeline time past 128-bit fractions. A
-//! render stopped by a signal leaves its work directory and says nothing, as every port here.
+//! lone surrogate); a frame side past nine digits; a timeline time past 128-bit fractions.
 
 use ffskill::analysis::{display_size, guard_sidecar, write_sidecar};
 use ffskill::args::{
@@ -420,7 +419,7 @@ impl Run {
                     info(&format!("→ {script} {stage}: served from --cache"));
                     self.last["cached"] = json!(true);
                     if !st().dry_run {
-                        st().written.insert(realpath(dest));
+                        ffskill::bounds::remember(dest);
                         self.record_own(dest);
                     }
                     return dest.clone();
@@ -460,6 +459,7 @@ impl Run {
         if outside && !st().dry_run {
             let d = dest.clone().unwrap();
             let before = owned_identity(&d);
+            st().watched = Some((d.clone(), before.clone()));
             self.watched = Some((d, before));
         }
         let (code, stdout, stderr) = run_tool_env(name, &cmd, env);
@@ -486,7 +486,7 @@ impl Run {
         if !st().dry_run {
             for p in [Some(&out), dest.as_ref()].into_iter().flatten() {
                 if Path::new(p).is_file() {
-                    st().written.insert(realpath(p));
+                    ffskill::bounds::remember(p);
                 }
             }
             if let Some(d) = &dest {
@@ -494,6 +494,7 @@ impl Run {
             }
         }
         self.watched = None;
+        st().watched = None;
         if let (Some((key, key_args, inputs, files)), Some(dest), Some(stage)) =
             (keyed, &dest, stage)
             && !st().dry_run
@@ -1893,6 +1894,12 @@ fn main() {
     if let Some(log) = val(&a, "audit_log") {
         let _ = AUDIT_LOG.set(ffskill::py::path_join(&cwd(), &log));
     }
+    for written in ["work", "cache", "audit_log"] {
+        // written by this process itself, by its absolute name: "pipe:x" is a file here
+        if let Some(w) = val(&a, written) {
+            ffskill::bounds::refuse_output_outside(&ffskill::bounds::as_file(&w));
+        }
+    }
     let stop = val(&a, "stop_after");
     let stop = stop.as_deref();
     let (init, write_project) = (val(&a, "init"), val(&a, "write_project"));
@@ -2934,6 +2941,7 @@ fn render(
     }
     if !dry {
         run.delivered.push((output.clone(), false));
+        st().delivered.push((output.clone(), false));
     }
     let caption_srt = json!(run.deliver_caption_srt(caption_srt, captioned, &output));
     if stop == Some("export") {
@@ -3290,6 +3298,7 @@ impl Run {
         }
         place_output(&srt, &target);
         self.delivered.push((target.clone(), true));
+        st().delivered.push((target.clone(), true));
         info(&format!("delivered the captions' SRT as {target}"));
         Some(target)
     }

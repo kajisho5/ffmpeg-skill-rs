@@ -737,6 +737,7 @@ fn load_crop_path(path: &str, sw: i64, sh: i64) -> CropPath {
             vec![],
         );
     }
+    ffskill::bounds::refuse_input_outside(path);
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {

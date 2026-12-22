@@ -305,6 +305,11 @@ pub fn parse_opts(tool: &str, opts: &[Opt], positional: bool, required: &[&str])
     )
 }
 
+/// parse() for a parser whose one positional has another name.
+pub fn parse_named(tool: &str, opts: &[Opt], name: &str, required: &[&str]) -> Parsed {
+    parse_inner(tool, opts, 1, name, required)
+}
+
 /// parse() for a parser whose positional `input` may be left out (nargs="?"): "" when it was.
 pub fn parse_optional_input(tool: &str, opts: &[Opt]) -> Parsed {
     parse_inner(tool, opts, 4, "input", &[])
@@ -837,6 +842,7 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
             }
         }
     }
+    crate::signals::install();
 }
 
 /// runner.refuse_unread(): an option given away from its default that this call does not read.

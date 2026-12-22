@@ -1026,6 +1026,7 @@ pub fn whisper_word_timings(srt_path: Option<&str>) -> Vec<Cue> {
         if !std::path::Path::new(&cand).exists() {
             continue;
         }
+        crate::bounds::refuse_input_outside(&cand);
         let Ok(bytes) = std::fs::read(&cand) else {
             continue;
         };

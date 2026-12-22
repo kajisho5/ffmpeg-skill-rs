@@ -1964,6 +1964,7 @@ pub fn concat_list_line(path: &str) -> String {
             json!({"path": path}),
         );
     }
+    crate::bounds::refuse_input_outside(path);
     // the demuxer reads a backslash as an escape: on Windows it is a separator, written `/`
     let path = if crate::os::WINDOWS {
         path.replace('\\', "/")

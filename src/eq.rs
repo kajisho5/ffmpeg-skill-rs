@@ -541,6 +541,7 @@ fn load_file(path: &str, rate: f64) -> (Vec<Map<String, Value>>, Option<Value>, 
 /// runner.read_json(path) for a file Python reads without complaint; anything its error message
 /// would have to be reproduced for is refused as not ported.
 pub fn read_json_file(path: &str, what: &str) -> Value {
+    crate::bounds::refuse_input_outside(path);
     let Ok(bytes) = std::fs::read(path) else {
         not_ported("audio", &format!("{what} that cannot be read"));
     };

@@ -99,7 +99,7 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `join` | 1094 | ported (`--plan`, `--hw` refused): 139 cases |
 | `export` | 1119 | ported (`--plan`, `--hw`, a VideoToolbox line in place of a missing libx264/libx265 refused): 212 cases |
 | `audio` | 1233 | ported (`--plan`, an `--eq-file` or `--gain-envelope` file that cannot be read or is not JSON serde reads refused): 285 cases |
-| `batch` | 1416 | not started |
+| `batch` | 1416 | ported (`--plan`, `--hw`, a step in a mode its own port refuses, a recipe or project that is not UTF-8 or holds `NaN`, `Infinity`, a lone surrogate or a whole number past 64 bits, a project whose clips are neither a list nor null refused before the first item): 382 cases |
 | `cut` | 2227 | partial (`--smart`, `--snap beats`, `--words`/`--word-segments`, `--audition`, `--plan`, `--hw` refused): 231 cases |
 | `caption` | 2239 | ported (`--transcribe`, `--plan`, `--hw`, a burned cue with a character outside printable ASCII, a Vietnamese `--language` on drawn text, a cue time past 1e35 s refused): 264 cases |
-| `render` | 2878 | ported (`--plan`, `--hw`, a stage in a mode its own port refuses, a saved plan of `batch`, of a `sequence` bound to its frames or of `silence` with a pacing cut plan, a project that is not UTF-8 or holds `NaN`, `Infinity`, a lone surrogate or a whole number past 64 bits, a frame side of more than nine digits, a timeline time past 128-bit fractions refused before anything is written): 361 cases |
+| `render` | 2878 | ported (`--plan`, `--hw`, a stage in a mode its own port refuses, a saved plan of a `sequence` bound to its frames or of `silence` with a pacing cut plan, a project that is not UTF-8 or holds `NaN`, `Infinity`, a lone surrogate or a whole number past 64 bits, a frame side of more than nine digits, a timeline time past 128-bit fractions refused before anything is written): 362 cases |

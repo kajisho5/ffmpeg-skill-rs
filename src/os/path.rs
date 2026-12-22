@@ -411,6 +411,15 @@ pub fn getcwd() -> String {
 }
 
 /// os.path.abspath: absolute and normalised, links not followed.
+/// os.path.normcase(p): where case does not tell two names apart, one case of them.
+pub fn normcase(p: &str) -> String {
+    if WINDOWS {
+        p.replace('/', "\\").to_lowercase()
+    } else {
+        p.to_string()
+    }
+}
+
 pub fn abspath(p: &str) -> String {
     let norm = HERE.normpath(p);
     if WINDOWS && let Ok(full) = std::path::absolute(&norm) {
