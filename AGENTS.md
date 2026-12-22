@@ -11,5 +11,9 @@ This is the Rust port of ffmpeg-skill. `PORTING.md` has the rules, the order and
   --tool T`. Compare every tool once before the PR, at most three or four at a time.
 - CI runs FFmpeg 8. Where Python chooses by FFmpeg version, also compare through a PATH wrapper that
   reports that version; a local 6.1 never takes those paths.
+- What differs between Linux, macOS and Windows goes in `src/os.rs`, and so does every path: join, cut
+  and compare paths with its functions (`path_join`, `dirname`, `isabs`, ...), never on `'/'`. A text
+  file Python writes in text mode is written with `os::write_text`. Without the other systems at
+  hand, `cargo check --target x86_64-pc-windows-gnu` and `--target aarch64-apple-darwin` still build.
 - Put code only one tool needs in a module of its own, so ports made in parallel merge cleanly.
 - Before a push: `cargo fmt --check`, `cargo clippy --release -- -D warnings`, `cargo build --release`.

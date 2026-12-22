@@ -27,6 +27,8 @@ pub struct State {
     /// seconds per ffmpeg run, 0 = none
     pub timeout: f64,
     pub codec: Option<String>,
+    /// --no-hw: the CPU encoders were asked for
+    pub no_hw: bool,
     pub commands: Vec<String>,
     pub notes: Vec<String>,
     pub warnings: Vec<Value>,
@@ -53,7 +55,7 @@ pub struct State {
     /// output path -> it was written by a stream copy only
     pub stream_copy_outputs: HashSet<String>,
     pub encoded_media: bool,
-    pub locks: Vec<String>,
+    pub locks: Vec<(String, std::fs::File)>,
     /// how a tool that changed the output's length moved its chapters (declare_time_map)
     pub time_mapped: Option<String>,
     /// (path, body) of a side file a command reads, written when that command runs
@@ -91,6 +93,7 @@ impl Default for State {
             overwrite: false,
             timeout: env_timeout().0,
             codec: None,
+            no_hw: false,
             commands: vec![],
             notes: vec![],
             warnings: vec![],

@@ -16,6 +16,7 @@ use ffskill::decision::{
     video_args_for_source,
 };
 use ffskill::emit::{emit, result_video};
+use ffskill::os::path_child;
 use ffskill::probe::{Role, probe};
 use ffskill::py::{g, path_name, path_str, py_float, py_str, repr};
 use ffskill::runner::{
@@ -286,29 +287,16 @@ fn fnmatch(name: &[char], pat: &[char]) -> bool {
     }
 }
 
-fn join(dir: &str, name: &str) -> String {
-    if dir == "." {
-        name.to_string()
-    } else if dir.ends_with('/') {
-        format!("{dir}{name}")
-    } else {
-        format!("{dir}/{name}")
-    }
-}
-
 /// Path(directory).glob(pattern) on Python 3.11: Err(()) for an unacceptable pattern.
 fn glob(directory: &str, pattern: &str) -> Result<Vec<String>, ()> {
-    if pattern.starts_with('/') {
+    let (anchor, parts) = ffskill::os::HERE.parts(pattern);
+    if !anchor.is_empty() {
         py_crash("NotImplementedError: Non-relative patterns are unsupported");
     }
-    let parts: Vec<&str> = pattern
-        .split('/')
-        .filter(|p| !p.is_empty() && *p != ".")
-        .collect();
     if parts.is_empty() {
         return Err(());
     }
-    if parts.contains(&"**") {
+    if parts.iter().any(|p| p == "**") {
         not_ported(TOOL, "a recursive ** glob");
     }
     let mut paths = vec![path_str(directory)];
@@ -318,7 +306,7 @@ fn glob(directory: &str, pattern: &str) -> Result<Vec<String>, ()> {
         let mut next = vec![];
         for p in &paths {
             if !wild {
-                let child = join(p, part);
+                let child = path_child(p, part);
                 let ok = if last {
                     Path::new(&child).exists()
                 } else {
@@ -332,14 +320,22 @@ fn glob(directory: &str, pattern: &str) -> Result<Vec<String>, ()> {
             let Ok(entries) = std::fs::read_dir(if p.is_empty() { "." } else { p }) else {
                 continue;
             };
-            let pat: Vec<char> = part.chars().collect();
+            // names are matched without case where the system compares them so
+            let folded = |s: &str| -> Vec<char> {
+                if ffskill::os::WINDOWS {
+                    s.to_lowercase().chars().collect()
+                } else {
+                    s.chars().collect()
+                }
+            };
+            let pat = folded(part);
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                let child = join(p, &name);
+                let child = path_child(p, &name);
                 if !last && !Path::new(&child).is_dir() {
                     continue;
                 }
-                if fnmatch(&name.chars().collect::<Vec<_>>(), &pat) {
+                if fnmatch(&folded(&name), &pat) {
                     next.push(child);
                 }
             }
@@ -420,7 +416,7 @@ fn frame_paths(
     let mut frames = vec![];
     let mut i = start;
     loop {
-        let p = join(&dir, &percent(pattern, i)?);
+        let p = path_child(&dir, &percent(pattern, i)?);
         if !Path::new(&p).exists() {
             break;
         }
@@ -478,7 +474,7 @@ fn frames_after(directory: &str, pattern: &str, index: i128) -> Vec<String> {
         let idx = index.to_string();
         let above = num.len() > idx.len() || (num.len() == idx.len() && num > idx);
         if above {
-            found.push((num, join(&path_str(directory), &name)));
+            found.push((num, path_child(&path_str(directory), &name)));
         }
     }
     found.sort_by(|a, b| {
@@ -640,7 +636,7 @@ fn main() {
                 let first = percent(&pattern, start).unwrap_or_default();
                 die(format!(
                     "first frame not found: {} (check --pattern / --start-number)",
-                    path_str(&join(&path_str(&dir), &first))
+                    path_child(&dir, &first)
                 ));
             }
             info(&format!(
@@ -714,9 +710,9 @@ fn main() {
     };
 
     let tmp = make_temp_dir("ffmpeg-skill-sequence-");
-    let list = format!("{tmp}/frames.txt");
+    let list = ffskill::os::path_join(&tmp, "frames.txt");
     let text = concat_list(&resolved, rate);
-    if std::fs::write(&list, text).is_err() {
+    if ffskill::os::write_text(&list, text).is_err() {
         not_ported(TOOL, "a frame list that cannot be written");
     }
     match undecodable_frames(&list, &frames, rate) {

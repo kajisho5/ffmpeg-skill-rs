@@ -1,6 +1,9 @@
 //! Text the way Python writes it: format(x, "g"), repr() of a string and of a float, and the
 //! shell quoting ffmpeg-skill prints its commands with.
 
+pub use crate::os::{
+    path_join, path_name, path_parent, path_stem, path_str, path_suffix, path_with_name,
+};
 pub use crate::py_float;
 
 /// format(x, "g"): six significant digits, trailing zeros dropped, exponent form below 1e-4 and
@@ -130,85 +133,6 @@ pub fn py_str(v: &serde_json::Value) -> String {
             .unwrap_or_else(|| py_float(n.as_f64().unwrap_or(0.0))),
         Value::Bool(b) => if *b { "True" } else { "False" }.into(),
         other => other.to_string(),
-    }
-}
-
-/// The parts of a PurePosixPath: (whether it is absolute, its parts after the root), with empty
-/// and "." parts dropped as pathlib drops them.
-fn path_parts(p: &str) -> (String, Vec<&str>) {
-    let root = if p.starts_with("//") && !p.starts_with("///") {
-        "//"
-    } else if p.starts_with('/') {
-        "/"
-    } else {
-        ""
-    };
-    let parts = p
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    (root.to_string(), parts)
-}
-
-/// str(Path(p)): the path as pathlib normalises it ("." for an empty one).
-pub fn path_str(p: &str) -> String {
-    let (root, parts) = path_parts(p);
-    let joined = parts.join("/");
-    if root.is_empty() && joined.is_empty() {
-        ".".into()
-    } else {
-        format!("{root}{joined}")
-    }
-}
-
-/// Path(p).name
-pub fn path_name(p: &str) -> String {
-    path_parts(p)
-        .1
-        .last()
-        .map(|s| s.to_string())
-        .unwrap_or_default()
-}
-
-/// Path(p).suffix
-pub fn path_suffix(p: &str) -> String {
-    let name = path_name(p);
-    match name.rfind('.') {
-        Some(i) if i > 0 && i < name.len() - 1 => name[i..].to_string(),
-        _ => String::new(),
-    }
-}
-
-/// Path(p).stem
-pub fn path_stem(p: &str) -> String {
-    let name = path_name(p);
-    match name.rfind('.') {
-        Some(i) if i > 0 && i < name.len() - 1 => name[..i].to_string(),
-        _ => name,
-    }
-}
-
-/// str(Path(p).parent)
-pub fn path_parent(p: &str) -> String {
-    let (root, mut parts) = path_parts(p);
-    parts.pop();
-    let joined = parts.join("/");
-    if root.is_empty() && joined.is_empty() {
-        ".".into()
-    } else {
-        format!("{root}{joined}")
-    }
-}
-
-/// os.path.join(a, b) for a relative b.
-pub fn path_join(a: &str, b: &str) -> String {
-    if b.starts_with('/') {
-        return b.to_string();
-    }
-    if a.is_empty() || a.ends_with('/') {
-        format!("{a}{b}")
-    } else {
-        format!("{a}/{b}")
     }
 }
 
@@ -394,20 +318,6 @@ pub fn html_escape(s: &str) -> String {
 
 /// str(Path(p).with_suffix(suffix))
 pub fn path_with_suffix(p: &str, suffix: &str) -> String {
-    let name = path_name(p);
-    let old = path_suffix(p);
-    let new = format!("{}{suffix}", &name[..name.len() - old.len()]);
+    let new = format!("{}{suffix}", path_stem(p));
     path_with_name(p, &new)
-}
-
-/// str(Path(p).with_name(name))
-pub fn path_with_name(p: &str, name: &str) -> String {
-    let parent = path_parent(p);
-    if parent == "." {
-        name.to_string()
-    } else if parent.ends_with('/') {
-        format!("{parent}{name}")
-    } else {
-        format!("{parent}/{name}")
-    }
 }

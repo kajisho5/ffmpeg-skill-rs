@@ -22,6 +22,7 @@ use ffskill::analysis::guard_sidecar;
 use ffskill::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_many};
 use ffskill::decision::truthy;
 use ffskill::emit::emit_none;
+use ffskill::os::path_child;
 use ffskill::probe::{Role, probe};
 use ffskill::py::{path_str, path_with_suffix, py_str, repr};
 use ffskill::round_to;
@@ -92,18 +93,6 @@ fn options() -> Vec<Opt> {
     o
 }
 
-/// str(Path(base) / name)
-fn pjoin(base: &str, name: &str) -> String {
-    let b = path_str(base);
-    if b == "." {
-        path_str(name)
-    } else if b.ends_with('/') {
-        format!("{b}{name}")
-    } else {
-        format!("{b}/{name}")
-    }
-}
-
 fn stem_of(p: &str) -> String {
     ffskill::py::path_stem(p)
 }
@@ -164,17 +153,12 @@ fn walk(root: &str, out: &mut Vec<String>) {
         .collect();
     names.sort();
     for n in names {
-        let p = pjoin(root, &n);
+        let p = path_child(root, &n);
         out.push(p.clone());
         if Path::new(&p).is_dir() {
             walk(&p, out);
         }
     }
-}
-
-/// sorted() of Paths: compared part by part.
-fn path_key(p: &str) -> Vec<String> {
-    path_str(p).split('/').map(String::from).collect()
 }
 
 fn collect(paths: &[String]) -> Vec<String> {
@@ -191,7 +175,7 @@ fn collect(paths: &[String]) -> Vec<String> {
                         && Path::new(x).is_file()
                 })
                 .collect();
-            media.sort_by_key(|a| path_key(a));
+            media.sort_by_key(|a| ffskill::os::path_key(a));
             files.extend(media);
         } else if pp.is_file() {
             files.push(path_str(p));
@@ -482,7 +466,7 @@ fn main() {
         let dur = meta["duration"].as_f64().filter(|d| *d != 0.0);
         let (has_v, has_a) = (truthy(&meta["video"]), truthy(&meta["audio"]));
         let hdr = truthy(&meta["video"]["bt2020_or_hdr"]);
-        let stem = pjoin(&outdir, stem_name);
+        let stem = path_child(&outdir, stem_name);
         let cut = format!("{stem}_cut.mp4");
         let seg_end = dur.map(|d| d.min(seconds)).unwrap_or(seconds);
         let mut plan: Vec<(String, Vec<String>)> = vec![];
@@ -529,7 +513,7 @@ fn main() {
                     fast_arg,
                 ]),
             ));
-            let c = pjoin(&outdir, &format!("{stem_name}_cues.txt"));
+            let c = path_child(&outdir, &format!("{stem_name}_cues.txt"));
             plan.push((
                 "caption".into(),
                 v(&[

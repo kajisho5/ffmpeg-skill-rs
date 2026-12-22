@@ -20,7 +20,7 @@ use ffskill::decision::{
 };
 use ffskill::emit::{emit, emit_none};
 use ffskill::probe::{Role, probe};
-use ffskill::py::{g, path_str, repr, round_int};
+use ffskill::py::{g, repr, round_int};
 use ffskill::runner::{ffmpeg_base, refuse_env, run_ffmpeg};
 use ffskill::state::{
     DieOpts, die, die_with, info, note, parse_py_int, record_fallback, record_skip, st, warn,
@@ -685,12 +685,10 @@ fn main() {
     ]);
 
     let project = write_project.as_ref().map(|_| {
-        let cwd = std::env::current_dir()
-            .map(|d| d.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let cwd = ffskill::os::getcwd();
         let rebase = |v: &str| -> String {
-            if !v.is_empty() && !v.starts_with('/') && !v.contains("://") {
-                path_str(&format!("{cwd}/{v}"))
+            if !v.is_empty() && !ffskill::os::isabs(v) && !v.contains("://") {
+                ffskill::os::path_child(&cwd, v)
             } else {
                 v.to_string()
             }

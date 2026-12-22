@@ -28,6 +28,7 @@ use ffskill::mixing::{
     fraction_of, is_audio_output, measured_level_dbfs, path_denied, round_frac, signatures_match,
     stream_signature,
 };
+use ffskill::os::{dirname, isabs, path_join};
 use ffskill::probe::{Role, probe};
 use ffskill::py::{g, py_str, repr, round_int};
 use ffskill::round_to;
@@ -349,24 +350,17 @@ fn refuse_list_as_output(c: &Call, output: &str) {
 
 /// os.path.join(base, line) for a relative line, the line as it is when absolute.
 fn joined_path(base: &str, line: &str) -> String {
-    if line.starts_with('/') {
+    if isabs(line) {
         line.to_string()
-    } else if base.ends_with('/') {
-        format!("{base}{line}")
     } else {
-        format!("{base}/{line}")
+        path_join(base, line)
     }
 }
 
 /// read_list(path): one segment per line, relative to the list file's own folder.
 fn read_list(path: &str) -> Vec<String> {
     let text = read_text_or_die(path, "--list");
-    let abs = abspath(path);
-    let base = match abs.rfind('/') {
-        Some(0) => "/".to_string(),
-        Some(i) => abs[..i].to_string(),
-        None => String::new(),
-    };
+    let base = dirname(&abspath(path));
     let mut entries = vec![];
     let mut ffconcat = false;
     let py_ws = |c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c);
@@ -2212,13 +2206,13 @@ fn join_copy(c: &Call, metas: &[Value], book: &mut Book) {
         .collect();
     book.place_silent(&durs, 0.0);
     let tmp = make_temp_dir("ffskill_join_");
-    let listfile = format!("{tmp}/list.txt");
+    let listfile = ffskill::os::path_join(&tmp, "list.txt");
     let text: String = c
         .inputs
         .iter()
         .map(|p| concat_list_line(&abspath(p)) + "\n")
         .collect();
-    if std::fs::write(&listfile, text).is_err() {
+    if ffskill::os::write_text(&listfile, text).is_err() {
         ffskill::state::not_ported(TOOL, "a clip list that cannot be written");
     }
     let dry = st().dry_run;

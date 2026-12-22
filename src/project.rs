@@ -6,8 +6,9 @@
 use crate::brand::{brand_caption_style, close_match, load_brand, type_name};
 use crate::decision::truthy;
 use crate::fitting::json_repr;
+use crate::os::{isabs, path_child};
 use crate::platforms::{frame_and_safe, resolve};
-use crate::py::{path_join, path_stem, path_str, repr};
+use crate::py::{path_join, path_stem, repr};
 use crate::runner::{absent_word, abspath, dirname, realpath};
 use crate::stage::py_text;
 use crate::state::{DieOpts, die, die_hint, die_with, parse_py_float, warn};
@@ -442,10 +443,10 @@ pub fn brand_asset_files(path: &str) -> Vec<(&'static str, String)> {
 
 /// `p` when it is absolute, else str(Path(base) / p).
 pub fn under(base: &str, p: &str) -> String {
-    if p.starts_with('/') {
+    if isabs(p) {
         p.to_string()
     } else {
-        path_str(&path_join(base, p))
+        path_child(base, p)
     }
 }
 
@@ -501,7 +502,7 @@ pub fn rebase(proj: &Value, base: &str) -> Value {
         let Some(o) = obj.as_object_mut() else { return };
         if let Some(Value::String(s)) = o.get(key)
             && !s.is_empty()
-            && !s.starts_with('/')
+            && !isabs(s)
             && !s.contains("://")
         {
             let joined = under(base, s);

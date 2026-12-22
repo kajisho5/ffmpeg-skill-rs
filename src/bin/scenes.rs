@@ -764,9 +764,10 @@ fn main() {
                 "scenes_sheet_no_drawtext",
                 vec![],
             );
-            note(
-                "--sheet without timecode stamps: this ffmpeg build has no drawtext filter (this ffmpeg build has no drawtext filter: `python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build)",
-            );
+            note(format!(
+                "--sheet without timecode stamps: this ffmpeg build has no drawtext filter ({})",
+                ffskill::os::filter_missing_hint("drawtext")
+            ));
         }
         let mut stamp = String::new();
         if !no_timecode {

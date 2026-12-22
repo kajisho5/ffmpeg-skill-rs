@@ -5,7 +5,8 @@ A Rust port of [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill)'s tools,
 The Python version is the reference. `tests/compare.py` runs both versions on the same inputs and
 a tool counts as ported only when every case agrees: whether the call succeeds, the error's kind
 when it fails, and the written file's packets, measured length and notes when it succeeds. CI runs
-it against ffmpeg-skill's `main` on every pull request.
+it against a fixed ffmpeg-skill release on every pull request: every case on Linux, a sample on macOS
+and Windows.
 
 | Tool | Ported | Cases agreeing |
 |---|---|---|
@@ -65,8 +66,9 @@ Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw
 `FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,
 `FFMPEG_SKILL_MCP_PROGRESS`, `FFMPEG_SKILL_USAGE_LOG`, an argument with a control character, an
 FFmpeg outside 6.x-9.x or a git build (its untested-build warning), an output lock held by another
-run, and --codec av1 on a build without libsvtav1. SIGINT/SIGTERM handling (`kind: interrupted`) is
-not ported either: a stopped Rust tool ends without a document.
+run, and VideoToolbox in place of a libx264 or libx265 the build lacks (Apple Silicon).
+SIGINT/SIGTERM handling (`kind: interrupted`) is not ported either: a stopped Rust tool ends without
+a document.
 
 x265, and x264 fed a 10-bit picture, are not byte-identical between two runs of the Python version
 itself; those cases (`NONDET` in `tests/compare.py`) compare everything but the file sizes, bitrates

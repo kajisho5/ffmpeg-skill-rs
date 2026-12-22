@@ -31,7 +31,7 @@ fn fp(v: &Value) -> Value {
     match v {
         Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), fp(v))).collect()),
         Value::Array(a) => Value::Array(a.iter().map(fp).collect()),
-        Value::String(s) if s.starts_with('/') && Path::new(s).is_file() => {
+        Value::String(s) if crate::os::isabs(s) && Path::new(s).is_file() => {
             json!(file_key(s).unwrap_or_else(|_| s.clone()))
         }
         // 1 == 1.0 == True, as Python compares them

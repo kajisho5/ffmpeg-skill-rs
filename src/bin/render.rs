@@ -26,6 +26,7 @@ use ffskill::brand::{load_brand, type_name};
 use ffskill::decision::{X264_PRESETS, parse_time, truthy};
 use ffskill::emit::{emit as emit_document, emit_none};
 use ffskill::fitting::{aspect_ratio, frame_size, json_repr};
+use ffskill::os::{SEP, getcwd as cwd};
 use ffskill::planrun;
 use ffskill::platforms::{frame_and_safe, resolve};
 use ffskill::probe::{Role, probe};
@@ -38,7 +39,7 @@ use ffskill::projectdiff::compare_plan;
 use ffskill::py::{
     g, path_name, path_parent, path_stem, path_str, path_suffix, path_with_suffix, repr,
 };
-use ffskill::pyjson::{JsonError, os_error, read_json};
+use ffskill::pyjson::{JsonError, os_call_error, os_error, read_json};
 use ffskill::runner::{
     AUDIO_CODECS, AUDIO_MEDIA_EXT, absent_word, abspath, basename, child_args, dirname, ext_of,
     make_dir_in, make_temp_dir, place_output, realpath, refuse_env, refuse_output_is_input,
@@ -159,12 +160,6 @@ fn guard_side(path: &str, inputs: &[String], siblings: &[&str]) {
     guard_sidecar(path, &inputs, siblings);
 }
 
-fn cwd() -> String {
-    std::env::current_dir()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "/".into())
-}
-
 fn doc_of(stdout: &str) -> Value {
     let t = stdout.trim();
     serde_json::from_str(if t.is_empty() { "{}" } else { t }).unwrap_or(json!({}))
@@ -226,7 +221,7 @@ impl Run {
     fn in_work(&self, path: &str) -> bool {
         self.work
             .as_ref()
-            .is_some_and(|w| realpath(path).starts_with(&format!("{}/", realpath(w))))
+            .is_some_and(|w| realpath(path).starts_with(&format!("{}{SEP}", realpath(w))))
     }
 
     /// emit(), with source_carry measured against the project's one source.
@@ -302,7 +297,7 @@ impl Run {
         {
             self.own_files.insert(real, id);
             let doc = json!({"files": self.own_files});
-            let _ = std::fs::write(
+            let _ = ffskill::os::write_text(
                 self.own_manifest.as_ref().unwrap(),
                 ffskill::indented(&doc, 1),
             );
@@ -2243,7 +2238,7 @@ fn render(
         let at = own_work.clone().unwrap_or(path_parent(&output));
         die(format!(
             "cannot create the work directory {at}: {}",
-            os_error(&e, &at)
+            os_call_error(&e, &at)
         ))
     });
     let mut run = Run::default();
@@ -2322,7 +2317,7 @@ fn render(
                 .map(|t| {
                     let _ = std::fs::remove_dir(t);
                 })
-                .map_err(|e| os_error(&e, &d))
+                .map_err(|e| os_call_error(&e, &d))
         };
         if let Err(e) = ready {
             die_with(
@@ -2959,7 +2954,7 @@ fn render(
     if truthy(ch) {
         let list = if let Value::Array(entries) = ch {
             let path = if dry {
-                format!("{}/chapters.txt", make_temp_dir("ffskill_render_chapters_"))
+                under(&make_temp_dir("ffskill_render_chapters_"), "chapters.txt")
             } else {
                 under(&work, "chapters.txt")
             };
@@ -2967,7 +2962,7 @@ fn render(
                 .iter()
                 .map(|e| format!("{} {}\n", py_text(&e["at"]), py_text(&e["title"])))
                 .collect();
-            if let Err(e) = std::fs::write(&path, text) {
+            if let Err(e) = ffskill::os::write_text(&path, text) {
                 ffskill::state::py_crash(&format!("OSError: {}", os_error(&e, &path)));
             }
             run.cache.content_keyed.push(abspath(&path));

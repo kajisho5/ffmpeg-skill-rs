@@ -100,7 +100,8 @@ def compare_probe(py_tool, rs_tool, work):
 # The re-encoding tools (deinterlace, denoise, proxy) write files, so each case runs in a folder of
 # its own per side. Fixtures are made here by ffmpeg; "@name" in a case copies fixture `name` into
 # the case's folder and passes it by that name. OUT.ext is the output, EXISTS.mp4 a file already at
-# the output, LINK a symlink to the first @fixture, ADIR a folder, EMPTY.mp4 a 0-byte file,
+# the output, LINK a symlink to the first @fixture, ABS:name that name as an absolute path,
+# SUB:name the fixture in the folder sub, ADIR a folder, EMPTY.mp4 a 0-byte file,
 # TEXT.mp4 a text file, LIST.m3u8 a playlist. --json and --overwrite are added unless the case
 # says NOJSON / --no-overwrite (--json-brief replaces --json). NONDET marks a case whose encode the
 # Python version does not reproduce byte for byte on two runs (x265; x264 fed a 10-bit picture):
@@ -129,7 +130,7 @@ WRITE_FIXTURES = [
     ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=1 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
     ("chapters.mp4", "-i sdr.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
     ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
-                       "-flags +ilme+ildct -top 1"),
+                       "-vf setfield=tff -flags +ilme+ildct"),
     ("rotated.mp4", "-display_rotation:v:0 90 -i sdr.mp4 -c copy"),
     ("attach.mkv", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -attach meta.txt -metadata:s:t mimetype=text/plain"),
     ("webm.webm", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v libvpx-vp9 -deadline realtime -cpu-used 8"),
@@ -3209,14 +3210,22 @@ WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten"
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
+def make_media(specs, fx: Path) -> None:
+    """Each (name, ffmpeg options) made in `fx`; every one this FFmpeg cannot make is named at once."""
+    import shlex
+    failed = [name for name, spec in specs
+              if subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx).returncode]
+    if failed:
+        sys.exit(f"this FFmpeg could not make the fixtures {', '.join(failed)}")
+
+
 def make_write_fixtures(fx: Path) -> None:
     import shlex
     fx.mkdir()
     (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Chaptered\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in WRITE_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    make_media(WRITE_FIXTURES, fx)
     # sequence.py's frame folders
     def frames(folder, spec, pattern="f_%04d.png", start=0):
         (fx / folder).mkdir()
@@ -3235,9 +3244,11 @@ def make_write_fixtures(fx: Path) -> None:
     frames("sarframes", "-f lavfi -i testsrc2=s=352x240:r=10:d=0.3 -vf setsar=10/11")
     frames("jpgframes", "-f lavfi -i testsrc2=s=160x120:r=10:d=0.3", "f_%04d.jpg")
     # graphics.py and overlay.py --font-file, caption.py --fonts-dir and a brand's font_file: a font file of the machine's own, copied in
-    for font in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"):
+    for font in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
         if os.path.isfile(font):
             shutil.copy(font, fx / "font.ttf")
+            shutil.copy(font, fx / "フォント.ttf")
             break
 
 
@@ -3250,18 +3261,17 @@ def _normalise(value, d: Path):
     if isinstance(value, list):
         return [_normalise(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<dir>")
+        # by the case's own name too: inside a filter, a repr or a file: URL the path is spelt otherwise
+        value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
         value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
         value = re.sub(r"ffskill-join-\d+", "ffskill-join-<pid>", value)
-        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
-        value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
-        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
-        value = re.sub(r"ffmpeg-skill-measure-[A-Za-z0-9_]+/t_", "ffmpeg-skill-measure-<tmp>/t_", value)
-        value = re.sub(r"/tmp[a-z0-9_]{8}\.txt", "/tmp<tmp>.txt", value)
+        value = re.sub(r"(ffmpeg-skill-(?:text|vidstab|measure)-)[A-Za-z0-9_]+(?=[/\\])", r"\1<tmp>", value)
+        value = re.sub(r"([/\\])chapters-\d+-", r"\1chapters-<pid>-", value)
+        value = re.sub(r"([/\\])tmp[a-z0-9_]{8}\.txt", r"\1tmp<tmp>.txt", value)
         value = re.sub(r"ffskill_croppath_[a-z0-9_]{8}\.cmd", "ffskill_croppath_<tmp>.cmd", value)
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)
-        value = re.sub(r"ffskill_2pass_[a-z0-9_]+/", "ffskill_2pass_<tmp>/", value)
-        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"(ffskill_2pass_|ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"\b[A-Z0-9_]{1,6}~\d+", "<8.3>", value)  # a folder's short name on Windows
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -3370,6 +3380,12 @@ def run_write_case(base, argv, d: Path, fx: Path):
             a = "list.m3u8"
         elif a == "MISSING.mp4":
             a = "missing.mp4"
+        elif a.startswith("ABS:"):
+            a = str(d / a[4:])
+        elif a.startswith("SUB:"):
+            (d / "sub").mkdir(exist_ok=True)
+            shutil.copy(fx / a[4:], d / "sub" / a[4:])
+            a = "sub/" + a[4:]
         cmd.append(a)
     if "NOJSON" not in argv and "--json-brief" not in argv:
         cmd.append("--json")
@@ -3549,18 +3565,51 @@ CAPTION_CASES += [
     ("--gap=-1", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:cues.txt=0-0.8 Hello there", "--text", "cues.txt", "--gap=-1"]),
 ]
 
+# What the systems read differently: a drive letter in a path, in a filter and in a list, a name's
+# case, a program in the working folder, a font drawtext cannot open, a graph too long for a command
+# line. `--every` keeps these whatever it leaves out.
+_LONG_ENV = "WRITE:env.json=" + json.dumps({"interpolation": "linear_db", "points": [
+    {"t": round(0.005 * i, 3), "gain_db": -(i % 7)} for i in range(400)]})
+if os.name != "nt":
+    # not on Windows: there the Python version ends the package manager's shim and then waits for the
+    # ffmpeg it started, so its --timeout only takes effect when that has finished
+    BACKGROUND_CASES.append(("--timeout reached", ["-o", "OUT.mp4", "--duration", "36000", "--timeout", "4"]))
+COMMON_WRITE_CASES.append(("path: in a folder, with / and no -o", ["SUB:sdr.mp4"]))
+ANALYSIS_PATH_CASES = [
+    ("path: in a folder, with /", ["COPYTO:full.mp4:sub/full.mp4", "sub/full.mp4"]),
+    ("path: in a folder, with /, without --json", ["COPYTO:full.mp4:sub/full.mp4", "sub/full.mp4", "NOJSON"]),
+]
+TOOL_WRITE_CASES["proxy"] += [
+    ("path: absolute in and out", ["COPY:sdr.mp4", "ABS:sdr.mp4", "-o", "ABS:out.mp4"]),
+    ("path: ./ and no -o", ["COPY:sdr.mp4", "./sdr.mp4"]),
+    ("path: the input in another case as the output", ["@sdr.mp4", "-o", "SDR.MP4"]),
+    ("path: programs in the working folder", ["WRITE:ffmpeg=x", "WRITE:ffmpeg.exe=x", "WRITE:ffprobe=x", "WRITE:ffprobe.exe=x", "@sdr.mp4", "-o", "OUT.mp4"]),
+    ("path: no such output folder", ["@sdr.mp4", "-o", "ABS:none/out.mp4"]),
+]
+CAPTION_CASES.append(("path: an absolute cue file", _K + [_SRT, "--srt", "ABS:a.srt"]))
+COLOR_CASES.append(("path: an absolute --lut", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:l.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 0.9 0\n1 0.9 0\n0 0 1\n1 0 1\n0 0.9 1\n1 0.9 1\n",
+                                                "--lut", "ABS:l.cube"]))
+GRAPHICS_CASES += [
+    ("path: an absolute --font-file", _G + ["--template", "title", "--title", "Hi", "COPY:font.ttf", "--font-file", "ABS:font.ttf"]),
+    ("path: a font named outside ASCII", _G + ["--template", "title", "--title", "Hi", "COPY:フォント.ttf", "--font-file", "フォント.ttf"]),
+]
+AUDIO_CASES.append(("path: a graph too long for a Windows command", ["@tone.wav", "-o", "OUT.wav", _LONG_ENV, "--gain-envelope", "env.json"]))
+JOIN_CASES.append(("path: an absolute --list, copied", ["COPY:sdr.mp4", "WRITE:l.txt=sdr.mp4\nsdr.mp4\n", "--list", "ABS:l.txt", "--copy", "-o", "OUT.mp4"]))
+SEQUENCE_CASES.append(("path: an absolute --dir", ["COPY:frames", "--dir", "ABS:frames", "--pattern", "F_*.png", "-o", "OUT.mp4"]))
+
 # Tools whose output is not always reproducible from run to run on the CI runner's FFmpeg 8, where
 # FFmpeg 6.1 repeats itself: vidstab gave two different pictures for the same command with one
 # OpenMP thread, and audio's --duck (sidechaincompress fed by a second input) gave different AAC
 # packets once, with the same command and document. A difference there is checked against a
-# second run of each side before it counts.
-REFERENCE_MAY_VARY = {"stabilize", "audio"}
+# second run of each side before it counts. On Windows (FFmpeg 9.1) x264 itself does: the same
+# command wrote other H.264 bytes in 3 of about 500 cases, so there every tool gets the second run.
+REFERENCE_MAY_VARY = set(WRITE_TOOLS) if os.name == "nt" else {"stabilize", "audio"}
 
 
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     if tool == "render":  # projects, not one input: its own fixtures, cases and runner
         import compare_render
-        return compare_render.compare(py_tool, rs_tool, work, py_twice, only)
+        return compare_render.compare(py_tool, rs_tool, work, py_twice, only, EVERY, "render" in REFERENCE_MAY_VARY)
     if tool == "background":
         cases = BACKGROUND_CASES
     elif tool == "insert":
@@ -3595,7 +3644,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
                     and not any(x.startswith(("--rect=", "--wid", "--hei")) for x in a):
                 a = a + extra
             cases.append((n, a))
-    cases = [c for c in cases if only in c[0]]
+    cases = sample([c for c in cases if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):
         results = {}
@@ -3938,6 +3987,8 @@ ANALYSIS_CASES["report"] = [
 ]
 
 ANALYSIS_CASES["verify"] = [
+    ("path: in a folder, with /", ["COPYTO:tone.wav:sub/tone.wav", "sub/tone.wav", "--quick"]),
+    ("path: a folder of files", ["COPYTO:tone.wav:sub/tone.wav", "COPYTO:tone.wav:sub/b/Tone2.wav", "sub/", "--quick", "--report", "OUT.md"]),
     ("a sound file, --quick", ["@tone.wav", "--quick"]),
     ("a sound file, --quick, text", ["@tone.wav", "--quick", "NOJSON"]),
     ("--report", ["@tone.wav", "--quick", "--report", "OUT.md"]),
@@ -4112,13 +4163,11 @@ _FFMPEG_ECHO = re.compile(r"^((?:\[dry-run\] )?\$ )\S*/ffmpeg ")
 
 
 def make_analysis_fixtures(fx: Path) -> None:
-    import shlex
     fx.mkdir()
     (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Episode\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in ANALYSIS_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    make_media(ANALYSIS_FIXTURES, fx)
     # written to a pipe: neither the container nor a stream states its length
     piped = subprocess.run(["ffmpeg", "-v", "error", "-i", "full.mp4", "-c", "copy", "-f", "matroska", "-"], cwd=fx,
                            capture_output=True, check=True).stdout
@@ -4217,7 +4266,7 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         data = p.read_bytes()
         if p.suffix in (".html", ".md"):
             # a report names the folder it was made in (the --after's absolute path)
-            data = data.replace(str(d).encode("utf-8"), b"<dir>")
+            data = data.replace(str(d).encode("utf-8"), b"<dir>").replace(d.name.encode("utf-8"), b"<case>")
             if mask:
                 data = mask(data.decode("utf-8")).encode("utf-8")
         return hashlib.sha256(data).hexdigest()
@@ -4296,8 +4345,8 @@ ANALYSIS_CASES["scenes"] += [
 
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
-    common = [] if tool in ("report", "verify") else ANALYSIS_COMMON  # their own cases
-    cases = [c for c in common + ANALYSIS_CASES[tool] if only in c[0]]
+    common = {"verify": [], "report": ANALYSIS_PATH_CASES}.get(tool, ANALYSIS_COMMON + ANALYSIS_PATH_CASES)  # their own cases
+    cases = sample([c for c in common + ANALYSIS_CASES[tool] if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):
         results = {}
@@ -4325,25 +4374,41 @@ def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice
     return len(cases), failures + refused_bad
 
 
+# --every N: a sample, each Nth case of a tool, for a system whose full run is too long for CI
+EVERY = 1
+
+
+def sample(cases):
+    return [c for i, c in enumerate(cases) if i % EVERY == 0 or c[0].startswith("path: ")]
+
+
+EXE = ".exe" if os.name == "nt" else ""
+
+
 def main() -> int:
+    global EVERY
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
     ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
     ap.add_argument("--tool", choices=["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
     ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
+    ap.add_argument("--every", type=int, default=1, help="run only every Nth case of each writing and analysis tool")
     ap.add_argument("--py-twice", action="store_true",
                     help="run the Python version on both sides of the writing tools' cases: shows the comparison "
                          "itself is deterministic (x264, x265 and the masks)")
     args = ap.parse_args()
+    EVERY = args.every
+    rs = Path(args.rs).resolve()
     tools = ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
     for t in tools:
-        for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t):
+        for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE)):
             if not p.exists():
                 sys.exit(f"not found: {p}")
     work = Path(tempfile.mkdtemp(prefix="ffskill-compare-"))
     total, failures = 0, 0
     if "probe" in tools:
-        n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", Path(args.rs).resolve() / "probe", work)
+        n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", rs / ("probe" + EXE), work)
         total, failures = total + n, failures + f
     writing = [t for t in tools if t in WRITE_TOOLS]
     if writing:
@@ -4351,7 +4416,7 @@ def main() -> int:
         if writing != ["render"]:
             make_write_fixtures(fx)
         for t in writing:
-            n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+            n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE),
                                       work, fx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f
@@ -4360,7 +4425,7 @@ def main() -> int:
         afx = work / "analysis_fixtures"
         make_analysis_fixtures(afx)
         for t in analysis:
-            n, f = compare_analysis_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+            n, f = compare_analysis_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE),
                                          work, afx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f

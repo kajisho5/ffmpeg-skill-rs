@@ -4,12 +4,12 @@
 //! one cache folder serves both: the ports write what those tools write. Beside it, the two other
 //! records render keeps on disk: the --audit-log lines and the fingerprint of a plan's input.
 
+use crate::os::{file_id, mtime_ns};
 use crate::py::{path_name, sha256_hex};
-use crate::pyjson::{dumps_sorted, os_error};
+use crate::pyjson::{dumps_sorted, os_call_error, os_error};
 use crate::state::{record_fallback, st, warn};
 use serde_json::{Map, Value, json};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -57,10 +57,6 @@ pub fn sha1_hex(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
-fn mtime_ns(m: &std::fs::Metadata) -> i128 {
-    m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128
-}
-
 fn ends(path: &str, size: u64, chunk: u64) -> std::io::Result<Vec<u8>> {
     let mut f = std::fs::File::open(path)?;
     let mut data = vec![];
@@ -83,7 +79,8 @@ pub fn file_key(path: &str) -> std::io::Result<String> {
 /// runner.owned_identity(path): {size, mtime_ns, ino, dev} of a regular file.
 pub fn owned_identity(path: &str) -> Option<Value> {
     let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    Some(json!({"size": m.len(), "mtime_ns": mtime_ns(&m) as i64, "ino": m.ino(), "dev": m.dev()}))
+    let (dev, ino) = file_id(path)?;
+    Some(json!({"size": m.len(), "mtime_ns": mtime_ns(&m) as i64, "ino": ino, "dev": dev}))
 }
 
 /// probe.fingerprint(path, complete): {path, size, sha256_head_tail[, sha256_full]}.
@@ -168,15 +165,10 @@ pub fn audit(event: &str, details: Value, default_path: Option<&str>, plan: Opti
     }
     rec["details"] = details;
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut open = std::fs::OpenOptions::new();
-    open.append(true).create(true).mode(0o666);
-    if named.is_none() {
-        open.custom_flags(0o400000); // O_NOFOLLOW: a default path is a hidden name in someone's folder
-    }
-    let wrote = open
-        .open(path)
-        .and_then(|mut f| f.write_all((dumps_sorted(&rec) + "\n").as_bytes()));
+    let line = crate::os::text_mode(&(dumps_sorted(&rec) + "\n"));
+    // a default path is a hidden name in someone's folder: no link is followed there
+    let wrote =
+        crate::os::open_log(path, named.is_some()).and_then(|mut f| f.write_all(line.as_bytes()));
     if let Err(e) = wrote {
         let e = os_error(&e, path);
         warn(
@@ -237,12 +229,13 @@ impl Cache {
             file_key(path)
         };
         got.unwrap_or_else(|e| {
+            // file_key() asks os.stat() first
             let said = st()
                 .warnings
                 .iter()
                 .any(|w| w["code"] == "cache_input_unreadable" && w["path"] == path);
             if !said {
-                let e = os_error(&e, path);
+                let e = os_call_error(&e, path);
                 warn(
                     &format!(
                         "cache: could not fingerprint {path} ({e}); it is keyed as \"missing\""
@@ -355,7 +348,7 @@ impl Cache {
     }
 
     fn in_dir(&self, name: &str) -> String {
-        crate::py::path_str(&format!("{}/{name}", self.dir.as_deref().unwrap_or(".")))
+        crate::os::path_child(self.dir.as_deref().unwrap_or("."), name)
     }
 
     /// cache_lookup(): the entry's sidecar when the artifact for `key` was put at `dest` (or would
@@ -478,7 +471,7 @@ impl Cache {
             let entry = json!({"stage": stage, "ffmpeg": self.ffmpeg, "skill": SKILL_VERSION,
                 "created": created, "size": size, "seconds": crate::round_to(seconds, 2),
                 "artifact": name, "result": stage_result(doc)});
-            std::fs::write(&side, crate::pretty(&entry)).map_err(|e| os_error(&e, &side))
+            crate::os::write_text(&side, crate::pretty(&entry)).map_err(|e| os_error(&e, &side))
         })();
         match kept {
             Ok(()) => self.entries += 1,

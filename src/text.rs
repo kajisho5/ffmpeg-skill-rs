@@ -525,12 +525,23 @@ pub fn font_choice(asked: &str, font_file: Option<&str>) -> Value {
         return json!({"asked": f, "file": f, "family": null, "how": "font_file", "substituted": false});
     }
     match crate::analysis::resolve_font(asked) {
-        None => {
-            json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
-        }
+        None => font_by_name(asked),
         Some((file, family, substituted)) => json!({"asked": asked, "file": file,
-            "family": family, "how": "resolved", "substituted": substituted, "via": "fc-match"}),
+            "family": family, "how": "resolved", "substituted": substituted, "via": crate::os::FONT_VIA}),
     }
+}
+
+/// font_choice(..., renderer="libass"): on Windows libass finds the family itself, so no file is
+/// known for it here.
+pub fn libass_font_choice(asked: &str, font_file: Option<&str>) -> Value {
+    if crate::os::WINDOWS && font_file.is_none() {
+        return font_by_name(asked);
+    }
+    font_choice(asked, font_file)
+}
+
+fn font_by_name(asked: &str) -> Value {
+    json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
 }
 
 /// fonts.record_font_choice(choice): a substituted font recorded as a fallback.
@@ -557,9 +568,56 @@ pub fn record_font_choice(choice: &Value) {
     }
 }
 
-/// drawtext_fontfile(path) off Windows.
+/// drawtext_fontfile(path): `fontfile=<path>`. On Windows drawtext opens the file through the C
+/// runtime's ANSI calls, so a path outside ASCII is given in its 8.3 form, or, where the volume
+/// keeps none, as a copy under an ASCII name in the run's private directory.
 pub fn drawtext_fontfile(path: &str) -> String {
-    format!("fontfile={}", crate::decision::escape_filter_path(path))
+    use crate::os;
+    let option = |p: &str| format!("fontfile={}", crate::decision::escape_filter_path(p));
+    let file = std::path::Path::new(path);
+    if !os::WINDOWS || path.is_ascii() || !file.is_file() {
+        return option(path);
+    }
+    if let Some(short) = os::short_path(path).filter(|s| s.is_ascii()) {
+        return option(&short);
+    }
+    let dry = st().dry_run;
+    let dir = crate::runner::text_tmpdir(!dry);
+    let dir = if dir.is_ascii() {
+        dir
+    } else {
+        os::short_path(&dir).unwrap_or(dir)
+    };
+    let (size, mtime) = std::fs::metadata(path).map_or((0, 0), |m| (m.len(), os::mtime_ns(&m)));
+    let key = crate::stagecache::sha1_hex(format!("{path}|{size}|{mtime}").as_bytes());
+    let ext = os::ext_of(path).to_lowercase();
+    let copy = os::path_join(&dir, &format!("font_{}{ext}", &key[..16]));
+    let warn = |msg: String| {
+        crate::state::warn(&msg, "font_path_not_ascii", vec![("font", json!(path))]);
+        option(path)
+    };
+    if !copy.is_ascii() {
+        return warn(format!(
+            "font: {path} is not an ASCII path and no ASCII copy could be placed; drawtext may not open it on Windows (move the font to a folder named in ASCII)"
+        ));
+    }
+    if !dry
+        && !std::path::Path::new(&copy).exists()
+        && let Err(e) = std::fs::copy(path, &copy)
+    {
+        let e = crate::pyjson::os_error(&e, path);
+        return warn(format!(
+            "font: could not copy {path} to an ASCII path ({e}); drawtext may not open it on Windows (move the font to a folder named in ASCII)"
+        ));
+    }
+    record_fallback(
+        &format!(
+            "font: {path} is not an ASCII path, which drawtext cannot open on Windows; drawing with a copy at {copy}"
+        ),
+        "font_path_copied",
+        vec![("font", json!(path)), ("file", json!(copy))],
+    );
+    option(&copy)
 }
 
 /// repr() of a bytes value, as Python prints b'...'.
@@ -792,32 +850,6 @@ pub struct LineMetrics {
     pub lh: f64,
 }
 
-/// tempfile.mkdtemp(prefix): a 0700 directory of a name nobody can guess, under the temp root.
-fn mkdtemp(prefix: &str) -> String {
-    use std::os::unix::fs::DirBuilderExt;
-    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-        ^ ((std::process::id() as u64) << 32);
-    for _ in 0..100 {
-        let name: String = (0..8)
-            .map(|_| {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                chars[((seed >> 33) % chars.len() as u64) as usize]
-            })
-            .collect();
-        let path = format!("{}/{prefix}{name}", crate::runner::temp_root());
-        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
-            return path;
-        }
-    }
-    crate::state::not_ported("ffmpeg-skill", "a run with no private temp directory")
-}
-
 /// drawtext_line_metrics(lines, font_opt, fontsize): each line's drawtext metrics as this ffmpeg
 /// measures it ALONE, on one line, where the 8.0/8.0.1/8.1.0 newline bug cannot reach it (None
 /// for an empty line). drawtext's y expression print()s them, one drawtext per line on a generated
@@ -829,8 +861,7 @@ pub fn drawtext_line_metrics(
     fontsize: i128,
 ) -> Vec<Option<LineMetrics>> {
     let mut out: Vec<Option<LineMetrics>> = vec![None; lines.len()];
-    let td = mkdtemp("ffmpeg-skill-measure-");
-    st().temp_dirs.push(td.clone());
+    let td = crate::runner::make_temp_dir("ffmpeg-skill-measure-");
     let mut chain = vec![];
     for (i, line) in lines.iter().enumerate() {
         if line.is_empty() {
@@ -838,21 +869,9 @@ pub fn drawtext_line_metrics(
         }
         let cleaned = crate::py::drawtext_clean(line);
         let name = format!("t_{}.txt", &crate::py::sha256_hex(cleaned.as_bytes())[..16]);
-        let path = format!("{td}/{name}");
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            if !std::path::Path::new(&path).exists()
-                && let Ok(mut f) = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .custom_flags(0o400000) // O_NOFOLLOW
-                    .open(&path)
-            {
-                let _ = f.write_all(cleaned.as_bytes());
-            }
+        let path = crate::os::path_join(&td, &name);
+        if !std::path::Path::new(&path).exists() {
+            crate::os::write_private(&path, &cleaned);
         }
         chain.push(format!(
             "drawtext=textfile={}:expansion=none:{font_opt}:fontsize={fontsize}:x=0:y='print({},16)+print(text_w,16)+print(top_a,16)+print(bottom_d,16)+print(lh,16)'",

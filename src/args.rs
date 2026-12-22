@@ -799,6 +799,7 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
     }
     let codec = p.str("codec");
     st().codec = codec.clone();
+    st().no_hw = p.flag("no_hw");
     if p.flag("hw") {
         not_ported(tool, "--hw");
     }

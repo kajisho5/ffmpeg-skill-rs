@@ -225,7 +225,7 @@ fn figure(line: &str, key: &str) -> Option<f64> {
 /// compare_pictures(): SSIM (mean and the worst frame) and PSNR of the two pictures, in one pass.
 fn compare_pictures(path: &str, reference: &str) -> Option<Similar> {
     let tmp = make_temp_dir("ffskill_compare_");
-    let stats = format!("{tmp}/ssim.log");
+    let stats = crate::os::path_join(&tmp, "ssim.log");
     let graph = format!(
         "[0:V:0]settb=1/1000,setpts=N,format=yuv444p,split[a0][a1];[1:V:0]settb=1/1000,setpts=N,format=yuv444p,split[b0][b1];[a0][b0]ssim=shortest=1:stats_file={};[a1][b1]psnr=shortest=1",
         escape_filter_path(&stats)

@@ -42,8 +42,9 @@ use ffskill::runner::{
 use ffskill::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, warn};
 use ffskill::text::{
     SAFE_WIDTH_FRACTION, drawtext_draws_newline_glyph, drawtext_fontfile, font_choice, is_blank,
-    is_printable_ascii, lang_is_vietnamese, pending_multiline, record_font_choice, refuse_bad_lang,
-    require_font_file, resolve_emoji_assets, width_em, wrap_text,
+    is_printable_ascii, lang_is_vietnamese, libass_font_choice, pending_multiline,
+    record_font_choice, refuse_bad_lang, require_font_file, resolve_emoji_assets, width_em,
+    wrap_text,
 };
 use serde_json::{Value, json};
 
@@ -368,11 +369,7 @@ fn font_family_of_file(path: &str) -> Option<String> {
                 .to_string(),
         );
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
-    match name.rfind('.') {
-        Some(i) if 0 < i && i < name.len() - 1 => Some(name[..i].to_string()),
-        _ => Some(name.to_string()),
-    }
+    Some(ffskill::py::path_stem(path))
 }
 
 fn main() {
@@ -1327,7 +1324,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             );
             ffskill::state::st()
                 .pending_files
-                .retain(|(p, _)| !p.rsplit('/').next().unwrap_or("").starts_with("t_"));
+                .retain(|(p, _)| !ffskill::os::basename(p).starts_with("t_"));
             return run(a, opts, true);
         }
         warn(
@@ -1385,7 +1382,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             ));
         } else {
             let body = text_overlay_ass(&elements, w, h);
-            if let Err(err) = std::fs::write(&path, format!("\u{feff}{body}")) {
+            if let Err(err) = ffskill::os::write_text(&path, format!("\u{feff}{body}")) {
                 die_with(
                     "output",
                     format!("could not write {path}: {err}"),
@@ -1580,6 +1577,11 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         "wrote {output} ({}, {template})",
         fmt_secs(r["duration"].as_f64())
     ));
+    let font_used = if ass {
+        libass_font_choice(&asked, font_file.as_deref())
+    } else {
+        font_used
+    };
     record_font_choice(&font_used);
     let mut extra: Vec<(String, Value)> = vec![
         ("template".into(), json!(template)),

@@ -699,17 +699,7 @@ pub fn fmt_smpte_time(seconds: f64, fps: f64) -> String {
 
 /// os.path.splitext(p)[0]
 pub fn splitext_root(p: &str) -> String {
-    let sep = p.rfind('/').map(|i| i as isize).unwrap_or(-1);
-    let Some(dot) = p.rfind('.') else {
-        return p.to_string();
-    };
-    if dot as isize > sep {
-        let start = (sep + 1) as usize;
-        if p[start..dot].chars().any(|c| c != '.') {
-            return p[..dot].to_string();
-        }
-    }
-    p.to_string()
+    p[..p.len() - crate::os::ext_of(p).len()].to_string()
 }
 
 // ---- SRT files (_common.asr) -----------------------------------------------------------------
