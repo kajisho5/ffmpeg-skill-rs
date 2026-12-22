@@ -32,11 +32,13 @@ pub struct Look {
     pub style: Style,
     pub accent: Ink,
     pub plate: Option<Ink>,
+    /// The most lines a page has.
+    pub lines: usize,
 }
 
 impl Look {
-    /// `box` is letters on a dark plate; anything else is `bold`, white letters with a dark edge. In
-    /// both the word being said is lit up.
+    /// `box` is letters on a dark plate, `bold` white letters with a dark edge; in both the word being
+    /// said is lit up. `plain` is `bold` with nothing lit.
     pub fn named(name: &str, size: f32) -> Look {
         let accent = Ink(255, 214, 10, 1.0);
         let style = Style::caption(size);
@@ -49,12 +51,15 @@ impl Look {
                 },
                 accent,
                 plate: Some(Ink(10, 10, 12, 0.8)),
+                lines: 2,
             };
         }
         Look {
             style,
-            accent,
+            // subtitles: read, not watched
+            accent: if name == "plain" { Ink::WHITE } else { accent },
             plate: None,
+            lines: 2,
         }
     }
 
@@ -96,7 +101,7 @@ pub fn pages(
 }
 
 /// How wide a text is with the space it ends with, which whoever draws it may leave out.
-fn spaced<'a>(letters: &'a mut impl Measure, style: &'a Style) -> impl FnMut(&str) -> f32 + 'a {
+pub fn spaced<'a>(letters: &'a mut impl Measure, style: &'a Style) -> impl FnMut(&str) -> f32 + 'a {
     let space = letters.width("a b", style) - letters.width("ab", style);
     move |t| {
         let bare = t.trim_end();
@@ -108,7 +113,7 @@ fn spaced<'a>(letters: &'a mut impl Measure, style: &'a Style) -> impl FnMut(&st
 pub fn band(frame: &Frame, look: &Look) -> (u32, u32) {
     (
         frame.width,
-        ((2.0 * look.step() + 2.0 * look.around()) as u32).next_multiple_of(2),
+        ((look.lines as f32 * look.step() + 2.0 * look.around()) as u32).next_multiple_of(2),
     )
 }
 
@@ -117,6 +122,45 @@ pub fn top(frame: &Frame, h: u32, middle: f64) -> u32 {
     ((frame.height as f64 * middle - h as f64 / 2.0).max(0.0) as u32)
         .min(frame.height.saturating_sub(h))
         & !1
+}
+
+/// As few lines as hold `text`, about equally long.
+pub fn balanced(
+    text: &str,
+    language: &str,
+    widest: f32,
+    style: &Style,
+    letters: &mut impl Measure,
+) -> Vec<String> {
+    let parts = breaks::pieces(text, language);
+    let wide: Vec<f32> = {
+        let mut width = spaced(letters, style);
+        parts.iter().map(|p| width(p)).collect()
+    };
+    let total: f32 = wide.iter().sum();
+    let wanted = (total / widest).ceil().max(1.0);
+    let goal = (total / wanted * 1.12).min(widest);
+    let mut lines = vec![String::new()];
+    let mut now = 0.0;
+    for (p, w) in parts.iter().zip(&wide) {
+        let most = if lines.len() as f32 >= wanted {
+            widest
+        } else {
+            goal
+        };
+        if now > 0.0 && now + w > most {
+            lines.push(String::new());
+            now = 0.0;
+        }
+        now += w;
+        if let Some(l) = lines.last_mut() {
+            l.push_str(p);
+        }
+    }
+    for l in &mut lines {
+        *l = l.trim().to_string();
+    }
+    lines
 }
 
 /// A title over the first seconds: dark letters on light plates, one for each line.
@@ -152,34 +196,7 @@ impl Title {
         };
         let widest =
             (frame.width as f32 * room as f32).min(frame.height as f32 * 0.95) - size * 0.7;
-        let parts = breaks::pieces(text, language);
-        let wide: Vec<f32> = {
-            let mut width = spaced(letters, &style);
-            parts.iter().map(|p| width(p)).collect()
-        };
-        let total: f32 = wide.iter().sum();
-        let wanted = (total / widest).ceil().max(1.0);
-        let goal = (total / wanted * 1.12).min(widest);
-        let mut lines = vec![String::new()];
-        let mut now = 0.0;
-        for (p, w) in parts.iter().zip(&wide) {
-            let most = if lines.len() as f32 >= wanted {
-                widest
-            } else {
-                goal
-            };
-            if now > 0.0 && now + w > most {
-                lines.push(String::new());
-                now = 0.0;
-            }
-            now += w;
-            if let Some(l) = lines.last_mut() {
-                l.push_str(p);
-            }
-        }
-        for l in &mut lines {
-            *l = l.trim().to_string();
-        }
+        let lines = balanced(text, language, widest, &style, letters);
         Title {
             lines,
             style,

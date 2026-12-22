@@ -60,7 +60,7 @@ pub fn for_the_ear(path: &str, within: Option<(f64, f64)>) -> Vec<f32> {
 }
 
 /// Write a sound as a WAV file of 32-bit floats.
-fn wav(sound: &[[f32; 2]], path: &str) {
+pub fn wav(sound: &[[f32; 2]], path: &str) {
     let write = || -> std::io::Result<()> {
         let mut out = BufWriter::new(std::fs::File::create(path)?);
         let bytes = (sound.len() * 8).min(u32::MAX as usize - 44) as u32;
@@ -157,6 +157,17 @@ pub fn cut(path: &str, pieces: &[(u64, u64)]) -> Sound {
     out
 }
 
+/// A file as it sounds, through `filters` if any: two channels, 48 kHz.
+pub fn played(path: &str, filters: Option<&str>) -> Sound {
+    let mut cmd = ffmpeg();
+    cmd.extend(["-i", path, "-map", "0:a:0"].map(String::from));
+    if let Some(f) = filters {
+        cmd.extend(["-af".into(), f.into()]);
+    }
+    cmd.extend(["-ar", "48000", "-ac", "2", "-f", "f32le", "-"].map(String::from));
+    pairs(&run_analysis(cmd, true, false).raw).collect()
+}
+
 /// What the delivered track measures.
 #[derive(Clone, Copy, Debug)]
 pub struct Level {
@@ -181,9 +192,7 @@ pub fn deliver(
         let mut cmd = ffmpeg();
         cmd.extend(["-y", "-i", &raw, "-c:a", "aac", "-b:a", "192k", out].map(String::from));
         run_analysis(cmd, true, false);
-        let mut cmd = ffmpeg();
-        cmd.extend(["-i", out, "-f", "f32le", "-"].map(String::from));
-        pairs(&run_analysis(cmd, true, false).raw).collect()
+        played(out, None)
     };
     let Some(before) = level::loudness(sound) else {
         let as_it_is = encode(sound);

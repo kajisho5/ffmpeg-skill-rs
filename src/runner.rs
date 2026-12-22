@@ -2308,7 +2308,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
         s.commands.push(line.clone());
         s.dry_run
     };
-    if !crate::args::tool().starts_with("make ") {
+    if !matches!(crate::args::tool().split(' ').next(), Some("make" | "edit")) {
         info(&format!(
             "{}{line}",
             if dry { "[dry-run] $ " } else { "$ " }

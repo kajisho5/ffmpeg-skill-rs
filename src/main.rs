@@ -1,5 +1,6 @@
 //! ffmpeg-skill: every tool in one program. `ffmpeg-skill cut in.mp4 --start 5 --end 10`.
 
+mod edit;
 mod make;
 
 use ffskill::tools::{BY_NAME, TOOLS, find};
@@ -57,6 +58,7 @@ fn main() {
         return;
     }
     let own = |n: &str| match n {
+        "edit" => Some(edit::main as fn()),
         "make" => Some(make::main as fn()),
         "review" => Some(make::page::main as fn()),
         _ => None,
@@ -67,7 +69,7 @@ fn main() {
             &TOOLS
                 .iter()
                 .map(|(n, _)| *n)
-                .chain(["make", "review"])
+                .chain(["edit", "make", "review"])
                 .collect::<Vec<_>>(),
         );
         eprintln!(

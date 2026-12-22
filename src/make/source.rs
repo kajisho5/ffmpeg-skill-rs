@@ -1,7 +1,7 @@
 //! The file a job works on.
 
 use editing::facts::Clip;
-use ffskill::analysis::display_size;
+use ffskill::analysis::{display_size, is_still_input};
 use ffskill::decision::fps_value;
 use ffskill::probe::{Role, probe};
 use ffskill::state::die;
@@ -12,6 +12,8 @@ pub struct Source {
     pub meta: Value,
     pub clip: Clip,
     pub sound: bool,
+    /// One picture that does not move.
+    pub still: bool,
 }
 
 impl std::ops::Deref for Source {
@@ -22,6 +24,26 @@ impl std::ops::Deref for Source {
 }
 
 impl Source {
+    /// Anything ffmpeg reads: a video, a picture or a sound (whose picture is 0 x 0).
+    pub fn any(path: &str) -> Source {
+        let meta = probe(path, Role::Input);
+        let v = &meta["video"];
+        let seconds = meta["duration"].as_f64().or(v["duration"].as_f64());
+        let clip = Clip {
+            shown: if v.is_null() { (0, 0) } else { display_size(v) },
+            rate: if v.is_null() { (30, 1) } else { rate_of(v) },
+            seconds: seconds.unwrap_or(0.0),
+        };
+        Source {
+            path: path.into(),
+            clip,
+            sound: !meta["audio"].is_null(),
+            still: is_still_input(&meta),
+            meta,
+        }
+    }
+
+    /// A video long and large enough to make a clip of.
     pub fn open(path: &str) -> Source {
         let meta = probe(path, Role::Input);
         let v = &meta["video"];
@@ -48,6 +70,7 @@ impl Source {
                 seconds,
             },
             sound,
+            still: false,
             meta,
         }
     }

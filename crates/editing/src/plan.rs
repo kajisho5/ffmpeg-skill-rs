@@ -199,7 +199,7 @@ fn parts(stays: &[bool], words: &[Word], seconds: f64) -> Vec<Part> {
 }
 
 /// To whole frames; two that touch become one.
-fn whole(src: &Clip, kept: &[(f64, f64)]) -> Vec<(u64, u64)> {
+pub fn whole(src: &Clip, kept: &[(f64, f64)]) -> Vec<(u64, u64)> {
     let last = src.frame(src.seconds).max(1);
     let mut out: Vec<(u64, u64)> = vec![];
     for (from, to) in kept {
@@ -342,6 +342,40 @@ pub fn room(safe: &Safe) -> f64 {
     1.0 - 2.0 * safe.left.max(safe.right)
 }
 
+/// The largest window of a frame's shape inside the picture and how it moves to keep the faces in it,
+/// with those faces as they stand in the finished frame.
+pub fn framed(
+    src: &Clip,
+    pieces: &[(u64, u64)],
+    seen: &Seen,
+    e: &Edit,
+    (w, h): (u32, u32),
+) -> (Window, Vec<(u64, Face)>) {
+    let fps = src.rate.0 as f64 / src.rate.1 as f64;
+    let shape = (w as f64 / h as f64) / (src.shown.0 as f64 / src.shown.1 as f64);
+    let (across, part) = if shape <= 1.0 {
+        (true, shape)
+    } else {
+        (false, 1.0 / shape)
+    };
+    let shots = shots(src, pieces, seen, e, across);
+    let path = camera::plan(&shots, part, fps);
+    let faces: Vec<(u64, Face)> = shots
+        .iter()
+        .flat_map(|s| s.seen.iter())
+        .flat_map(|(n, faces)| {
+            let edge = camera::at(&path.moves, *n) as f32;
+            faces.iter().map(move |f| {
+                let mut f = f.clone();
+                (f.x, f.w) = ((f.x - edge) / part as f32, f.w / part as f32);
+                (*n, along(&f, across))
+            })
+        })
+        .filter(|(_, f)| f.x < 1.0 && f.x + f.w > 0.0 && f.y < 1.0 && f.y + f.h > 0.0)
+        .collect();
+    (Window { across, part, path }, faces)
+}
+
 /// The plan, or why there is none.
 pub fn plan(
     src: &Clip,
@@ -366,30 +400,7 @@ pub fn plan(
         rate: src.rate,
         frames,
     };
-    let fps = src.rate.0 as f64 / src.rate.1 as f64;
-
-    // the largest window of the frame's shape inside the picture
-    let shape = (w as f64 / hh as f64) / (src.shown.0 as f64 / src.shown.1 as f64);
-    let (across, part) = if shape <= 1.0 {
-        (true, shape)
-    } else {
-        (false, 1.0 / shape)
-    };
-    let shots = shots(src, &pieces, seen, e, across);
-    let path = camera::plan(&shots, part, fps);
-    let faces: Vec<(u64, Face)> = shots
-        .iter()
-        .flat_map(|s| s.seen.iter())
-        .flat_map(|(n, faces)| {
-            let edge = camera::at(&path.moves, *n) as f32;
-            faces.iter().map(move |f| {
-                let mut f = f.clone();
-                (f.x, f.w) = ((f.x - edge) / part as f32, f.w / part as f32);
-                (*n, along(&f, across))
-            })
-        })
-        .filter(|(_, f)| f.x < 1.0 && f.x + f.w > 0.0 && f.y < 1.0 && f.y + f.h > 0.0)
-        .collect();
+    let (window, faces) = framed(src, &pieces, seen, e, (w, hh));
 
     // the words on the finished clip's clock, as they should be written
     let stays = chosen(h, e);
@@ -470,7 +481,7 @@ pub fn plan(
         frame,
         pieces,
         kept,
-        window: Window { across, part, path },
+        window,
         faces,
         pages,
         look,

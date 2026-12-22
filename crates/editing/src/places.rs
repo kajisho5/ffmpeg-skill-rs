@@ -57,6 +57,7 @@ pub const FRAMES: &[(&str, (u32, u32))] = &[
     ("16:9", (1920, 1080)),
 ];
 
+#[derive(Debug)]
 pub struct Place {
     pub name: &'static str,
     /// The frame a clip has there unless another is asked for.

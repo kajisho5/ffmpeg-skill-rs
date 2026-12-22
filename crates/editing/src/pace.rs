@@ -95,6 +95,49 @@ pub fn speech(pcm: &[f32], chances: &[f32], words: &[Word]) -> Vec<(f64, f64)> {
     out
 }
 
+/// [`speech`], and with it whatever is about as loud as speech: a clap, a guitar, a machine. For
+/// somebody who wants the quiet out and nothing else.
+pub fn sounding(pcm: &[f32], chances: &[f32]) -> Vec<(f64, f64)> {
+    let level = loudness(pcm);
+    let mut sorted = level.clone();
+    sorted.sort_by(f32::total_cmp);
+    let mut spans = speech(pcm, chances, &[]);
+    let (Some(room), Some(loud)) = (
+        sorted.get(sorted.len() / 10),
+        sorted.get(sorted.len() * 9 / 10),
+    ) else {
+        return spans;
+    };
+    let heard = (loud - 15.0).max(room + 6.0).min(loud - 3.0).max(-60.0);
+    let mut from: Option<usize> = None;
+    let mut last = 0;
+    for (i, l) in level.iter().chain([&f32::MIN; 21]).enumerate() {
+        match from {
+            _ if *l > heard => {
+                from.get_or_insert(i);
+                last = i + 1;
+            }
+            // a gap this short belongs to it
+            Some(f) if i - last >= 20 => {
+                if last - f >= 15 {
+                    spans.push((f as f64 * 0.01, last as f64 * 0.01));
+                }
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = vec![];
+    for s in spans {
+        match out.last_mut() {
+            Some(o) if s.0 <= o.1 + 0.05 => o.1 = o.1.max(s.1),
+            _ => out.push(s),
+        }
+    }
+    out
+}
+
 /// The stretches that hold words. Where the words are known, a sound between them that is none (a
 /// breath, an "um" the listener left out, a chair) is part of the pause. A long one stays: it may be
 /// something the listener did not understand.
@@ -362,5 +405,34 @@ mod tests {
     fn a_title_does_not_end_a_sentence() {
         assert!(ends_sentence("video.") && ends_sentence("ね。") && ends_sentence("what?\""));
         assert!(!ends_sentence("Dr.") && !ends_sentence("well,"));
+    }
+
+    #[test]
+    fn what_is_as_loud_as_speech_is_no_pause() {
+        // a tone for three seconds in every five, and nobody speaks
+        let pcm: Vec<f32> = (0..20 * 16000usize)
+            .map(|i| {
+                let on = i % (5 * 16000) < 3 * 16000;
+                let hiss = ((i as u64 * 7919) % 101) as f32 / 101.0 - 0.5;
+                hiss * 0.0005
+                    + if on {
+                        (i as f32 * 0.17).sin() * 0.3
+                    } else {
+                        0.0
+                    }
+            })
+            .collect();
+        let quiet = vec![0.0; pcm.len() / STEP];
+        assert!(speech(&pcm, &quiet, &[]).is_empty());
+        let s = sounding(&pcm, &quiet);
+        assert_eq!(s.len(), 4, "{s:?}");
+        for (i, (a, b)) in s.iter().enumerate() {
+            let at = 5.0 * i as f64;
+            assert!(
+                (a - at).abs() < 0.03 && (b - at - 3.0).abs() < 0.03,
+                "{s:?}"
+            );
+        }
+        assert!(sounding(&vec![0.0; 32000], &[0.0; 62]).is_empty());
     }
 }

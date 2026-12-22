@@ -1,14 +1,13 @@
 //! Doing what was planned: the letters' films, the sound, and the one encode.
 
 use super::captions::{self, Written};
+use super::graph::{dimmed, framed, is_hdr, squared, sum};
 use super::level::Sound;
 use super::sound::{self, Level};
 use super::source::Source;
-use editing::camera::Move;
 use editing::captions::{band, top};
 use editing::pace;
 use editing::plan::Plan;
-use ffskill::analysis::square_pixels;
 use ffskill::runner::{ffmpeg_base, make_temp_dir, remove_temp_dir, run_ffmpeg};
 use ffskill::state::st;
 use senses::letters::Letters;
@@ -107,45 +106,6 @@ pub fn render(
     made
 }
 
-/// `between(n,a,b)*value` for each stretch, added up: one flat sum, so its length never makes it too
-/// deep for ffmpeg to read.
-fn sum(parts: impl Iterator<Item = String>) -> String {
-    let all: Vec<String> = parts.collect();
-    if all.is_empty() {
-        "0".into()
-    } else {
-        all.join("+")
-    }
-}
-
-fn number(v: f64) -> String {
-    let t = format!("{v:.4}");
-    let t = t.trim_end_matches('0').trim_end_matches('.');
-    if t.is_empty() || t == "-0" {
-        "0".into()
-    } else {
-        t.into()
-    }
-}
-
-/// Where the crop's edge is, in pixels of a picture `long` along the way it moves, as an expression
-/// of the frame's number.
-fn edge(moves: &[Move], long: f64) -> String {
-    if moves.iter().all(|m| m.x0 == moves[0].x0 && m.x1 == m.x0) {
-        return number((moves[0].x0 * long).round());
-    }
-    sum(moves.iter().map(|m| {
-        let (a, b, last) = (m.x0 * long, m.x1 * long, m.to - 1);
-        let on = format!("between(n,{},{last})", m.from);
-        if m.x0 == m.x1 || m.to <= m.from + 1 {
-            format!("{on}*{}", number(a))
-        } else {
-            let each = (b - a) / (m.to - m.from) as f64;
-            format!("{on}*({}+(n-{})*{each:.6})", number(a), m.from)
-        }
-    }))
-}
-
 /// The kept pieces, framed, with the films laid over them and the sound beside.
 fn encode(
     src: &Source,
@@ -156,63 +116,16 @@ fn encode(
     output: &str,
 ) -> Vec<String> {
     let (w, h) = (plan.frame.width, plan.frame.height);
-    let (sw, sh) = (src.shown.0 as f64, src.shown.1 as f64);
     let first = plan.pieces[0].0;
     let rate = format!("{}/{}", src.rate.0, src.rate.1);
     let choose = sum(plan
         .pieces
         .iter()
         .map(|(x, y)| format!("between(n,{},{})", x - first, y - 1 - first)));
-    let square = square_pixels(&src.meta["video"]);
-    let square = if square.is_empty() {
-        String::new()
-    } else {
-        format!("{square},")
-    };
-    let scale = |w: String, h: String| {
-        format!("scale={w}:{h}:flags=lanczos:out_color_matrix=bt709:out_range=tv")
-    };
-    let two = |v: f64| (v / 2.0).round() * 2.0;
-    let moves = &plan.window.path.moves;
-    let part = plan.window.part;
-    let window = if part > 0.9999 {
-        scale(w.to_string(), h.to_string())
-    } else if moves.iter().any(|m| m.x0 != m.x1) {
-        // scaled before it is cropped, so a slow move goes by single pixels
-        if plan.window.across {
-            let full = two(sw * h as f64 / sh);
-            format!(
-                "{},crop={w}:{h}:x='{}':y=0",
-                scale(number(full), h.to_string()),
-                edge(moves, full)
-            )
-        } else {
-            let full = two(sh * w as f64 / sw);
-            format!(
-                "{},crop={w}:{h}:x=0:y='{}'",
-                scale(w.to_string(), number(full)),
-                edge(moves, full)
-            )
-        }
-    } else if plan.window.across {
-        let cut = format!(
-            "crop={}:{}:x='{}':y=0",
-            number(two(sw * part)),
-            src.shown.1 / 2 * 2,
-            edge(moves, sw)
-        );
-        format!("{cut},{}", scale(w.to_string(), h.to_string()))
-    } else {
-        let cut = format!(
-            "crop={}:{}:x=0:y='{}'",
-            src.shown.0 / 2 * 2,
-            number(two(sh * part)),
-            edge(moves, sh)
-        );
-        format!("{cut},{}", scale(w.to_string(), h.to_string()))
-    };
+    let window = framed(src.shown, &plan.window, (w, h), is_hdr(src));
+    let (square, light) = (squared(src), dimmed(src));
     let mut graph = format!(
-        "[0:V:0]{square}fps={rate}:start_time=0,select='{choose}',setpts=N*{}/({}*TB),{window},setsar=1,format=yuv420p[p0]",
+        "[0:V:0]{square}fps={rate}:start_time=0,select='{choose}',setpts=N*{}/({}*TB),{window}{light},setsar=1,format=yuv420p[p0]",
         src.rate.1, src.rate.0
     );
     for (i, (_, (x, y))) in films.iter().enumerate() {

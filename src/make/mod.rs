@@ -1,19 +1,20 @@
 //! `make`: whole jobs in one call. A job looks at and listens to the source, decides what an editor
 //! would, does all of it in one encode, and checks what it made.
 
-mod cache;
-mod captions;
-mod checks;
-mod facts;
-mod level;
-mod listen;
+pub(crate) mod cache;
+pub(crate) mod captions;
+pub(crate) mod checks;
+pub(crate) mod facts;
+pub(crate) mod graph;
+pub(crate) mod level;
+pub(crate) mod listen;
 pub mod page;
 mod picture;
-mod render;
+pub(crate) mod render;
 mod server;
 mod short;
-mod sound;
-mod source;
+pub(crate) mod sound;
+pub(crate) mod source;
 
 use ffskill::args::{argv, set_call, usage_error};
 

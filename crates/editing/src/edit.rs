@@ -309,19 +309,21 @@ fn stretches(v: &Value) -> Option<Vec<(f64, f64)>> {
         .collect()
 }
 
+/// `12.5`, `1:30`, `1:02:03.5`: a moment in seconds.
+pub fn time(text: &str) -> Option<f64> {
+    let mut parts = text.trim().trim_end_matches('s').rsplit(':');
+    let seconds: f64 = parts.next()?.trim().parse().ok()?;
+    let mut more = 0.0;
+    let mut of = 60.0;
+    for p in parts {
+        more += p.trim().parse::<u32>().ok()? as f64 * of;
+        of *= 60.0;
+    }
+    (seconds.is_finite() && seconds >= 0.0 && of <= 216000.0).then_some(seconds + more)
+}
+
 /// `1:00-2:00, 95.5-99`: stretches of time in seconds, minutes or hours, as people write them.
 pub fn ranges(text: &str) -> Result<Vec<(f64, f64)>, String> {
-    let time = |t: &str| -> Option<f64> {
-        let mut parts = t.trim().rsplit(':');
-        let seconds: f64 = parts.next()?.trim().parse().ok()?;
-        let mut more = 0.0;
-        let mut of = 60.0;
-        for p in parts {
-            more += p.trim().parse::<u32>().ok()? as f64 * of;
-            of *= 60.0;
-        }
-        (seconds.is_finite() && seconds >= 0.0 && of <= 216000.0).then_some(seconds + more)
-    };
     let one = |p: &str| {
         let (a, b) = p.split_once(['-', '–'])?;
         let (a, b) = (time(a)?, time(b)?);
