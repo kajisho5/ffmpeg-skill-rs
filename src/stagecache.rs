@@ -117,10 +117,8 @@ pub fn fingerprint(path: &str, complete: bool) -> std::io::Result<Value> {
 pub static AUDIT_LOG: OnceLock<String> = OnceLock::new();
 
 /// (year, month, day, hour, minute, second, microsecond), UTC.
-fn utc() -> (i64, i64, i64, i64, i64, i64, u32) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+fn utc_of(at: std::time::SystemTime) -> (i64, i64, i64, i64, i64, i64, u32) {
+    let now = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let (days, rem) = (
         (now.as_secs() / 86400) as i64,
         (now.as_secs() % 86400) as i64,
@@ -146,7 +144,11 @@ fn utc() -> (i64, i64, i64, i64, i64, i64, u32) {
 }
 
 pub fn utc_now() -> String {
-    let (y, mo, d, h, mi, s, _) = utc();
+    utc_text(std::time::SystemTime::now())
+}
+
+pub fn utc_text(at: std::time::SystemTime) -> String {
+    let (y, mo, d, h, mi, s, _) = utc_of(at);
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
@@ -160,9 +162,12 @@ pub fn audit(event: &str, details: Value, default_path: Option<&str>, plan: Opti
     if st().dry_run {
         return json!({"path": path, "written": false, "reason": "dry_run"});
     }
-    let (y, mo, d, h, mi, s, us) = utc();
+    if crate::bounds::outside_batch(path).is_some() {
+        return json!({"path": path, "written": false, "reason": "outside_batch"});
+    }
+    let (y, mo, d, h, mi, s, us) = utc_of(std::time::SystemTime::now());
     let mut rec = json!({"ts": format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{us:06}Z"),
-        "tool": "render", "event": event, "pid": std::process::id()});
+        "tool": crate::runner::tool_name(), "event": event, "pid": std::process::id()});
     if let Some(p) = plan {
         rec["plan_sha256"] = json!(p);
     }

@@ -1748,16 +1748,20 @@ fn key_fill(k: &KeyFill) {
         ffskill::runner::fail(&cmd, out.code, &out.stderr, None);
     }
     if let (Some(f), Some(kt)) = (&fill_tmp, &key_tmp) {
+        // under both locks, and only while each is the file the output check decided about
+        let _locks = (
+            ffskill::runner::Lock::take(output),
+            ffskill::runner::Lock::take(&key),
+        );
+        ffskill::bounds::refuse_changed_output(output, None);
+        ffskill::bounds::refuse_changed_output(&key, None);
         let _ = std::fs::rename(f, output);
         let _ = std::fs::rename(kt, &key);
     }
     restore(&fill_tmp, &key_tmp);
-    {
-        let mut s = st();
-        for p in [output, key.as_str()] {
-            if std::path::Path::new(p).is_file() {
-                s.written.insert(ffskill::runner::realpath(p));
-            }
+    for p in [output, key.as_str()] {
+        if std::path::Path::new(p).is_file() {
+            ffskill::bounds::remember(p);
         }
     }
     let mut notes = k.notes.clone();
@@ -2982,10 +2986,13 @@ fn main() {
                         },
                     );
                 }
+                let lock = ffskill::runner::Lock::take(&output);
+                ffskill::bounds::refuse_changed_output(&output, Some(&tmp));
                 if std::fs::rename(&tmp, &output).is_err() {
                     let _ = std::fs::remove_file(&tmp);
                     not_ported(TOOL, "a --normalize result that cannot replace the export");
                 }
+                drop(lock);
                 m = measure_loudness(&output);
                 let ok2;
                 match m {

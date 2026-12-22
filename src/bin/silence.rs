@@ -30,8 +30,8 @@ use ffskill::probe::{Role, probe};
 use ffskill::py::{g, repr};
 use ffskill::round_to;
 use ffskill::runner::{
-    check_existing_output, check_output_path, make_temp_dir, realpath, refuse_env,
-    refuse_output_is_input, refuse_unwritten_output, remove_temp_dir, require_tool, same_file,
+    check_existing_output, check_output_path, make_temp_dir, refuse_env, refuse_output_is_input,
+    refuse_unwritten_output, remove_temp_dir, require_tool, same_file,
 };
 use ffskill::silence_plan::{is_audio_output, join_from_source, os_path_join, own_end};
 use ffskill::state::{die, die_with, info, not_ported, parse_py_float, refuse, st, warn};
@@ -424,6 +424,9 @@ fn write_staged(path: &str, text: &str) {
             Default::default(),
         );
     }
+    // under the map's lock, and only while it is the file the output check decided about
+    let _lock = ffskill::runner::Lock::take(path);
+    ffskill::bounds::refuse_changed_output(path, Some(&tmp));
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         die_with(
@@ -432,7 +435,7 @@ fn write_staged(path: &str, text: &str) {
             Default::default(),
         );
     }
-    st().written.insert(realpath(path));
+    ffskill::bounds::remember(path);
 }
 
 fn write_time_map(path: &str, tm: &TimeMap) {

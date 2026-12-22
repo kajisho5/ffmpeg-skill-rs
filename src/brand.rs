@@ -257,6 +257,7 @@ pub fn load_brand(path: Option<&str>) -> Value {
             None,
         );
     }
+    crate::bounds::refuse_input_outside(path);
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => {

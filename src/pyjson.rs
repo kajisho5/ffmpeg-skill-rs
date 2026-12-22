@@ -299,6 +299,7 @@ pub fn os_error(e: &std::io::Error, path: &str) -> String {
 
 /// runner.read_json(path): Err with the OSError's or ValueError's text.
 pub fn read_json(path: &str) -> Result<Value, JsonError> {
+    crate::bounds::refuse_input_outside(path);
     let bytes = std::fs::read(path).map_err(|e| JsonError::Value(os_error(&e, path)))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| JsonError::NotPorted("a JSON file that is not UTF-8"))?;
@@ -334,6 +335,22 @@ fn sorted(v: &Value) -> Value {
 /// json.dumps(v, sort_keys=True, ensure_ascii=False)
 pub fn dumps_sorted(v: &Value) -> String {
     crate::compact(&sorted(v))
+}
+
+/// json.dumps(v, sort_keys=True): the same, every character outside printable ASCII escaped.
+pub fn dumps_sorted_ascii(v: &Value) -> String {
+    let mut out = String::new();
+    for c in dumps_sorted(v).chars() {
+        if c.is_ascii() && c != '\u{7f}' {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for u in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{u:04x}"));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

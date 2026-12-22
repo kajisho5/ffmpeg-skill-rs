@@ -105,5 +105,9 @@ name = "color"
 path = "src/bin/color.rs"
 
 [[bin]]
+name = "batch"
+path = "src/bin/batch.rs"
+
+[[bin]]
 name = "silence"
 path = "src/bin/silence.rs"

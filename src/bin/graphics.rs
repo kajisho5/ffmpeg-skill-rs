@@ -1385,13 +1385,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             ));
         } else {
             let body = text_overlay_ass(&elements, w, h);
-            if let Err(err) = std::fs::write(&path, format!("\u{feff}{body}")) {
-                die_with(
-                    "output",
-                    format!("could not write {path}: {err}"),
-                    DieOpts::default(),
-                );
-            }
+            ffskill::analysis::write_sidecar(&path, &format!("\u{feff}{body}"));
             info(&format!(
                 "wrote {path} ({} text elements, rendered through libass)",
                 elements.len()

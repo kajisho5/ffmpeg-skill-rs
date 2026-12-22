@@ -3205,7 +3205,7 @@ WRITE_REFUSED = {
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
                "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll",
                "sync", "multicam", "waveform", "color", "fit", "export",
-               "join", "audio", "silence", "graphics", "overlay", "caption", "cut", "render")
+               "join", "audio", "silence", "graphics", "overlay", "caption", "cut", "render", "batch")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
 
 
@@ -3561,6 +3561,9 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
     if tool == "render":  # projects, not one input: its own fixtures, cases and runner
         import compare_render
         return compare_render.compare(py_tool, rs_tool, work, py_twice, only)
+    if tool == "batch":  # folders of clips, likewise
+        import compare_batch
+        return compare_batch.compare(py_tool, rs_tool, work, py_twice, only)
     if tool == "background":
         cases = BACKGROUND_CASES
     elif tool == "insert":
@@ -4348,7 +4351,7 @@ def main() -> int:
     writing = [t for t in tools if t in WRITE_TOOLS]
     if writing:
         fx = work / "fixtures"
-        if writing != ["render"]:
+        if set(writing) - {"render", "batch"}:
             make_write_fixtures(fx)
         for t in writing:
             n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,

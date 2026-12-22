@@ -20,10 +20,10 @@ use ffskill::decision::{
 use ffskill::emit::emit;
 use ffskill::platforms::{PLATFORM_CHOICES, frame_and_safe, platform_fps, resolve};
 use ffskill::probe::{Role, probe};
-use ffskill::py::{g, path_stem, path_str, path_suffix, path_with_name, py_str, repr, round_int};
+use ffskill::py::{g, path_stem, path_str, path_suffix, path_with_name, py_str, round_int};
 use ffskill::round_to;
 use ffskill::runner::{
-    AUDIO_MEDIA_EXT, absent_word, ext_of, ffmpeg_base, realpath, refuse_env,
+    AUDIO_MEDIA_EXT, absent_word, ext_of, ffmpeg_base, refuse_env, refuse_existing_outputs,
     refuse_output_is_input, require_filter, run_ffmpeg, still_input_args,
 };
 use ffskill::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, refuse, st, warn};
@@ -153,57 +153,6 @@ fn options() -> Vec<Opt> {
     ];
     o.extend(common(18));
     o
-}
-
-/// runner.refuse_existing_outputs(paths): every file a run writes, refused together when one is
-/// there already and --overwrite was not given.
-fn refuse_existing_outputs(paths: &[String]) {
-    let mut existing: Vec<String> = vec![];
-    let mut facts: Vec<Value> = vec![];
-    for output in paths {
-        let Ok(m) = std::fs::metadata(output) else {
-            continue;
-        };
-        if !m.is_file() {
-            continue;
-        }
-        let real = realpath(output);
-        if st().written.contains(&real) {
-            continue;
-        }
-        let id = ffskill::runner::file_identity(output).unwrap_or(json!({}));
-        if !existing.contains(output) {
-            existing.push(output.clone());
-            facts.push(json!({"path": output, "resolved": real, "size": id["size"], "mtime_ns": id["mtime_ns"]}));
-        }
-    }
-    if existing.is_empty() || st().overwrite {
-        return;
-    }
-    let hint = Some("pass --overwrite, or choose another -o path".to_string());
-    if existing.len() == 1 {
-        refuse(
-            "input",
-            "output_exists",
-            format!(
-                "refusing to overwrite existing output {}: pass --overwrite to replace it, or choose another -o path",
-                repr(&existing[0])
-            ),
-            hint,
-            json!({"outputs": facts}),
-        );
-    }
-    let names: Vec<String> = existing.iter().map(|p| repr(p)).collect();
-    refuse(
-        "input",
-        "output_exists",
-        format!(
-            "refusing to overwrite existing outputs {}: pass --overwrite to replace them, or choose another -o path",
-            names.join(", ")
-        ),
-        hint,
-        json!({"outputs": facts}),
-    );
 }
 
 struct Stills<'a> {

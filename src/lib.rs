@@ -9,6 +9,8 @@ use std::process::{Command, exit};
 
 pub mod analysis;
 pub mod args;
+pub mod batch;
+pub mod bounds;
 pub mod brand;
 pub mod captions;
 pub mod changecheck;
@@ -32,6 +34,7 @@ pub mod projectdiff;
 pub mod py;
 pub mod pyjson;
 pub mod runner;
+pub mod signals;
 pub mod silence_plan;
 pub mod stage;
 pub mod stagecache;

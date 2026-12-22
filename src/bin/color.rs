@@ -882,6 +882,7 @@ fn main() {
         if !std::path::Path::new(&lut).exists() {
             die(format!("LUT {}: {lut}", absent_word(&lut)));
         }
+        ffskill::bounds::refuse_input_outside(&lut);
         refuse_bad_cube(&lut);
         let strength = a.float("lut_strength").unwrap();
         if !(0.0..=1.0).contains(&strength) {

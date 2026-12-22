@@ -1952,6 +1952,7 @@ pub fn concat_list_line(path: &str) -> String {
             json!({"path": path}),
         );
     }
+    crate::bounds::refuse_input_outside(path);
     format!("file '{}'", path.replace('\'', "'\\''"))
 }
 
