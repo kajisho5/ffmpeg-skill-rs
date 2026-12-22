@@ -1,0 +1,272 @@
+//! Taking the pauses out of speech without anybody noticing. A cut lands where nothing is said,
+//! leaves the breath a listener expects (longer between sentences than inside one), and never takes
+//! the first or last sound of a word.
+
+use crate::voice;
+use crate::whisper::Word;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    /// A silence up to this long stays as it is.
+    pub longest: f64,
+    /// What is left of a longer one inside a sentence, and between two.
+    pub inside: f64,
+    pub between: f64,
+    /// Before the first word and after the last.
+    pub head: f64,
+    pub tail: f64,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Pace {
+            longest: 0.5,
+            inside: 0.22,
+            between: 0.34,
+            head: 0.12,
+            tail: 0.4,
+        }
+    }
+}
+
+/// How loud each 10 ms is, in dB.
+fn loudness(pcm: &[f32]) -> Vec<f32> {
+    pcm.chunks(160)
+        .map(|c| {
+            let p = c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32;
+            10.0 * p.max(1e-12).log10()
+        })
+        .collect()
+}
+
+/// The stretches where something is said, to 10 ms: the voice detector's answer with its edges
+/// moved out to where the sound rises from and falls back to the room's own noise.
+pub fn speech(pcm: &[f32], chances: &[f32], words: &[Word]) -> Vec<(f64, f64)> {
+    let level = loudness(pcm);
+    if level.is_empty() {
+        return vec![];
+    }
+    let mut spans = voice::spans(chances, 0.15, 0.06);
+    // a word the detector missed (a whisper, a laugh) is still a word
+    for w in words
+        .iter()
+        .filter(|w| w.end - w.start > 0.02 && w.sure > 0.5)
+    {
+        if !spans.iter().any(|s| s.0 < w.end && w.start < s.1) {
+            spans.push((w.start, w.end));
+        }
+    }
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut sorted = level.clone();
+    sorted.sort_by(f32::total_cmp);
+    // the room: what the quietest tenth does not pass, unless there is no quiet at all
+    let room = sorted[sorted.len() / 10];
+    let speaking: Vec<f32> = spans
+        .iter()
+        .flat_map(|(a, b)| level[idx(*a, &level)..idx(*b, &level)].iter().copied())
+        .collect();
+    let typical = middle(speaking).unwrap_or(room + 30.0);
+    let heard = room + 0.25 * (typical - room).max(0.0);
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (a, b) in spans {
+        let (mut i, mut j) = (idx(a, &level), idx(b, &level).max(1));
+        // the detector answers up to one step late at a start and holds on a little at an end
+        let (first, last) = (
+            i.saturating_sub((0.12 / 0.01) as usize),
+            (j + (0.25 / 0.01) as usize).min(level.len()),
+        );
+        while i > first && level[i - 1] > heard {
+            i -= 1;
+        }
+        while j < last && level[j] > heard {
+            j += 1;
+        }
+        // and back in where it held on to nothing
+        let floor = j.saturating_sub(15).max(i + 1);
+        while j > floor && level[j - 1] < heard {
+            j -= 1;
+        }
+        let (a, b) = (i as f64 * 0.01, j as f64 * 0.01);
+        match out.last_mut() {
+            Some(o) if a - o.1 < 0.05 => o.1 = o.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The stretches that hold words. Where the words are known, a sound between them that is none (a
+/// breath, an "um" the listener left out, a chair) is part of the pause. A long one stays: it may be
+/// something the listener did not understand.
+pub fn worded(said: Vec<(f64, f64)>, words: &[Word]) -> Vec<(f64, f64)> {
+    if words.is_empty() {
+        return said;
+    }
+    let holds = |s: &(f64, f64)| {
+        words.iter().any(|w| {
+            let shared = w.end.min(s.1) - w.start.max(s.0);
+            shared > 0.03 || shared > 0.4 * (w.end - w.start)
+        })
+    };
+    said.into_iter()
+        .filter(|s| s.1 - s.0 > 1.5 || holds(s))
+        .collect()
+}
+
+fn idx(t: f64, level: &[f32]) -> usize {
+    ((t * 100.0).round().max(0.0) as usize).min(level.len())
+}
+
+fn middle(mut v: Vec<f32>) -> Option<f32> {
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f32::total_cmp);
+    Some(v[v.len() / 2])
+}
+
+/// A word that ends a sentence.
+pub fn ends_sentence(word: &str) -> bool {
+    let w = word.trim_end_matches(['"', '\'', '”', '’', ')', '）', '」', '』']);
+    w.ends_with(['.', '?', '!', '…', '。', '？', '！', '｡'])
+        && !matches!(
+            w.to_ascii_lowercase().as_str(),
+            "mr." | "mrs." | "ms." | "dr." | "st." | "vs." | "e.g." | "i.e." | "no."
+        )
+}
+
+/// What to keep of `seconds` of sound where `said` are the stretches of speech.
+pub fn keep(said: &[(f64, f64)], words: &[Word], seconds: f64, pace: &Pace) -> Vec<(f64, f64)> {
+    let (Some(first), Some(last)) = (said.first(), said.last()) else {
+        return vec![(0.0, seconds)];
+    };
+    let mut out = vec![];
+    let mut from = (first.0 - pace.head).max(0.0);
+    for pair in said.windows(2) {
+        let (end, next) = (pair[0].1, pair[1].0);
+        if next - end <= pace.longest {
+            continue;
+        }
+        let closing = words
+            .iter()
+            .rfind(|w| w.start < end)
+            .is_some_and(|w| ends_sentence(&w.text));
+        let rest = if closing { pace.between } else { pace.inside };
+        // a voice dies away more slowly than it starts
+        out.push((from, end + rest * 0.6));
+        from = next - rest * 0.4;
+    }
+    out.push((from, (last.1 + pace.tail).min(seconds)));
+    out
+}
+
+/// A moment of the source on the clock of what was kept; None when it was taken out.
+pub fn moved(t: f64, kept: &[(f64, f64)]) -> Option<f64> {
+    let mut before = 0.0;
+    for (a, b) in kept {
+        if t < *a {
+            return None;
+        }
+        if t <= *b {
+            return Some(before + t - a);
+        }
+        before += b - a;
+    }
+    None
+}
+
+/// `moved`, with a moment that was taken out put at the join.
+pub fn moved_near(t: f64, kept: &[(f64, f64)]) -> f64 {
+    let mut before = 0.0;
+    for (a, b) in kept {
+        if t < *a {
+            return before;
+        }
+        if t <= *b {
+            return before + t - a;
+        }
+        before += b - a;
+    }
+    before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::voice::STEP;
+
+    fn word(text: &str, start: f64, end: f64) -> Word {
+        Word {
+            text: text.into(),
+            start,
+            end,
+            sure: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_long_pause_is_shortened_and_a_short_one_left() {
+        let said = [(1.0, 2.0), (2.4, 3.0), (6.0, 7.0)];
+        let words = [
+            word("One", 1.0, 2.0),
+            word("two.", 2.4, 3.0),
+            word("Three", 6.0, 7.0),
+        ];
+        let k = keep(&said, &words, 9.0, &Pace::default());
+        assert_eq!(k.len(), 2);
+        assert!((k[0].0 - 0.88).abs() < 1e-9 && k[0].1 > 3.0 && k[1].0 < 6.0);
+        // 0.34 s is left between two sentences
+        let left = (k[0].1 - 3.0) + (6.0 - k[1].0);
+        assert!((left - 0.34).abs() < 1e-9, "{left}");
+        assert!((k[1].1 - 7.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_breath_between_words_goes_with_the_pause() {
+        let words = [word("is", 1.7, 1.8), word("looking", 4.9, 5.3)];
+        let said = vec![(0.0, 1.8), (2.4, 2.9), (4.9, 7.0), (8.0, 11.0)];
+        assert_eq!(
+            worded(said.clone(), &words),
+            [(0.0, 1.8), (4.9, 7.0), (8.0, 11.0)]
+        );
+        assert_eq!(worded(said.clone(), &[]), said);
+    }
+
+    #[test]
+    fn without_speech_everything_stays() {
+        assert_eq!(keep(&[], &[], 5.0, &Pace::default()), [(0.0, 5.0)]);
+    }
+
+    #[test]
+    fn times_move_with_the_cuts() {
+        let k = [(1.0, 3.0), (6.0, 8.0)];
+        assert_eq!(moved(2.0, &k), Some(1.0));
+        assert_eq!(moved(7.0, &k), Some(3.0));
+        assert_eq!((moved(4.0, &k), moved_near(4.0, &k)), (None, 2.0));
+    }
+
+    #[test]
+    fn the_edges_follow_the_sound() {
+        // a room at -60 dB, a voice from 1.00 to 2.00 s that the detector reports late
+        let mut pcm: Vec<f32> = (0..48000)
+            .map(|i| ((i * 7919) % 97) as f32 / 97e3)
+            .collect();
+        for (i, s) in pcm.iter_mut().enumerate().take(32000).skip(16000) {
+            *s += (i as f32 * 0.2).sin() * 0.3;
+        }
+        let mut c = vec![0f32; 48000usize.div_ceil(STEP)];
+        c[33..66].fill(0.95);
+        let s = speech(&pcm, &c, &[]);
+        assert_eq!(s.len(), 1);
+        assert!(
+            (s[0].0 - 1.0).abs() < 0.021 && (s[0].1 - 2.0).abs() < 0.021,
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn a_title_does_not_end_a_sentence() {
+        assert!(ends_sentence("video.") && ends_sentence("ね。") && ends_sentence("what?\""));
+        assert!(!ends_sentence("Dr.") && !ends_sentence("well,"));
+    }
+}

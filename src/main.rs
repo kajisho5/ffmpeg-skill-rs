@@ -1,10 +1,15 @@
 //! ffmpeg-skill: every tool in one program. `ffmpeg-skill cut in.mp4 --start 5 --end 10`.
 
+mod make;
+
 use ffskill::tools::{BY_NAME, TOOLS, find};
 use std::process::exit;
 
 fn overview() -> String {
-    let mut out = String::from("usage: ffmpeg-skill TOOL [arguments]\n\ntools:\n");
+    let mut out = String::from(
+        "usage: ffmpeg-skill make short talk.mp4\n       ffmpeg-skill TOOL [arguments]\n\n\
+         whole jobs in one call:\n  make short   someone talking, as a finished vertical clip\n\ntools:\n",
+    );
     let width = TOOLS.iter().map(|(n, _)| n.len()).max().unwrap_or(0) + 2;
     for row in TOOLS.chunks(76 / width) {
         let line: String = row.iter().map(|(n, _)| format!("{n:width$}")).collect();
@@ -51,9 +56,16 @@ fn main() {
         println!("{}", overview());
         return;
     }
-    let Some(start) = find(&name) else {
-        let near =
-            ffskill::brand::close_match(&name, &TOOLS.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+    let own = |n: &str| (n == "make").then_some(make::main as fn());
+    let Some(start) = own(&name).or_else(|| find(&name)) else {
+        let near = ffskill::brand::close_match(
+            &name,
+            &TOOLS
+                .iter()
+                .map(|(n, _)| *n)
+                .chain(["make"])
+                .collect::<Vec<_>>(),
+        );
         eprintln!(
             "ffmpeg-skill: error: there is no tool {name:?}{}",
             near.map_or(String::new(), |n| format!("; did you mean {n}?"))

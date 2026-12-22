@@ -1,0 +1,743 @@
+//! Speech to words, each with the moment it is said. The model is OpenAI's whisper (MIT) as two
+//! ONNX files and their word list in one folder; the program runs it itself, on this machine.
+//!
+//! The sound is given in windows of up to 30 s that begin and end in a pause, so no word is cut in
+//! two and silence, which makes whisper invent sentences, is never listened to. Every window stands
+//! alone: a mistake in one is not carried into the next.
+
+use crate::breaks;
+use crate::mel::{COLUMNS, HOP, log_mel};
+use crate::voice;
+use rten::{Model, NodeId, Value, ValueOrView};
+use rten_tensor::NdTensor;
+use rten_tensor::prelude::*;
+use serde_json::Value as Json;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// The files a model's folder holds.
+pub const FILES: [&str; 5] = [
+    "encoder_model_quantized.onnx",
+    "decoder_model_merged_quantized.onnx",
+    "vocab.json",
+    "config.json",
+    "generation_config.json",
+];
+const RATE: f64 = 16000.0;
+/// The longest window, a little under what the model takes.
+const WINDOW: f64 = 29.0;
+/// A silence longer than this ends a window even when there is room left in it.
+const LONG_SILENCE: f64 = 4.0;
+/// Heard before and after a window's speech.
+const MARGIN: f64 = 0.2;
+/// Tokens one window can hold (whisper's own limit is 224).
+const MOST_TOKENS: usize = 220;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    /// As it is read: `there,` with its mark, without a space.
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+    /// How sure the model was, 0 to 1.
+    pub sure: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Heard {
+    pub language: String,
+    pub words: Vec<Word>,
+}
+
+pub struct Listener {
+    encoder: Model,
+    decoder: Model,
+    bands: usize,
+    layers: usize,
+    heads: usize,
+    head_width: usize,
+    /// (layer, head) pairs that follow the sound word by word
+    align: Vec<(usize, usize)>,
+    /// the bytes of each token
+    pieces: Vec<Vec<u8>>,
+    languages: Vec<(String, i32)>,
+    never: Vec<usize>,
+    never_first: Vec<usize>,
+    start: i32,
+    end: i32,
+    transcribe: i32,
+    no_times: i32,
+}
+
+/// A window's tokens: which, how sure, and when each begins and ends.
+struct Tokens {
+    ids: Vec<i32>,
+    sure: Vec<f32>,
+    spans: Vec<(f64, f64)>,
+}
+
+/// GPT-2's way of writing any byte as a printable character, backwards.
+fn byte_of_char() -> HashMap<char, u8> {
+    let printable = |b: u32| matches!(b, 33..=126 | 161..=172 | 174..=255);
+    let mut spare = 256;
+    (0..256u32)
+        .map(|b| {
+            let c = if printable(b) {
+                b
+            } else {
+                spare += 1;
+                spare - 1
+            };
+            (char::from_u32(c).unwrap_or(' '), b as u8)
+        })
+        .collect()
+}
+
+fn last_row(v: Value) -> Result<Vec<f32>, String> {
+    let t: NdTensor<f32, 3> = v.try_into().map_err(|e| format!("logits: {e}"))?;
+    let [_, rows, width] = t.shape();
+    Ok(t.to_vec()[(rows - 1) * width..].to_vec())
+}
+
+fn best(row: &[f32]) -> usize {
+    (0..row.len())
+        .max_by(|a, b| row[*a].total_cmp(&row[*b]))
+        .unwrap_or(0)
+}
+
+/// The share of the whole a row's `i` stands for, after softmax.
+fn chance(row: &[f32], i: usize) -> f32 {
+    let top = row.iter().copied().fold(f32::MIN, f32::max);
+    let sum: f32 = row.iter().map(|v| (v - top).exp()).sum();
+    (row[i] - top).exp() / sum
+}
+
+/// Whether the end of `ids` says the same thing over and over, and how much of it to keep.
+fn loops(ids: &[i32]) -> Option<usize> {
+    (1..=16).find_map(|period| {
+        let times = if period < 3 { 8 } else { 4 };
+        let n = period * times;
+        let tail = &ids[ids.len().checked_sub(n)?..];
+        tail.iter()
+            .zip(&tail[period..])
+            .all(|(a, b)| a == b)
+            .then_some(ids.len() - n + period)
+    })
+}
+
+/// When each row of `m` (rows x columns, higher where they belong together) begins: the cheapest
+/// way through that only goes forward.
+fn walk(m: &[f32], rows: usize, columns: usize) -> Vec<usize> {
+    let wide = columns + 1;
+    let mut cost = vec![f32::INFINITY; (rows + 1) * wide];
+    let mut from = vec![0u8; (rows + 1) * wide];
+    cost[0] = 0.0;
+    for r in 1..=rows {
+        for c in 1..=columns {
+            let (both, up, left) = (
+                cost[(r - 1) * wide + c - 1],
+                cost[(r - 1) * wide + c],
+                cost[r * wide + c - 1],
+            );
+            let (way, least) = if both < up && both < left {
+                (0, both)
+            } else if up < both && up < left {
+                (1, up)
+            } else {
+                (2, left)
+            };
+            cost[r * wide + c] = least - m[(r - 1) * columns + c - 1];
+            from[r * wide + c] = way;
+        }
+    }
+    let (mut r, mut c) = (rows, columns);
+    let mut begins = vec![0; rows];
+    while r > 0 && c > 0 {
+        begins[r - 1] = c - 1;
+        match from[r * wide + c] {
+            0 => (r, c) = (r - 1, c - 1),
+            1 => r -= 1,
+            _ => c -= 1,
+        }
+    }
+    begins
+}
+
+/// The windows to listen to: whole stretches of speech put together up to [`WINDOW`] seconds. A
+/// stretch longer than that is divided where the voice is weakest.
+fn windows(chances: &[f32], seconds: f64) -> Vec<(f64, f64)> {
+    let step = voice::STEP as f64 / RATE;
+    let mut parts = vec![];
+    for (mut a, b) in voice::spans(chances, 0.25, 0.1) {
+        while b - a > WINDOW {
+            let (from, to) = (
+                ((a + 0.6 * WINDOW) / step) as usize,
+                ((a + WINDOW) / step) as usize,
+            );
+            let weakest = (from..to.min(chances.len()))
+                .min_by(|x, y| chances[*x].total_cmp(&chances[*y]))
+                .unwrap_or(to);
+            let cut = (weakest as f64 + 0.5) * step;
+            parts.push((a, cut));
+            a = cut;
+        }
+        parts.push((a, b));
+    }
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (a, b) in parts {
+        match out.last_mut() {
+            Some(w) if b - w.0 <= WINDOW && a - w.1 <= LONG_SILENCE => w.1 = b,
+            _ => out.push((a, b)),
+        }
+    }
+    let n = out.len();
+    (0..n)
+        .map(|i| {
+            let before = if i > 0 { out[i - 1].1 } else { 0.0 };
+            let after = if i + 1 < n { out[i + 1].0 } else { seconds };
+            // the margin never reaches into the neighbour's words
+            (
+                (out[i].0 - MARGIN).max(before.min(out[i].0)),
+                (out[i].1 + MARGIN).min(after.max(out[i].1)),
+            )
+        })
+        .collect()
+}
+
+impl Listener {
+    /// The model in `folder` ([`FILES`]); what is wrong with it, otherwise.
+    pub fn open(folder: &Path) -> Result<Listener, String> {
+        let model =
+            |name: &str| Model::load_file(folder.join(name)).map_err(|e| format!("{name}: {e}"));
+        let json = |name: &str| -> Result<Json, String> {
+            let raw = std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
+            serde_json::from_slice(&raw).map_err(|e| format!("{name}: {e}"))
+        };
+        let (config, how, vocab) = (
+            json("config.json")?,
+            json("generation_config.json")?,
+            json("vocab.json")?,
+        );
+        let number = |v: &Json, what: &str| {
+            v.as_u64()
+                .map(|n| n as usize)
+                .ok_or_else(|| format!("the model's settings have no {what}"))
+        };
+        let ids = |v: &Json| -> Vec<usize> {
+            v.as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Json::as_u64)
+                        .map(|n| n as usize)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let end = number(&how["eos_token_id"], "eos_token_id")?;
+        let bytes = byte_of_char();
+        let mut pieces = vec![vec![]; end];
+        for (text, id) in vocab.as_object().ok_or("vocab.json is not a word list")? {
+            if let Some(p) = id.as_u64().and_then(|i| pieces.get_mut(i as usize)) {
+                *p = text
+                    .chars()
+                    .filter_map(|c| bytes.get(&c).copied())
+                    .collect();
+            }
+        }
+        let heads = number(
+            &config["decoder_attention_heads"],
+            "decoder_attention_heads",
+        )?;
+        let align: Vec<(usize, usize)> = how["alignment_heads"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| Some((p[0].as_u64()? as usize, p[1].as_u64()? as usize)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if align.is_empty() {
+            return Err(
+                "this model does not say which heads follow the sound (alignment_heads)".into(),
+            );
+        }
+        Ok(Listener {
+            encoder: model(FILES[0])?,
+            decoder: model(FILES[1])?,
+            bands: config["num_mel_bins"].as_u64().unwrap_or(80) as usize,
+            layers: number(&config["decoder_layers"], "decoder_layers")?,
+            heads,
+            head_width: number(&config["d_model"], "d_model")? / heads,
+            align,
+            pieces,
+            languages: how["lang_to_id"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| {
+                            Some((
+                                k.trim_matches(['<', '|', '>']).to_string(),
+                                v.as_i64()? as i32,
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            never: ids(&how["suppress_tokens"]),
+            never_first: ids(&how["begin_suppress_tokens"]),
+            start: number(&how["decoder_start_token_id"], "decoder_start_token_id")? as i32,
+            end: end as i32,
+            transcribe: number(&how["task_to_id"]["transcribe"], "task_to_id")? as i32,
+            no_times: number(&how["no_timestamps_token_id"], "no_timestamps_token_id")? as i32,
+        })
+    }
+
+    /// The languages it knows, as codes.
+    pub fn languages(&self) -> Vec<&str> {
+        self.languages.iter().map(|(l, _)| l.as_str()).collect()
+    }
+
+    fn names(&self, of: &str) -> Vec<String> {
+        (0..self.layers)
+            .flat_map(|l| {
+                ["decoder", "encoder"].into_iter().flat_map(move |side| {
+                    ["key", "value"].map(|kv| format!("{of}.{l}.{side}.{kv}"))
+                })
+            })
+            .collect()
+    }
+
+    /// One turn of the decoder: the wanted outputs after `ids`, given what it remembers.
+    fn turn(
+        &self,
+        ids: &[i32],
+        sound: &Value,
+        memory: Option<&[Value]>,
+        wanted: &[NodeId],
+    ) -> Result<Vec<Value>, String> {
+        let id = |n: &str| self.decoder.node_id(n).map_err(|e| format!("{n}: {e}"));
+        let mut inputs: Vec<(NodeId, ValueOrView)> = vec![
+            (
+                id("input_ids")?,
+                NdTensor::from_data([1, ids.len()], ids.to_vec()).into(),
+            ),
+            (id("encoder_hidden_states")?, sound.into()),
+            (
+                id("use_cache_branch")?,
+                NdTensor::from_data([1], vec![memory.is_some() as i32]).into(),
+            ),
+        ];
+        for (i, name) in self.names("past_key_values").iter().enumerate() {
+            inputs.push((
+                id(name)?,
+                match memory {
+                    Some(m) => (&m[i]).into(),
+                    None => {
+                        NdTensor::<f32, 4>::from_data([1, self.heads, 0, self.head_width], vec![])
+                            .into()
+                    }
+                },
+            ));
+        }
+        self.decoder
+            .run(inputs, wanted, None)
+            .map_err(|e| format!("decoder: {e}"))
+    }
+
+    fn encode(&self, pcm: &[f32]) -> Result<Value, String> {
+        let mel = NdTensor::from_data([1, self.bands, COLUMNS], log_mel(pcm, self.bands));
+        self.encoder
+            .run_one(mel.view().into(), None)
+            .map_err(|e| format!("encoder: {e}"))
+    }
+
+    /// The chance of each language for an encoded window.
+    fn language_chances(&self, sound: &Value) -> Result<Vec<f32>, String> {
+        let logits = self.decoder.node_id("logits").map_err(|e| e.to_string())?;
+        let row = last_row(self.turn(&[self.start], sound, None, &[logits])?.remove(0))?;
+        let of: Vec<f32> = self
+            .languages
+            .iter()
+            .map(|(_, i)| row.get(*i as usize).copied().unwrap_or(f32::MIN))
+            .collect();
+        Ok((0..of.len()).map(|i| chance(&of, i)).collect())
+    }
+
+    /// What is said in one window. `voiced`: whether each of its 20 ms columns holds a voice.
+    fn decode(&self, sound: &Value, language: i32, voiced: &[bool]) -> Result<Tokens, String> {
+        let columns = voiced.len();
+        let id = |n: &str| self.decoder.node_id(n).map_err(|e| format!("{n}: {e}"));
+        let mut layers: Vec<usize> = self.align.iter().map(|a| a.0).collect();
+        layers.sort_unstable();
+        layers.dedup();
+        let mut wanted = vec![id("logits")?];
+        for l in &layers {
+            wanted.push(id(&format!("cross_attentions.{l}"))?);
+        }
+        for n in self.names("present") {
+            wanted.push(id(&n)?);
+        }
+        // one row for each token, saying where in the sound the next one comes from
+        let mut follow: Vec<Vec<f32>> = vec![vec![]; self.align.len()];
+        let mut memory: Vec<Value> = vec![];
+        let (mut ids, mut sure): (Vec<i32>, Vec<f32>) = (vec![], vec![]);
+        let mut say = vec![self.start, language, self.transcribe, self.no_times];
+        loop {
+            let first = memory.is_empty();
+            let mut out = self
+                .turn(&say, sound, (!first).then_some(&memory[..]), &wanted)?
+                .into_iter();
+            let mut row = last_row(out.next().ok_or("no logits")?)?;
+            let mut seen: Vec<NdTensor<f32, 4>> = vec![];
+            for _ in &layers {
+                let v = out.next().ok_or("no attention")?;
+                seen.push(v.try_into().map_err(|e| format!("attention: {e}"))?);
+            }
+            for (kept, (layer, head)) in follow.iter_mut().zip(&self.align) {
+                let t = &seen[layers.iter().position(|l| l == layer).unwrap_or(0)];
+                let at = t.shape()[2] - 1;
+                kept.extend((0..columns).map(|c| t[[0, *head, at, c]]));
+            }
+            for (i, v) in out.enumerate() {
+                if first {
+                    memory.push(v);
+                } else if i % 4 < 2 {
+                    // the encoder's half is worked out once and comes back empty afterwards
+                    memory[i] = v;
+                }
+            }
+            for i in &self.never {
+                if let Some(v) = row.get_mut(*i) {
+                    *v = f32::MIN;
+                }
+            }
+            row[self.end as usize + 1..].fill(f32::MIN);
+            if ids.is_empty() {
+                for i in &self.never_first {
+                    if let Some(v) = row.get_mut(*i) {
+                        *v = f32::MIN;
+                    }
+                }
+            }
+            let next = best(&row);
+            if next as i32 == self.end || ids.len() >= MOST_TOKENS {
+                break;
+            }
+            sure.push(chance(&row, next));
+            ids.push(next as i32);
+            if let Some(keep) = loops(&ids) {
+                ids.truncate(keep);
+                sure.truncate(keep);
+                break;
+            }
+            say = vec![next as i32];
+        }
+        let rows = ids.len() + 1;
+        let spans = place(&self.together(&follow, rows, columns), rows, voiced);
+        let seconds = |c: usize| c as f64 * 2.0 * HOP as f64 / RATE;
+        Ok(Tokens {
+            spans: spans[..ids.len()]
+                .iter()
+                .map(|(a, b)| (seconds(*a), seconds(*b)))
+                .collect(),
+            ids,
+            sure,
+        })
+    }
+
+    /// The heads' views put together: each smoothed along the sound (a median of 7) and measured
+    /// against how much every token looks there, then averaged.
+    fn together(&self, follow: &[Vec<f32>], rows: usize, columns: usize) -> Vec<f32> {
+        let mut m = vec![0f32; rows * columns];
+        for head in follow {
+            let mut smooth = vec![0f32; rows * columns];
+            for r in 0..rows {
+                let row = &head[r * columns..(r + 1) * columns];
+                for c in 0..columns {
+                    let mut near: [f32; 7] = std::array::from_fn(|k| {
+                        let i = c as isize + k as isize - 3;
+                        let last = columns as isize - 1;
+                        let i = if i < 0 {
+                            -i
+                        } else if i > last {
+                            2 * last - i
+                        } else {
+                            i
+                        };
+                        row[i.clamp(0, last) as usize]
+                    });
+                    near.sort_by(f32::total_cmp);
+                    smooth[r * columns + c] = near[3];
+                }
+            }
+            for c in 0..columns {
+                let of = |r: usize| smooth[r * columns + c];
+                let mean = (0..rows).map(of).sum::<f32>() / rows as f32;
+                let spread = ((0..rows).map(|r| (of(r) - mean).powi(2)).sum::<f32>() / rows as f32)
+                    .sqrt()
+                    .max(1e-9);
+                for r in 0..rows {
+                    m[r * columns + c] += (of(r) - mean) / spread / follow.len() as f32;
+                }
+            }
+        }
+        m
+    }
+
+    /// The words of a window's tokens, on the window's clock.
+    fn words(&self, t: &Tokens, language: &str) -> Vec<Word> {
+        // characters first: a Japanese one can take three tokens, and one token can hold four
+        let mut letters: Vec<(char, f64, f64, f32)> = vec![];
+        let (mut bytes, mut begin, mut sure) = (vec![], 0.0, 1f32);
+        for (i, id) in t.ids.iter().enumerate() {
+            if bytes.is_empty() {
+                (begin, sure) = (t.spans[i].0, 1.0);
+            }
+            bytes.extend(&self.pieces[*id as usize]);
+            sure = sure.min(t.sure[i]);
+            let end = t.spans[i].1;
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                if bytes.len() > 12 {
+                    bytes.clear();
+                }
+                continue;
+            };
+            let n = text.chars().count().max(1) as f64;
+            for (k, c) in text.chars().enumerate() {
+                let at = |k: usize| begin + (end - begin) * k as f64 / n;
+                letters.push((c, at(k), at(k + 1), sure));
+            }
+            bytes.clear();
+        }
+        let text: String = letters.iter().map(|l| l.0).collect();
+        let mut out = vec![];
+        let mut at = 0;
+        for piece in breaks::words(&text, language) {
+            let n = piece.chars().count();
+            let of = &letters[at..at + n];
+            at += n;
+            let shown = piece.trim();
+            if shown.is_empty() {
+                continue;
+            }
+            // a mark is looked for in the silence after its word: the word ends with its last letter
+            let letter = |l: &&(char, f64, f64, f32)| l.0.is_alphanumeric();
+            let mut real: Vec<_> = of.iter().filter(letter).collect();
+            if real.is_empty() {
+                real = of.iter().filter(|l| !l.0.is_whitespace()).collect();
+            }
+            out.push(Word {
+                text: shown.to_string(),
+                start: real[0].1,
+                end: real[real.len() - 1].2,
+                sure: real.iter().map(|l| l.3).sum::<f32>() / real.len() as f32,
+            });
+        }
+        out
+    }
+
+    /// Every word said in `pcm` (16 kHz, one channel). `language`: a code, or None to find out.
+    /// `told` hears the seconds done after each window.
+    pub fn listen(
+        &self,
+        pcm: &[f32],
+        language: Option<&str>,
+        mut told: impl FnMut(f64),
+    ) -> Result<Heard, String> {
+        let chances = voice::chances(pcm);
+        let parts = windows(&chances, pcm.len() as f64 / RATE);
+        let speaking = voice::sure(&chances);
+        let mut heard = Heard {
+            language: language.unwrap_or("").to_string(),
+            words: vec![],
+        };
+        let mut code = match language {
+            Some(l) => Some(
+                self.languages
+                    .iter()
+                    .find(|(k, _)| k == l)
+                    .ok_or_else(|| format!("this model does not know the language {l:?}"))?
+                    .1,
+            ),
+            None => None,
+        };
+        for (from, to) in parts {
+            let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());
+            let part = &pcm[sample(from)..sample(to)];
+            let sound = self.encode(part)?;
+            let lang = match code {
+                Some(c) => c,
+                None => {
+                    let c = self.language_chances(&sound)?;
+                    let i = best(&c);
+                    heard.language = self.languages[i].0.clone();
+                    code = Some(self.languages[i].1);
+                    self.languages[i].1
+                }
+            };
+            let columns = (part.len() / HOP / 2).clamp(1, COLUMNS / 2);
+            let voiced: Vec<bool> = (0..columns)
+                .map(|c| {
+                    let step = |s: f64| ((from + s) * RATE / voice::STEP as f64) as usize;
+                    let (a, b) = (step(c as f64 * 0.02), step((c + 1) as f64 * 0.02));
+                    (a..=b).any(|i| speaking.get(i) == Some(&true))
+                })
+                .collect();
+            let tokens = self.decode(&sound, lang, &voiced)?;
+            for mut w in self.words(&tokens, &heard.language) {
+                w.start += from;
+                w.end = (w.end + from).min(to);
+                heard.words.push(w);
+            }
+            told(to);
+        }
+        for i in 1..heard.words.len() {
+            let before = heard.words[i - 1].start;
+            let w = &mut heard.words[i];
+            w.start = w.start.max(before);
+            w.end = w.end.max(w.start);
+            let start = w.start;
+            let b = &mut heard.words[i - 1];
+            b.end = b.end.clamp(b.start, start);
+        }
+        Ok(heard)
+    }
+}
+
+/// First and last-plus-one column of each token. `m`: how much each token (row) looks at each column.
+///
+/// Silence belongs to no word, so the tokens are laid over the columns that hold a voice and nothing
+/// else. The model looks at a word from the end of the one before it until it is over: one that
+/// reaches across a rest is said after the rest, and what it covers before it is the end of the word
+/// before.
+fn place(m: &[f32], rows: usize, voiced: &[bool]) -> Vec<(usize, usize)> {
+    /// A rest: longer than the closed lips of a p or a small っ.
+    const REST: usize = 12;
+    let columns = voiced.len();
+    let mut used: Vec<usize> = (0..columns).filter(|c| voiced[*c]).collect();
+    if used.len() < rows {
+        used = (0..columns).collect();
+    }
+    let n = used.len();
+    let part: Vec<f32> = (0..rows)
+        .flat_map(|r| used.iter().map(move |c| m[r * columns + c]))
+        .collect();
+    let begins = walk(&part, rows, n);
+    let mut spans: Vec<(usize, usize)> = (0..rows)
+        .map(|r| {
+            (
+                begins[r],
+                begins.get(r + 1).copied().unwrap_or(n).max(begins[r]),
+            )
+        })
+        .collect();
+    let rest = |i: usize| i > 0 && i < n && used[i] - used[i - 1] > REST;
+    for r in 0..rows {
+        let (a, b) = spans[r];
+        let mut edges = vec![a];
+        edges.extend((a + 1..b).filter(|i| rest(*i)));
+        edges.push(b);
+        if edges.len() < 3 {
+            continue;
+        }
+        // a moment after the rest is only the next word found a little late
+        let least = (6).min((b - a) / 2).max(1);
+        let best = edges
+            .windows(2)
+            .rfind(|e| e[1] - e[0] >= least)
+            .map_or((a, b), |e| (e[0], e[1]));
+        spans[r] = best;
+        // before the rest: the end of the token before; after it: the start of the next
+        if r > 0 && best.0 > a && spans[r - 1].1 == a && !rest(a) {
+            spans[r - 1].1 = edges[1];
+        }
+        if r + 1 < rows && best.1 < b && !rest(b) {
+            let last = edges[edges.len() - 2];
+            spans[r + 1].0 = spans[r + 1].0.min(last);
+        }
+    }
+    spans
+        .into_iter()
+        .map(|(a, b)| {
+            let first = used[a.min(n - 1)];
+            (first, if b > a { used[b - 1] + 1 } else { first })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeating_end_is_found_and_kept_once() {
+        assert_eq!(loops(&[1, 2, 3, 4, 5]), None);
+        let mut ids = vec![9, 9, 7];
+        for _ in 0..4 {
+            ids.extend([1, 2, 3]);
+        }
+        assert_eq!(loops(&ids), Some(6));
+        // "no no no" is something people say
+        assert_eq!(loops(&[4, 5, 5, 5]), None);
+    }
+
+    #[test]
+    fn the_cheapest_way_follows_the_bright_cells() {
+        let mut m = vec![-0.1f32; 3 * 9];
+        for c in 0..3 {
+            m[c] = 1.0;
+            m[9 + 3 + c] = 1.0;
+            m[18 + 6 + c] = 1.0;
+        }
+        assert_eq!(walk(&m, 3, 9), [0, 3, 6]);
+    }
+
+    #[test]
+    fn windows_start_and_end_in_silence() {
+        let step = voice::STEP as f64 / RATE;
+        let mut c = vec![0.0f32; (100.0 / step) as usize];
+        let mut on = |a: f64, b: f64| {
+            c[(a / step) as usize..(b / step) as usize].fill(0.9);
+        };
+        on(1.0, 10.0);
+        on(11.0, 25.0);
+        on(26.0, 35.0);
+        on(60.0, 61.0);
+        let w = windows(&c, 100.0);
+        assert_eq!(w.len(), 3, "{w:?}");
+        assert!(
+            (w[0].0 - 0.8).abs() < 0.1 && (w[0].1 - 25.2).abs() < 0.1,
+            "{w:?}"
+        );
+        assert!(w.iter().all(|(a, b)| b - a <= 30.0));
+    }
+
+    /// Rows that look at one stretch each, a little at its neighbours, on `n` columns.
+    fn view(n: usize, looks: &[(usize, usize)]) -> Vec<f32> {
+        looks
+            .iter()
+            .flat_map(|(a, b)| (0..n).map(move |c| if (*a..*b).contains(&c) { 2.0 } else { -0.2 }))
+            .collect()
+    }
+
+    #[test]
+    fn silence_belongs_to_no_word() {
+        // voice at 5..30 and 80..120; the second word starts after the rest
+        let voiced: Vec<bool> = (0..150)
+            .map(|c| (5..30).contains(&c) || (80..120).contains(&c))
+            .collect();
+        let s = place(&view(150, &[(5, 30), (80, 119), (119, 120)]), 3, &voiced);
+        assert_eq!(s, [(5, 30), (80, 119), (119, 120)]);
+    }
+
+    #[test]
+    fn a_word_across_a_rest_stays_where_it_is_said() {
+        // "is" drawn out over 60..75, "looking" at 122..135 but begun too early in the model's view
+        let voiced: Vec<bool> = (0..200)
+            .map(|c| (0..30).contains(&c) || (60..75).contains(&c) || (122..170).contains(&c))
+            .collect();
+        let m = view(200, &[(0, 30), (30, 68), (68, 135), (135, 169), (169, 170)]);
+        let s = place(&m, 5, &voiced);
+        assert_eq!(s, [(0, 30), (60, 75), (122, 135), (135, 169), (169, 170)]);
+    }
+}

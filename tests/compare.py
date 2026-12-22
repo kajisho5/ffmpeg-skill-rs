@@ -4388,13 +4388,14 @@ def sample(cases):
 EXE = ".exe" if os.name == "nt" else ""
 
 
-def named_tools(rs: Path, tools, into: Path) -> Path:
-    """The one program under each tool's name, as a link to it: what a caller of `cut` alone has."""
+def named_tools(rs: Path, into: Path) -> Path:
+    """The one program under each tool's name, as a link to it: what a caller of `cut` alone has.
+    All of them: a batch or a project calls tools that are not the one being compared."""
     program = rs / ("ffmpeg-skill" + EXE)
     if not program.is_file():
         sys.exit(f"not found: {program}")
     into.mkdir()
-    for t in tools:
+    for t in ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS]:
         name = into / (t + EXE)
         try:
             os.symlink(program, name)
@@ -4423,7 +4424,7 @@ def main() -> int:
         if not (Path(args.py).resolve() / "scripts" / f"{t}.py").exists():
             sys.exit(f"not found: {t}.py in {args.py}")
     work = Path(tempfile.mkdtemp(prefix="ffskill-compare-"))
-    rs = named_tools(rs, tools, work / "tools")
+    rs = named_tools(rs, work / "tools")
     total, failures = 0, 0
     if "probe" in tools:
         n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", rs / ("probe" + EXE), work)

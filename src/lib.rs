@@ -36,6 +36,7 @@ pub mod projectdiff;
 pub mod py;
 pub mod pyjson;
 pub mod runner;
+pub mod see;
 pub mod signals;
 pub mod silence_plan;
 pub mod stage;

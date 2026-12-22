@@ -271,6 +271,81 @@ fn capture_child(
     (out, stopped)
 }
 
+/// A child whose stdout is handed to `each` in pieces of `size` bytes as it comes (an incomplete
+/// last piece is dropped), so a long picture or sound is never held whole. `each` answers false to
+/// stop early. Stopped with this run like any other child; None when it passed `limit`.
+pub fn stream_child(
+    cmd: &[String],
+    size: usize,
+    limit: Option<f64>,
+    mut each: impl FnMut(Vec<u8>) -> bool,
+) -> Option<Output> {
+    use crate::signals;
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    if signals::pending() != 0 {
+        interrupted(&[]);
+    }
+    let mut child = match Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => missing_tool(&basename(&cmd[0])),
+    };
+    let err_h = read_all(child.stderr.take().unwrap());
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = sync_channel::<Vec<u8>>(4);
+    let reader = std::thread::spawn(move || {
+        loop {
+            let mut buf = vec![0u8; size];
+            if stdout.read_exact(&mut buf).is_err() || tx.send(buf).is_err() {
+                return;
+            }
+        }
+    });
+    let t0 = Instant::now();
+    let (mut early, mut late) = (false, false);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(piece) => {
+                if !each(piece) {
+                    early = true;
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if signals::pending() != 0 {
+            signals::stop_child(&mut child, false);
+            break;
+        }
+        if limit.is_some_and(|l| t0.elapsed().as_secs_f64() > l) {
+            late = true;
+            break;
+        }
+    }
+    drop(rx);
+    if early || late {
+        os::kill(&mut child);
+    }
+    let status = child.wait().unwrap();
+    let _ = reader.join();
+    if signals::pending() != 0 && !signals::reports() {
+        interrupted(cmd);
+    }
+    let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+    (!late).then(|| Output {
+        code: if early { 0 } else { os::exit_code(status) },
+        stdout: String::new(),
+        stderr,
+        raw: vec![],
+    })
+}
+
 /// runner._on_signal(): the stopped command's partial output removed, and what is kept said.
 fn interrupted(cmd: &[String]) -> ! {
     if !cmd.is_empty() {

@@ -61,6 +61,14 @@ in English and Japanese, streets, sea, sport) and the pictures have been looked 
 - **Save often**: commit after each step that works, and keep a copy on a branch without a pull
   request.
 
+## Showing it
+
+Added by the owner on 2026-12-23: an all-new social preview, a README designed from scratch, and a
+launch video for X at 1:1. All three share one look and tell one story: what 5.0 became, and how far
+that is from 4.x. The numbers come from giving the same footage and the same request to the last 4.x
+and to 5.0 (calls, seconds, conditions met), and the pictures from what 5.0 wrote. They are made after
+`make short` works, because they show it.
+
 ## Limits
 
 - **No CI until the owner says so**: no push to a branch with an open pull request, no new one, no
