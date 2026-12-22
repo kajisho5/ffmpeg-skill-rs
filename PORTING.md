@@ -78,7 +78,7 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `color` | 698 | partial (`--keep-alpha`, a source with an alpha plane on a re-encode outside `--dry-run`, a `LUT_3D_SIZE` of more than twelve digits, `--plan`, `--hw` refused): 166 cases |
 | `overlay` | 774 | ported (`--plan`, `--hw`, `--keep-alpha`, `--text` with a character outside printable ASCII, a pixel `--position` past 15 digits refused): 206 cases |
 | `graphics` | 932 | ported (`--plan`, `--hw`, `--keep-alpha`, template text with a character outside printable ASCII, a Vietnamese `--lang` without a font file refused): 203 cases |
-| `check` | 982 | partial (`--content`, `--levels`, `--compare`, `--expect-changed`, `--expect-audio-changed`, `--expect-removed`, `--change-grid`, `--change-floor`, `--plan` refused): 68 cases |
+| `check` | 982 | partial (`--levels`, `--plan` refused): 125 cases |
 | `fit` | 1001 | ported (`--plan`, `--hw`, a `--crop-path` file that is not valid JSON or cannot be read for a reason but permission, a `--crop-path` number past 9e15, an aspect side or a centred `--rect` box of more than 30 digits refused): 265 cases |
 | `silence` | 1004 | partial (`--filler` and the sentence flags with word timings to read, `--transcribe`, the pacing profiles `--profile`/`--protect-ranges`/`--extract-profile`/`--references`, `--plan`, `--hw` refused): 233 cases |
 | `join` | 1094 | ported (`--plan`, `--hw` refused): 139 cases |
@@ -87,4 +87,4 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `batch` | 1416 | not started |
 | `cut` | 2227 | partial (`--smart`, `--snap beats`, `--words`/`--word-segments`, `--audition`, `--plan`, `--hw` refused): 231 cases |
 | `caption` | 2239 | ported (`--transcribe`, `--plan`, `--hw`, a burned cue with a character outside printable ASCII, a Vietnamese `--language` on drawn text, a cue time past 1e35 s refused): 264 cases |
-| `render` | 2878 | not started |
+| `render` | 2878 | ported (`--plan`, `--hw`, a stage in a mode its own port refuses, a saved plan of `batch`, of a `sequence` bound to its frames or of `silence` with a pacing cut plan, a project that is not UTF-8 or holds `NaN`, `Infinity`, a lone surrogate or a whole number past 64 bits, a frame side of more than nine digits, a timeline time past 128-bit fractions refused before anything is written): 361 cases |

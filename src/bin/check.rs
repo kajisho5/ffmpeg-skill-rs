@@ -2,15 +2,17 @@
 //! fps, vfr, video codec, pixel format, colour, file size, audio, sample rate, loudness and true
 //! peak, a silent track, podcast channels and chapters, subtitles) against one platform's spec from
 //! the shared table, judgement rows WARN without a named --platform, upload limits as guidance,
-//! --expect-identity, the PASS/WARN/FAIL table without --json and the result or failure document
+//! --content (contentcheck.rs), --compare with --expect-changed, --expect-audio-changed,
+//! --expect-removed, --change-grid and --change-floor (changecheck.rs), --expect-identity, the PASS/WARN/FAIL table without --json and the result or failure document
 //! with it. tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --content, --levels, --compare, --expect-changed,
-//! --expect-audio-changed, --expect-removed, --change-grid, --change-floor, --plan, and the
-//! environment variables listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): --levels, --plan, and the environment variables listed in
+//! runner::refuse_env.
 
 use ffskill::analysis::{display_size, dry_run_input_pending, own_length, run_analysis};
 use ffskill::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse};
+use ffskill::changecheck::{self, Asked};
+use ffskill::contentcheck;
 use ffskill::decision::truthy;
 use ffskill::emit::emit_none;
 use ffskill::probe::{Role, probe};
@@ -293,21 +295,21 @@ fn options() -> Vec<Opt> {
         opt(
             &["--expect-changed"],
             "expect_changed",
-            Ty::Str,
+            Ty::Append,
             "",
             Val::None,
         ),
         opt(
             &["--expect-audio-changed"],
             "expect_audio_changed",
-            Ty::Str,
+            Ty::Append,
             "",
             Val::None,
         ),
         opt(
             &["--expect-removed"],
             "expect_removed",
-            Ty::Str,
+            Ty::Append,
             "",
             Val::None,
         ),
@@ -514,19 +516,16 @@ fn main() {
             g(levels_tolerance)
         ));
     }
-    for (dest, flag) in [
-        ("content", "--content"),
-        ("levels", "--levels"),
-        ("compare", "--compare"),
-        ("expect_changed", "--expect-changed"),
-        ("expect_audio_changed", "--expect-audio-changed"),
-        ("expect_removed", "--expect-removed"),
-        ("change_grid", "--change-grid"),
-        ("change_floor", "--change-floor"),
-    ] {
-        if a.given.contains(&dest) {
-            not_ported(TOOL, flag);
-        }
+    let ask = Asked::read(
+        a.str("compare"),
+        &a.list("expect_changed"),
+        &a.list("expect_audio_changed"),
+        &a.list("expect_removed"),
+        a.int("change_grid"),
+        a.int("change_floor"),
+    );
+    if a.str("levels").is_some() {
+        not_ported(TOOL, "--levels");
     }
 
     let mut expected_identity: Option<(i128, i128)> = None;
@@ -964,9 +963,28 @@ fn main() {
         );
     }
 
+    let mut notes: Vec<String> = vec![];
+    let mut row = |name: &str, status: &str, value: Value, expect: &str, fix: &str, why: &str| {
+        r.row(name, status, value, expect, fix, why)
+    };
+    if a.flag("content") {
+        contentcheck::rows(&input, &meta, dur, &mut row);
+    }
+    // each asks for itself, so a dry run's skipped measurement is said once a row
+    let there = |asked: bool| asked && !dry_run_input_pending(&ask.reference);
+    let (mut scope, mut audio_scope) = (None, None);
+    if there(!ask.reference.is_empty()) {
+        changecheck::similarity(&input, &ask.reference, &meta, &mut notes, &mut row);
+    }
+    if there(ask.picture.is_some()) {
+        scope = changecheck::picture_scope(&input, &ask, &meta, &mut notes, &mut row);
+    }
+    if there(ask.sound.is_some()) {
+        audio_scope = changecheck::sound_scope(&input, &ask, &meta, &mut notes, &mut row);
+    }
+
     let pending = dry_run_input_pending(&input);
     let identity = if pending { None } else { file_identity(&input) };
-    let mut notes: Vec<String> = vec![];
     if identity.is_some() && identity != identity_before && expected_identity.is_none() {
         notes.push("the file changed while it was being checked: input_identity is the file as it was at the end, and the rows may describe an earlier one; check it again".into());
     }
@@ -1057,6 +1075,11 @@ fn main() {
     let mut extra: Vec<(String, Value)> = vec![];
     if !all_notes.is_empty() {
         extra.push(("notes".into(), json!(all_notes)));
+    }
+    for (key, doc) in [("change_scope", scope), ("audio_change_scope", audio_scope)] {
+        if let Some(d) = doc {
+            extra.push((key.into(), d));
+        }
     }
     if let Some(id) = &identity {
         extra.push(("input_identity".into(), id.clone()));

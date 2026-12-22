@@ -730,11 +730,11 @@ pub fn exact_rate_opt(fps: f64) -> Option<Frac> {
     if f.0 <= 0 { None } else { Some(f) }
 }
 
-fn drop_frame(drop: bool, rate: Frac) -> bool {
+pub fn drop_frame(drop: bool, rate: Frac) -> bool {
     drop && rate.1 == 1001 && [30, 60].contains(&round_int(rate.0 as f64 / rate.1 as f64))
 }
 
-fn start_tc_frames(tc: &Value, rate: Frac) -> i128 {
+pub fn start_tc_frames(tc: &Value, rate: Frac) -> i128 {
     let value = tc["value"].as_str().unwrap_or("").trim().to_string();
     let parts: Vec<&str> = value.split([':', ';', '.']).collect();
     let sep_ok = value.len() >= 11
@@ -766,14 +766,14 @@ fn start_tc_frames(tc: &Value, rate: Frac) -> i128 {
     frames
 }
 
-fn tc_text(frames: i128, fps: i128) -> String {
+pub fn tc_text(frames: i128, fps: i128) -> String {
     let (h, rem) = (frames.div_euclid(fps * 3600), frames.rem_euclid(fps * 3600));
     let (m, rem) = (rem.div_euclid(fps * 60), rem.rem_euclid(fps * 60));
     let (s, f) = (rem.div_euclid(fps), rem.rem_euclid(fps));
     format!("{h:02}:{m:02}:{s:02}:{f:02}")
 }
 
-fn tc_label(frames: i128, rate: Frac, drop: bool) -> String {
+pub fn tc_label(frames: i128, rate: Frac, drop: bool) -> String {
     let nominal = round_int(rate.0 as f64 / rate.1 as f64) as i128;
     if !drop_frame(drop, rate) {
         return if nominal >= 1 {

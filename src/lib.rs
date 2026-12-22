@@ -11,7 +11,10 @@ pub mod analysis;
 pub mod args;
 pub mod brand;
 pub mod captions;
+pub mod changecheck;
 pub mod color;
+pub mod contentcheck;
+pub mod cuetimes;
 pub mod cutting;
 pub mod decision;
 pub mod emit;
@@ -21,13 +24,20 @@ pub mod helps;
 pub mod layers;
 pub mod levels;
 pub mod mixing;
+pub mod planrun;
 pub mod platforms;
 pub mod probe;
+pub mod project;
+pub mod projectdiff;
 pub mod py;
+pub mod pyjson;
 pub mod runner;
 pub mod silence_plan;
+pub mod stage;
+pub mod stagecache;
 pub mod state;
 pub mod text;
+pub mod timeline;
 pub mod xcorr;
 
 /// A refusal or failure, as ffmpeg-skill's die()/refuse() report it: "error: ..." and "hint: ..."
@@ -186,8 +196,13 @@ fn write(v: &Value, out: &mut String, indent: Option<usize>, level: usize) {
 
 /// json.dumps(v, indent=2, ensure_ascii=False): ffmpeg-skill's print_json().
 pub fn pretty(v: &Value) -> String {
+    indented(v, 2)
+}
+
+/// json.dumps(v, indent=N, ensure_ascii=False)
+pub fn indented(v: &Value, indent: usize) -> String {
     let mut s = String::new();
-    write(v, &mut s, Some(2), 0);
+    write(v, &mut s, Some(indent), 0);
     s
 }
 

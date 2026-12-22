@@ -26,7 +26,8 @@ it against ffmpeg-skill's `main` on every pull request.
 | `insert` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace`, on still fixtures | 72 of 72 |
 | `cropdetect` | everything but `--plan` (refused as not ported); the result document (or the JSON printed without --json), every stderr line and the files left compared | 47 of 47 |
 | `scenes` | everything but `--beats`, `--find`/`--words`/`--nth` and `--plan` (refused as not ported): cuts, highlights and `--edl`, `--shots`, `--audio-peaks`, `--speech`, `--sheet`; compared as `cropdetect`, the sheet and EDL byte for byte | 66 of 66 |
-| `check` | the delivery rows on every platform, loudness, a silent track, `--expect-identity`, the text table; `--content`, `--levels`, `--compare`, `--expect-changed`/`--expect-audio-changed`/`--expect-removed`, `--change-grid`/`--change-floor` and `--plan` refused as not ported; compared as `cropdetect` | 68 of 68 |
+| `check` | everything but `--levels` and `--plan` (refused as not ported); compared as `cropdetect` | 125 of 125 |
+| `render` | everything but `--plan`, `--hw` and a stage in a mode its own port refuses (see the top of `src/bin/render.rs`), refused before anything is written; the result or failure document, every stderr line and every file left compared, the cache, the exported timelines and the written projects among them | 361 of 361 |
 
 The re-encoding tools share a core in the library, ported from ffmpeg-skill's `_common`:
 `state` (the run's flags, commands and collector; die/refuse and the failure document), `args`
@@ -61,7 +62,7 @@ reference ends in a traceback (a result with no picture, speedramp's empty segme
 ends the same way: exit 1, no document.
 
 Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw`, the variables
-`FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_STAGE`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,
+`FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,
 `FFMPEG_SKILL_MCP_PROGRESS`, `FFMPEG_SKILL_USAGE_LOG`, an argument with a control character, an
 FFmpeg outside 6.x-9.x or a git build (its untested-build warning), an output lock held by another
 run, and --codec av1 on a build without libsvtav1. SIGINT/SIGTERM handling (`kind: interrupted`) is
