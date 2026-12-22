@@ -10,7 +10,7 @@ fn main() {
         .map(|b| f32::from_le_bytes(*b))
         .collect();
     let l = Listener::open(std::path::Path::new(&a[1])).unwrap();
-    let h = l.listen(&pcm, None, |_| {}).unwrap();
+    let h = l.listen(&pcm, None, |_, _| {}).unwrap();
     let c = voice::chances(&pcm);
     let show = |v: &[(f64, f64)]| {
         v.iter()

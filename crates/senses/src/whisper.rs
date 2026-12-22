@@ -559,12 +559,12 @@ impl Listener {
     }
 
     /// Every word said in `pcm` (16 kHz, one channel). `language`: a code, or None to find out.
-    /// `told` hears the seconds done after each window.
+    /// `told` hears the seconds done and the words so far after each window.
     pub fn listen(
         &self,
         pcm: &[f32],
         language: Option<&str>,
-        mut told: impl FnMut(f64),
+        mut told: impl FnMut(f64, &[Word]),
     ) -> Result<Heard, String> {
         let chances = voice::chances(pcm);
         let parts = windows(&chances, pcm.len() as f64 / RATE);
@@ -611,7 +611,7 @@ impl Listener {
                 w.end = (w.end + from).min(to);
                 heard.words.push(w);
             }
-            told(to);
+            told(to, &heard.words);
         }
         for i in 1..heard.words.len() {
             let before = heard.words[i - 1].start;

@@ -215,8 +215,8 @@ fn shots(src: &Source, pieces: &[(u64, u64)], seen: &Seen, e: &Edit, across: boo
     out
 }
 
-/// The first of `places` where a band `tall` high meets no face and nothing `taken`; the last when
-/// all of them do. Everything is in parts of the frame, `span` in its frames.
+/// The first of `places` where a band `tall` high meets no face and nothing `taken`; where all of them
+/// do, the one that covers least. Everything is in parts of the frame, `span` in its frames.
 fn free(
     places: &[f64],
     tall: f64,
@@ -229,20 +229,30 @@ fn free(
         .filter(|(n, _)| span.0 <= *n && *n < span.1)
         .map(|(_, f)| f)
         .collect();
-    let meets = |y: f64| {
+    // how much of a face it lies on; a forehead or a chin just touched is no harm
+    let covers = |y: f64| {
         let (a, b) = (y - tall / 2.0, y + tall / 2.0);
-        // a forehead or a chin just touched is no harm
-        let hit = near
+        let over: Vec<f64> = near
             .iter()
-            .filter(|f| b.min((f.y + f.h) as f64) - a.max(f.y as f64) > 0.15 * tall)
-            .count();
-        taken.is_some_and(|(p, q)| b > p && a < q) || 10 * hit > near.len()
+            .map(|f| b.min((f.y + f.h) as f64) - a.max(f.y as f64))
+            .filter(|o| *o > 0.15 * tall)
+            .collect();
+        if taken.is_some_and(|(p, q)| b > p && a < q) {
+            f64::INFINITY
+        } else if 10 * over.len() > near.len() {
+            over.iter().sum()
+        } else {
+            0.0
+        }
     };
-    places
-        .iter()
-        .copied()
-        .find(|y| !meets(*y))
-        .unwrap_or(places[places.len() - 1])
+    let mut best = (places[0], covers(places[0]));
+    for y in &places[1..] {
+        let c = covers(*y);
+        if c < best.1 {
+            best = (*y, c);
+        }
+    }
+    best.0
 }
 
 /// What of the picture's width the letters may take.
@@ -330,7 +340,7 @@ pub fn plan(src: &Source, h: &Heard, seen: &Seen, e: &Edit, letters: &mut Letter
         let places = if upright && safe.bottom > 0.1 {
             [0.68, low, 0.62]
         } else {
-            [low, low - 0.03, low]
+            [low, low - 0.03, low - 0.06]
         };
         free(&places, tall, &faces, (0, frames), None)
     });
@@ -350,7 +360,7 @@ pub fn plan(src: &Source, h: &Heard, seen: &Seen, e: &Edit, letters: &mut Letter
                 let places = if upright {
                     [top, 0.46, 0.54, 0.24]
                 } else {
-                    [top, low, 0.5, top]
+                    [top, low, 0.5, 0.3]
                 };
                 free(&places, tall, &faces, (0, title.frames), taken)
             });

@@ -39,7 +39,8 @@ pub struct Ask {
     pub model: Option<String>,
 }
 
-pub fn heard(src: &Source, ask: &Ask, cache: &Cache) -> Heard {
+/// `told`: the seconds listened to and the words so far, while it goes on.
+pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Word])) -> Heard {
     let mut out = Heard {
         words: vec![],
         speech: vec![],
@@ -67,7 +68,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache) -> Heard {
             let pcm = sound::for_the_ear(&src.path);
             let chances = voice::chances(&pcm);
             if let Some(m) = &model {
-                let said = listen::hear(&pcm, m, ask.language.as_deref());
+                let said = listen::hear(&pcm, m, ask.language.as_deref(), told);
                 (out.words, out.language, out.from, out.known) =
                     (said.words, said.language, said.from, true);
             }
@@ -225,7 +226,7 @@ pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
 pub fn both(src: &Source, ask: &Ask, cache: &Cache) -> (Heard, Option<Seen>) {
     std::thread::scope(|s| {
         let eyes = (src.seconds <= LOOK_AT_ALL).then(|| s.spawn(|| seen(src, &[], cache)));
-        let h = heard(src, ask, cache);
+        let h = heard(src, ask, cache, |_, _| {});
         (h, eyes.and_then(|e| e.join().ok()))
     })
 }

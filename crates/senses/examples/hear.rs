@@ -14,7 +14,7 @@ fn main() {
         .collect();
     let t = std::time::Instant::now();
     let h = l
-        .listen(&pcm, a.get(3).map(String::as_str), |s| {
+        .listen(&pcm, a.get(3).map(String::as_str), |s, _| {
             eprintln!("  heard to {s:.1} s")
         })
         .unwrap();

@@ -8,7 +8,7 @@ use std::process::exit;
 fn overview() -> String {
     let mut out = String::from(
         "usage: ffmpeg-skill make short talk.mp4\n       ffmpeg-skill TOOL [arguments]\n\n\
-         whole jobs in one call:\n  make short   someone talking, as a finished vertical clip\n\ntools:\n",
+         whole jobs in one call:\n  make short   someone talking, as a finished vertical clip\n  review       change it by its words, in the browser\n\ntools:\n",
     );
     let width = TOOLS.iter().map(|(n, _)| n.len()).max().unwrap_or(0) + 2;
     for row in TOOLS.chunks(76 / width) {
@@ -56,14 +56,18 @@ fn main() {
         println!("{}", overview());
         return;
     }
-    let own = |n: &str| (n == "make").then_some(make::main as fn());
+    let own = |n: &str| match n {
+        "make" => Some(make::main as fn()),
+        "review" => Some(make::page::main as fn()),
+        _ => None,
+    };
     let Some(start) = own(&name).or_else(|| find(&name)) else {
         let near = ffskill::brand::close_match(
             &name,
             &TOOLS
                 .iter()
                 .map(|(n, _)| *n)
-                .chain(["make"])
+                .chain(["make", "review"])
                 .collect::<Vec<_>>(),
         );
         eprintln!(

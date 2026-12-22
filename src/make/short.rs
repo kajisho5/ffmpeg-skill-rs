@@ -451,6 +451,15 @@ pub fn main() {
         );
         html = Some(name);
     }
+    if !st().dry_run {
+        let full = std::fs::canonicalize(&src.path)
+            .map_or(src.path.clone(), |p| p.to_string_lossy().into());
+        Cache::about(&output, !a.flag("no_cache")).put(
+            "made",
+            &Value::Null,
+            &json!({"source": full, "edit": e.to_json()}),
+        );
+    }
     clock.lap("check and picture");
     let told = Told {
         output: &output,

@@ -14,21 +14,43 @@ pub struct Sentence {
     pub text: String,
 }
 
-/// `words` as sentences: to the mark that ends one, or to a rest where the listener wrote none. One
-/// that goes on for more than `longest` seconds is divided at its commas and rests.
+/// After so long a rest something else begins, whatever was written.
+const FAR: f64 = 3.5;
+/// A rest that ends a sentence where the listener wrote no marks.
+const REST: f64 = 1.0;
+
+/// `words` as sentences: to the mark that ends one. Somebody who stops to think in the middle of a
+/// sentence has not ended it; only where the listener wrote no mark does a rest end one. One that
+/// goes on for more than `longest` seconds is divided at its commas and rests.
 pub fn sentences(words: &[Word], language: &str, longest: f64) -> Vec<Sentence> {
+    let rest = |i: usize| {
+        words
+            .get(i + 1)
+            .map_or(f64::INFINITY, |n| n.start - words[i].end)
+    };
     let mut out = vec![];
     let mut from = 0;
     for i in 0..words.len() {
-        let rest = words
-            .get(i + 1)
-            .map_or(f64::INFINITY, |n| n.start - words[i].end);
-        if ends_sentence(&words[i].text) || rest > 1.0 {
-            divide(words, language, from, i + 1, longest, &mut out);
-            from = i + 1;
+        let marked = ends_sentence(&words[i].text);
+        if !marked && rest(i) <= FAR {
+            continue;
+        }
+        let whole = marked && spoken(&words[from..=i]) <= longest;
+        for j in from..=i {
+            if j == i || !whole && rest(j) > REST {
+                divide(words, language, from, j + 1, longest, &mut out);
+                from = j + 1;
+            }
         }
     }
     out
+}
+
+/// How long it takes to say them without the rests.
+fn spoken(words: &[Word]) -> f64 {
+    let said = words.last().map_or(0.0, |w| w.end) - words.first().map_or(0.0, |w| w.start);
+    let rests = words.windows(2).map(|w| w[1].start - w[0].end);
+    said - rests.filter(|r| *r > 0.4).map(|r| r - 0.4).sum::<f64>()
 }
 
 fn divide(
@@ -42,7 +64,7 @@ fn divide(
     if from >= to {
         return;
     }
-    if words[to - 1].end - words[from].start > longest && to - from > 3 {
+    if spoken(&words[from..to]) > longest && to - from > 3 {
         // the best place near the middle: after a comma, at the longest rest
         let (a, b) = (from + (to - from) / 4, to - (to - from) / 4);
         let rest = |i: usize| words[i + 1].start - words[i].end;
@@ -140,6 +162,33 @@ mod tests {
         let t: Vec<&str> = s.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(t, ["Hello there.", "This is one thing", "we say"]);
         assert_eq!((s[1].from, s[1].to), (2, 6));
+    }
+
+    #[test]
+    fn who_stops_to_think_has_not_ended_the_sentence() {
+        let mut w = said("The first thing that matters is looking closely. And then");
+        for (i, x) in w.iter_mut().enumerate() {
+            let rests = [5, 6].iter().filter(|n| i >= **n).count() as f64;
+            x.start += 2.0 * rests;
+            x.end += 2.0 * rests;
+        }
+        let t: Vec<String> = sentences(&w, "en", 20.0)
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(
+            t,
+            [
+                "The first thing that matters is looking closely.",
+                "And then"
+            ]
+        );
+        // after a rest as long as this something else begins
+        for x in &mut w[4..] {
+            x.start += 4.0;
+            x.end += 4.0;
+        }
+        assert_eq!(sentences(&w, "en", 20.0).len(), 3);
     }
 
     #[test]

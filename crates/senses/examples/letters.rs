@@ -1,16 +1,13 @@
 //! letters BACKGROUND.png OUT.png LANGUAGE "line one|line two" ACTIVE_WORD STYLE [FONT]: one caption over a picture.
+//! More fonts are looked for in the folder FONTS.
 use senses::letters::{Ink, Letters, Style, plate};
 use tiny_skia::Pixmap;
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let mut on = Pixmap::decode_png(&std::fs::read(&a[1]).unwrap()).unwrap();
     let t = std::time::Instant::now();
-    let mut l = Letters::new(
-        &a[3],
-        &[
-            "/tmp/claude-0/-home-user-ffmpeg-skill/a72671d8-6f4b-55d8-a7e0-cf4a2d328e78/scratchpad/v5/fonts",
-        ],
-    );
+    let folder = std::env::var("FONTS").unwrap_or_default();
+    let mut l = Letters::new(&a[3], &[folder.as_str()]);
     eprintln!("fonts {:.1?}", t.elapsed());
     let cjk = senses::breaks::unspaced(&a[3]);
     let size = on.width() as f32 * if cjk { 0.068 } else { 0.072 };

@@ -121,8 +121,13 @@ pub fn from_file(path: &str, language: &str) -> Said {
     }
 }
 
-/// Listen to `pcm` with the model that is here.
-pub fn hear(pcm: &[f32], (name, folder): &(String, PathBuf), language: Option<&str>) -> Said {
+/// Listen to `pcm` with the model that is here. `told`: the seconds done and the words so far.
+pub fn hear(
+    pcm: &[f32],
+    (name, folder): &(String, PathBuf),
+    language: Option<&str>,
+    told: impl FnMut(f64, &[Word]),
+) -> Said {
     info(&format!("listening with {name} ..."));
     let opened = Listener::open(folder).unwrap_or_else(|e| {
         die_hint(
@@ -133,7 +138,7 @@ pub fn hear(pcm: &[f32], (name, folder): &(String, PathBuf), language: Option<&s
             "fetch it again with ffmpeg-skill setup speech --overwrite",
         )
     });
-    let heard = opened.listen(pcm, language, |_| {}).unwrap_or_else(|e| {
+    let heard = opened.listen(pcm, language, told).unwrap_or_else(|e| {
         die_hint(
             format!("listening failed: {e}"),
             "give the words with --captions FILE.srt, or leave them out with --captions off",
