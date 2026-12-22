@@ -3570,6 +3570,10 @@ CAPTION_CASES += [
 # line. `--every` keeps these whatever it leaves out.
 _LONG_ENV = "WRITE:env.json=" + json.dumps({"interpolation": "linear_db", "points": [
     {"t": round(0.005 * i, 3), "gain_db": -(i % 7)} for i in range(400)]})
+if os.name != "nt":
+    # not on Windows: there the Python version ends the package manager's shim and then waits for the
+    # ffmpeg it started, so its --timeout only takes effect when that has finished
+    BACKGROUND_CASES.append(("--timeout reached", ["-o", "OUT.mp4", "--duration", "36000", "--timeout", "4"]))
 COMMON_WRITE_CASES.append(("path: in a folder, with / and no -o", ["SUB:sdr.mp4"]))
 ANALYSIS_PATH_CASES = [
     ("path: in a folder, with /", ["COPYTO:full.mp4:sub/full.mp4", "sub/full.mp4"]),
@@ -3983,6 +3987,8 @@ ANALYSIS_CASES["report"] = [
 ]
 
 ANALYSIS_CASES["verify"] = [
+    ("path: in a folder, with /", ["COPYTO:tone.wav:sub/tone.wav", "sub/tone.wav", "--quick"]),
+    ("path: a folder of files", ["COPYTO:tone.wav:sub/tone.wav", "COPYTO:tone.wav:sub/b/Tone2.wav", "sub/", "--quick", "--report", "OUT.md"]),
     ("a sound file, --quick", ["@tone.wav", "--quick"]),
     ("a sound file, --quick, text", ["@tone.wav", "--quick", "NOJSON"]),
     ("--report", ["@tone.wav", "--quick", "--report", "OUT.md"]),
@@ -4339,7 +4345,7 @@ ANALYSIS_CASES["scenes"] += [
 
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
-    common = ([] if tool in ("report", "verify") else ANALYSIS_COMMON) + ANALYSIS_PATH_CASES  # their own cases
+    common = {"verify": [], "report": ANALYSIS_PATH_CASES}.get(tool, ANALYSIS_COMMON + ANALYSIS_PATH_CASES)  # their own cases
     cases = sample([c for c in common + ANALYSIS_CASES[tool] if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):

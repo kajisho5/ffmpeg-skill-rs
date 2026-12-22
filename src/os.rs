@@ -587,6 +587,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_child_takes_what_it_started_with_it() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        // on Windows a shell that starts another program, as a package manager's shim does
+        let mut c = if WINDOWS {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 60 127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        let started = std::time::Instant::now();
+        let mut child = c.stdout(Stdio::piped()).spawn().unwrap();
+        let mut out = child.stdout.take().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        kill(&mut child);
+        child.wait().unwrap();
+        // the pipe ends when the last program holding it has
+        out.read_to_end(&mut vec![]).unwrap();
+        assert!(started.elapsed().as_secs() < 30);
+    }
+
+    #[test]
     fn programs_are_found_and_their_end_read() {
         let git = which("git").expect("git on PATH");
         assert!(isabs(&git));

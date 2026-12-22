@@ -29,9 +29,13 @@ The tools build and run on Linux, macOS and Windows; `src/os.rs` holds what diff
 case on Linux, and a sample of each kind of tool on macOS and Windows against the Python version on
 that same system (`tests/compare.py --every N`), with the FFmpeg ffmpeg-skill's own CI uses there.
 
-One thing is different on purpose: Python ends each line it prints on Windows with CR LF, the ports
-with LF. A text file they write has the line ends Python gives it. A VideoToolbox encode in place of
-an x264 or x265 the FFmpeg build lacks (Apple Silicon) is part of `--hw`, and refused with it.
+Two things are different on purpose, both on Windows. Python ends each line it prints with CR LF, the
+ports with LF; a text file they write has the line ends Python gives it. And at `--timeout` the ports
+end ffmpeg with everything it started: where a package manager's shim starts the real one, Python ends
+the shim and then waits for the other to finish.
+
+A VideoToolbox encode in place of an x264 or x265 the FFmpeg build lacks (Apple Silicon) is part of
+`--hw`, and refused with it.
 
 ## Order
 

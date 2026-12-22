@@ -66,8 +66,9 @@ Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw
 `FFMPEG_SKILL_ROOTS`, `FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`,
 `FFMPEG_SKILL_MCP_PROGRESS`, `FFMPEG_SKILL_USAGE_LOG`, an argument with a control character, an
 FFmpeg outside 6.x-9.x or a git build (its untested-build warning), an output lock held by another
-run, and --codec av1 on a build without libsvtav1. SIGINT/SIGTERM handling (`kind: interrupted`) is
-not ported either: a stopped Rust tool ends without a document.
+run, and VideoToolbox in place of a libx264 or libx265 the build lacks (Apple Silicon).
+SIGINT/SIGTERM handling (`kind: interrupted`) is not ported either: a stopped Rust tool ends without
+a document.
 
 x265, and x264 fed a 10-bit picture, are not byte-identical between two runs of the Python version
 itself; those cases (`NONDET` in `tests/compare.py`) compare everything but the file sizes, bitrates

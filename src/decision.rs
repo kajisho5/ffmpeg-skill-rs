@@ -6,7 +6,7 @@
 
 use crate::py::{g, round_int};
 use crate::runner::{ffmpeg_encoders, ffmpeg_version};
-use crate::state::{die_hint, refuse, st, warn};
+use crate::state::{die_hint, record_fallback, refuse, st, warn};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -507,10 +507,50 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
                     }
                     a.extend(extra);
                 }
-            } else {
+            } else if encs.contains("libaom-av1") {
+                // the slower AV1 encoder, with its own CRF scale and speed setting
+                record_fallback(
+                    "--codec av1: this ffmpeg build has no libsvtav1 (SVT-AV1), so libaom-av1 encodes instead (slower; -cpu-used 6, its own CRF scale)",
+                    "av1_encoder_libaom",
+                    vec![
+                        ("wanted", json!("libsvtav1")),
+                        ("used", json!("libaom-av1")),
+                    ],
+                );
+                let crf = clamped_crf("libaom-av1", crf, 63, crf).to_string();
+                a = [
+                    "-c:v",
+                    "libaom-av1",
+                    "-crf",
+                    &crf,
+                    "-b:v",
+                    "0",
+                    "-cpu-used",
+                    "6",
+                    "-row-mt",
+                    "1",
+                    "-pix_fmt",
+                    pix,
+                ]
+                .map(String::from)
+                .to_vec();
+                if hdr {
+                    a.extend(hdr_tag_args(v));
+                } else if keep {
+                    a.extend(sdr_bt709("libaom-av1").1);
+                }
+            } else if encs.is_empty() {
                 crate::state::not_ported(
                     "ffmpeg-skill",
-                    "--codec av1 on a build without libsvtav1",
+                    "--codec av1 with an encoder list that cannot be read",
+                );
+            } else {
+                refuse(
+                    "missing_tool",
+                    "encoder_missing",
+                    "--codec av1 needs an AV1 encoder (libsvtav1 or libaom-av1) and this ffmpeg build has neither",
+                    Some("install an ffmpeg built with SVT-AV1 (most distribution builds are), or use --codec hevc".into()),
+                    json!({"codec": "av1", "encoders": ["libsvtav1", "libaom-av1"]}),
                 );
             }
             a.extend(["-movflags".into(), "+faststart".into()]);
