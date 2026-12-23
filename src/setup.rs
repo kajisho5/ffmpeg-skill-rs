@@ -2,7 +2,7 @@
 //! and what to run for what does not.
 
 use crate::make::listen;
-use ffskill::args::{Ty, Val, apply_common, common_plain, opt, parse_optional_input, usage_error};
+use ffskill::args::{Ty, Val, apply_common, common_of, opt, parse_optional_input, usage_error};
 use ffskill::py::sha256_hex;
 use ffskill::runner::{ffmpeg_encoders, ffmpeg_filters, ffmpeg_version, require_tool};
 use ffskill::state::{die, die_hint, st};
@@ -82,20 +82,53 @@ fn fetch(url: &str, file: &Path) -> Result<(), String> {
 
 pub fn setup() {
     const TOOL: &str = "setup";
-    let mut opts = vec![opt(
-        &["--model"],
-        "model",
-        Ty::Str,
-        "small (250 MB, hears better) or base (78 MB, quicker)",
-        Val::Str("small".into()),
-    )];
-    opts.extend(common_plain());
+    let flag =
+        |name: &'static str, dest, help| opt(&[name], dest, Ty::Flag, help, Val::Bool(false));
+    let mut opts = vec![
+        flag(
+            "--claude",
+            "claude",
+            "for Claude Code (default: every agent that is here)",
+        ),
+        flag("--cursor", "cursor", "for Cursor"),
+        flag("--codex", "codex", "for Codex"),
+        flag("--all", "all", "for all three"),
+        flag(
+            "--project",
+            "project",
+            "only for the project in this folder (.claude/skills)",
+        ),
+        opt(
+            &["--dir"],
+            "dir",
+            Ty::Str,
+            "into this folder of skills",
+            Val::None,
+        ),
+        flag(
+            "--no-ffmpeg",
+            "no_ffmpeg",
+            "do not install FFmpeg when it is missing",
+        ),
+        flag("--uninstall", "uninstall", "take it all away again"),
+        opt(
+            &["--model"],
+            "model",
+            Ty::Str,
+            "with `setup speech`: small (250 MB, hears better) or base (78 MB, quicker)",
+            Val::Str("small".into()),
+        ),
+    ];
+    opts.extend(common_of(&["dry_run", "json"], 18));
     let mut a = parse_optional_input(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
+    if a.input.is_empty() {
+        return crate::install::run(&a);
+    }
     if a.input != "speech" {
         usage_error(
             TOOL,
-            "there is one thing to set up: ffmpeg-skill setup speech",
+            "ffmpeg-skill setup sets everything up, ffmpeg-skill setup speech fetches the speech model",
         );
     }
     let name = a.str("model").unwrap_or_default();
@@ -163,12 +196,14 @@ pub fn setup() {
 
 pub fn doctor() {
     const TOOL: &str = "doctor";
-    let opts = common_plain();
+    let opts = common_of(&["json"], 18);
     let mut a = parse_optional_input(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
     // without ffmpeg this ends with how to get it
     let (ffmpeg, _) = (require_tool("ffmpeg"), require_tool("ffprobe"));
     let (major, minor) = ffmpeg_version();
+    let release = st().ffmpeg_version.is_some_and(|v| v.1);
+    let untested = ffskill::runner::untested((major, minor), release);
     let (encoders, filters) = (ffmpeg_encoders(), ffmpeg_filters());
     let lacks = |all: &std::collections::HashSet<String>, wanted: &[(&str, &str)]| -> Vec<String> {
         wanted
@@ -212,20 +247,22 @@ pub fn doctor() {
         .filter(|(_, t)| !letters.line(&[t], &style).missing.is_empty())
         .map(|s| s.0)
         .collect();
+    let (skilled, older) = crate::install::installed();
+    let version = env!("CARGO_PKG_VERSION");
     let needed =
         ["libx264", "aac"].iter().all(|e| encoders.contains(*e)) && filters.contains("overlay");
     if st().json {
         println!(
             "{}",
-            json!({"status": "completed", "ready": needed, "ffmpeg": format!("{major}.{minor}"), "ffmpeg_path": ffmpeg, "missing": missing, "speech": model, "no_font_for": without})
+            json!({"status": "completed", "ready": needed, "version": version, "skill": skilled, "skill_of_another_version": older, "ffmpeg": format!("{major}.{minor}"), "ffmpeg_path": ffmpeg, "missing": missing, "speech": model, "no_font_for": without})
         );
     } else {
         println!(
             "{}",
             if needed {
-                "ready"
+                format!("ready: ffmpeg-skill {version}")
             } else {
-                "not ready: this ffmpeg lacks what an mp4 needs"
+                "not ready: this ffmpeg lacks what an mp4 needs".into()
             }
         );
         println!(
@@ -236,9 +273,23 @@ pub fn doctor() {
                 format!("; without {}", missing.join(", "))
             }
         );
+        if let Some((_, why)) = &untested {
+            println!("it is {why}");
+        }
         println!("{}", model.map_or("speech: no model yet, so no captions from what is said -> ffmpeg-skill setup speech".into(), |m| format!("speech: {m}")));
         if !without.is_empty() {
             println!("letters: no font for {}", without.join(", "));
+        }
+        match (skilled.is_empty(), older.is_empty()) {
+            (true, true) => println!("skill: no agent has it yet -> ffmpeg-skill setup"),
+            (false, _) => println!("skill: {}", skilled.join(", ")),
+            _ => {}
+        }
+        if !older.is_empty() {
+            println!(
+                "skill: {} has another version's -> ffmpeg-skill setup",
+                older.join(", ")
+            );
         }
     }
     if !needed {

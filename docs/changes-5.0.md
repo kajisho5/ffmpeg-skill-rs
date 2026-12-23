@@ -80,6 +80,26 @@ Everything in the last column of the first table, and: reasons for the commonest
 `side_files` in `caption`, `look`'s document over MCP, `--lang` on `overlay`, `platform` in a
 project, the version in a saved plan, and a list of ranges read from a file by `cut --segments`.
 
+## Setting it up
+
+| 4.x | 5.0 |
+|---|---|
+| Python 3.10 or newer, and FFmpeg | FFmpeg |
+| `npx ffmpeg-skill` copies the scripts into each agent's folder of skills | `npx ffmpeg-skill setup` puts one program in a place of its own and onto PATH, and a single page of text into each agent's folder. `npx ffmpeg-skill` alone, and the options of 4.x's installer (`--cursor`, `--codex`, `--all`, `--project`, `--dir`, `--uninstall`), still work |
+| on a Mac: `brew install ffmpeg-full`, and an `export PATH` line in the shell profile | `brew install ffmpeg`: `edit`, `make` and `review` draw their letters themselves. `caption`, `graphics` and `overlay --text` still need the fuller build |
+| `--uninstall` removes the skill | it removes the program and the speech model too, unless an agent is named |
+| `doctor` lists what FFmpeg can do | says in a few lines: ready or not, what is missing and what to run, and which agents have the skill, of this version or another |
+
+A folder of that name that holds something else is left alone, and `setup` says so.
+
+## While a file is written
+
+- An output on a drive that knows no links (exFAT, FAT, some network shares) is written like any other.
+- What a killed run left beside an output is taken over by the next run, as in 4.x; it stands in the result's
+  `diagnostics.fallbacks`, and there is no log file for it any more.
+- A git or vendor build of FFmpeg, or one newer than the tests know, works. The single tools warn on each run as 4.x
+  did; `edit`, `make` and `review`, which measure what they made, leave it to `doctor` and to the result document.
+
 ## The MCP server
 
 | 4.x | 5.0 |

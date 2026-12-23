@@ -1,6 +1,7 @@
 //! ffmpeg-skill: every tool in one program. `ffmpeg-skill cut in.mp4 --start 5 --end 10`.
 
 mod edit;
+mod install;
 mod make;
 mod mcp;
 mod setup;

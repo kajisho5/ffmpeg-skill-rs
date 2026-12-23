@@ -14,17 +14,19 @@ pub struct Said {
     pub from: String,
 }
 
-/// Where the speech models are kept: `FFMPEG_SKILL_MODELS`, or this system's place for a program's
-/// data.
+fn var(n: &str) -> Option<PathBuf> {
+    std::env::var_os(n)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where the speech models are kept: `FFMPEG_SKILL_MODELS`, or a folder of [`own_folder`].
 pub fn models() -> PathBuf {
-    let var = |n: &str| {
-        std::env::var_os(n)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    if let Some(p) = var("FFMPEG_SKILL_MODELS") {
-        return p;
-    }
+    var("FFMPEG_SKILL_MODELS").unwrap_or_else(|| own_folder().join("models"))
+}
+
+/// What this program keeps on a machine is in this system's place for a program's data.
+pub fn own_folder() -> PathBuf {
     let base = if cfg!(windows) {
         var("LOCALAPPDATA")
     } else if cfg!(target_os = "macos") {
@@ -34,7 +36,6 @@ pub fn models() -> PathBuf {
     };
     base.unwrap_or_else(|| PathBuf::from("."))
         .join("ffmpeg-skill")
-        .join("models")
 }
 
 fn whole(folder: &Path) -> bool {

@@ -4,7 +4,7 @@
 
 use editing::edit::{ranges, time};
 use editing::places::{FRAMES, Place, place};
-use ffskill::args::{Opt, Parsed, Ty, Val, common_plain, opt, parse_many};
+use ffskill::args::{Opt, Parsed, Ty, Val, common_of, opt, parse_many};
 use ffskill::decision::Rate;
 use ffskill::state::{DieOpts, die_with};
 
@@ -152,7 +152,17 @@ fn options() -> Vec<Opt> {
             }
         })
         .collect();
-    o.extend(common_plain());
+    o.extend(common_of(
+        &[
+            "overwrite",
+            "dry_run",
+            "json",
+            "json_brief",
+            "timeout",
+            "progress",
+        ],
+        18,
+    ));
     o
 }
 
@@ -581,7 +591,7 @@ mod tests {
     #[test]
     fn no_name_belongs_to_two_wishes() {
         let mut all: Vec<&str> = WISHES.iter().flat_map(|w| w.0.iter().copied()).collect();
-        all.extend(common_plain().iter().flat_map(|o| o.names.clone()));
+        all.extend(common_of().iter().flat_map(|o| o.names.clone()));
         let n = all.len();
         all.sort_unstable();
         all.dedup();

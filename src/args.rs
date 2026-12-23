@@ -171,6 +171,13 @@ pub fn common(crf_default: i128) -> Vec<Opt> {
     ]
 }
 
+/// Those of the shared options a command does something with, so it has no others.
+pub fn common_of(dests: &[&str], crf_default: i128) -> Vec<Opt> {
+    let mut all = common(crf_default);
+    all.retain(|o| dests.contains(&o.dest));
+    all
+}
+
 /// The options add_common() gives a tool that does not encode (no --codec, --quality, --hw).
 pub fn common_plain() -> Vec<Opt> {
     common(0)

@@ -55,7 +55,7 @@ pub struct State {
     /// output path -> it was written by a stream copy only
     pub stream_copy_outputs: HashSet<String>,
     pub encoded_media: bool,
-    pub locks: Vec<(String, std::fs::File)>,
+    pub locks: Vec<crate::lock::Taken>,
     /// how a tool that changed the output's length moved its chapters (declare_time_map)
     pub time_mapped: Option<String>,
     /// (path, body) of a side file a command reads, written when that command runs
@@ -429,8 +429,18 @@ fn record(bucket: &str, msg: &str, code: &str, data: Vec<(&str, Value)>, prefix:
             list.push(entry.clone());
         }
     }
-    eprintln!("{prefix}{msg}");
+    if prefix != QUIET {
+        eprintln!("{prefix}{msg}");
+    }
     entry
+}
+
+/// A prefix that stands for: not on stderr.
+const QUIET: &str = "\0";
+
+/// A warning for the result document alone.
+pub fn record_quietly(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value {
+    record("warnings", msg, code, data, QUIET)
 }
 
 pub fn warn(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value {

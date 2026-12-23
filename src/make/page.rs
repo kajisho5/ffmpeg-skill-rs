@@ -11,7 +11,7 @@ use super::source::Source;
 use editing::edit::Edit;
 use editing::facts::{Heard, Seen};
 use editing::plan::{self, Plan};
-use ffskill::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse};
+use ffskill::args::{Opt, Ty, Val, apply_common, common_of, opt, parse};
 use ffskill::base64;
 use ffskill::signals;
 use ffskill::state::{die, die_hint, st};
@@ -716,7 +716,7 @@ fn options() -> Vec<Opt> {
             Val::Bool(false),
         ),
     ];
-    o.extend(common_plain());
+    o.extend(common_of(&["overwrite", "timeout"], 18));
     o
 }
 
