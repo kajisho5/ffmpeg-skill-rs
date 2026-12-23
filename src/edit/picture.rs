@@ -12,6 +12,7 @@ use editing::captions::{self, Frame, Look, Title, band, top};
 use editing::pace;
 use editing::pages::{Page, Shape, Unit, pages};
 use editing::places::Safe;
+use editing::plan::free;
 use editing::style::Measure;
 use editing::{breaks, facts::Word};
 use ffskill::state::{die_hint, note};
@@ -296,6 +297,8 @@ pub fn graph(w: &Wish, work: &Work, dir: &str) -> Graph {
     // films and pictures laid over it, each with where it goes
     let mut over: Vec<(usize, String, String)> = vec![];
     let mut letters = Letters::new("en", &[]);
+    // the heights the captions stand at, which a title keeps off
+    let mut taken = None;
     if w.captions.is_some() {
         let size = f.width.min(f.height) as f32 * if f.height > f.width { 0.058 } else { 0.05 };
         let mut look = Look::named("plain", size);
@@ -311,7 +314,9 @@ pub fn graph(w: &Wish, work: &Work, dir: &str) -> Graph {
             }
             let (_, bh) = band(f, &look);
             let tall = look.lines as f64 * look.step() as f64 / f.height as f64;
-            let at = top(f, bh, 1.0 - edges.bottom - tall / 2.0);
+            let middle = 1.0 - edges.bottom - tall / 2.0;
+            taken = Some((middle - tall / 2.0, middle + tall / 2.0));
+            let at = top(f, bh, middle);
             let i = g.input(&["-i".into(), out]);
             over.push((i, String::new(), format!("0:{at}")));
         }
@@ -324,7 +329,9 @@ pub fn graph(w: &Wish, work: &Work, dir: &str) -> Graph {
         let mut letters = Letters::new(language, &[]);
         let mut title = Title::laid_out(t.trim(), language, f, room, &mut letters);
         title.frames = f.at(3.0).min(f.frames);
-        title.at = edges.top + title.height() as f64 / f.height as f64 / 2.0 + 0.01;
+        let tall = title.height() as f64 / f.height as f64;
+        let (high, low) = (edges.top + tall / 2.0 + 0.01, 1.0 - edges.bottom - tall / 2.0 - 0.01);
+        title.at = free(&[high, low], (high, low), tall, &work.faces, (0, title.frames), taken);
         let out = format!("{dir}/title.mov");
         let (_, h) = drawn::title_film(&title, f, &mut letters, &out);
         let i = g.input(&["-i".into(), out]);
@@ -333,10 +340,9 @@ pub fn graph(w: &Wish, work: &Work, dir: &str) -> Graph {
     }
     if let Some(path) = &w.logo {
         let i = g.input(&["-i".into(), path.clone()]);
-        // about an eighth of the width, never larger than it is by much
-        let wide = even(
-            f.width.min(f.height * 16 / 9) as f64 * if w.logo_at == "center" { 0.35 } else { 0.13 },
-        );
+        // it fits a box about an eighth as high as the frame is, and twice as wide
+        let short = f.width.min(f.height) as f64 * if w.logo_at == "center" { 2.8 } else { 1.0 };
+        let (wide, tall) = (even(short * 0.26), even(short * 0.12));
         let edge = (f.width.min(f.height) as f64 * 0.03).round();
         let (x, y) = match w.logo_at.as_str() {
             "top-left" => (format!("{edge}"), format!("{edge}")),
@@ -347,7 +353,7 @@ pub fn graph(w: &Wish, work: &Work, dir: &str) -> Graph {
         };
         over.push((
             i,
-            format!("scale={wide}:-1:flags=lanczos,"),
+            format!("scale={wide}:{tall}:force_original_aspect_ratio=decrease:flags=lanczos,"),
             format!("{x}:{y}"),
         ));
         g.did

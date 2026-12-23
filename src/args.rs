@@ -446,7 +446,15 @@ fn parse_inner(
             }
         }
         if a == "-h" || a == "--help" {
-            println!("usage: {tool} [-h] [options] input");
+            let files = match positional {
+                0 => String::new(),
+                3 => "REFERENCE SECOND [MORE...]".into(),
+                4 => format!("[{}]", pos_name.to_uppercase()),
+                5 => "[INPUT...]".into(),
+                2 => "INPUT...".into(),
+                _ => pos_name.to_uppercase(),
+            };
+            print!("{}", crate::usage::help(tool, opts, &files, required));
             std::process::exit(0);
         }
         let (name, explicit) = match a.split_once('=') {

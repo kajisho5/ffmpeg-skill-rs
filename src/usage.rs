@@ -1,0 +1,201 @@
+//! What `--help` prints: what a command is for in one line, how it is called, and what every option
+//! does. The one line is written here once; the list of tools, the README and the MCP server say it
+//! from here.
+
+use crate::args::{Opt, Ty, Val};
+use crate::py::g;
+
+#[rustfmt::skip]
+pub const ABOUT: &[(&str, &str)] = &[
+    ("edit", "Say what should be different in a video or a sound: one encode, and the file is checked"),
+    ("make short", "Somebody talking becomes a vertical clip: pauses out, face in the frame, captions on the words"),
+    ("review", "The same by hand, in the browser: strike a word and the picture is cut"),
+    ("setup", "Fetch a speech model, once: `setup speech`. Captions from what is said need one"),
+    ("doctor", "What works on this machine, and what to run for what does not"),
+    ("audio", "Clean up a voice, lay music under it, change level, fades, pan and channels"),
+    ("background", "A clip of one colour or a gradient, also see-through"),
+    ("batch", "The same steps for every file in a folder; a second run does only what changed"),
+    ("broll", "Show another clip for a while, and come back; the first one's timeline stays"),
+    ("caption", "Captions from SRT, ASS, text or speech, burned in or as a track, styled and animated"),
+    ("check", "Does a file meet a place's rules, or yours: length, shape, size, loudness"),
+    ("color", "Exposure, contrast, white balance, curves, LUTs, HDR to SDR, wrong colour tags"),
+    ("crop", "Keep one rectangle of the picture"),
+    ("cropdetect", "Find black bars, and the rectangle without them"),
+    ("cut", "Keep one stretch or several, without encoding where it can; by time, beat or word"),
+    ("deinterlace", "Make interlaced footage progressive"),
+    ("denoise", "Less noise and grain in the picture"),
+    ("export", "A file for delivery: a place's settings, a codec, or a size it may not pass"),
+    ("fit", "Another size, shape or length: crop, bars, blur, zoom, turn"),
+    ("freeze", "Hold one frame for some seconds"),
+    ("graphics", "Titles, name tags, chapters, countdowns and progress bars, drawn and animated"),
+    ("grid", "Several clips side by side in one picture"),
+    ("insert", "A still picture as a clip, with a slow zoom or drift"),
+    ("join", "Clips one after the other, with transitions; sizes, rates and sound are matched"),
+    ("look", "One picture that shows what is in a video"),
+    ("loop", "Repeat a clip so many times or to a length, back and forth, or without a seam"),
+    ("loudness", "Set the loudness in two passes (EBU R128), or only measure it"),
+    ("metadata", "Chapters, title, artist and other tags; nothing is encoded"),
+    ("multicam", "Line up several cameras by their sound and cut between them"),
+    ("overlay", "Lay a logo, a text or another video on the picture; green screen"),
+    ("pad", "Black and silence before or after a clip"),
+    ("probe", "What a file is: length, size, rate, codecs, colour, keyframes"),
+    ("proxy", "A small copy to work with"),
+    ("redact", "Blur, pixelate or fill in a rectangle"),
+    ("render", "A whole edit, written down in one project file"),
+    ("report", "A page about a delivery: before and after, loudness, checks, commands"),
+    ("reverse", "Play backwards, the sound too"),
+    ("scenes", "Find cuts, loud moments, speech and beats, and suggest highlights"),
+    ("sequence", "Numbered pictures become a video"),
+    ("silence", "Take silences and filler words out, or only list them"),
+    ("speedramp", "Different speeds along one clip"),
+    ("sphere", "A flat view out of a 360° video"),
+    ("stabilize", "Steady a shaky picture"),
+    ("straighten", "Turn a tilted picture by any angle"),
+    ("sync", "Line up two recordings by their sound"),
+    ("verify", "Run the tools on your own footage and see what passes"),
+    ("waveform", "The sound as a moving picture: wave or spectrum"),
+];
+
+/// What a command is for, in one line.
+pub fn about(name: &str) -> &'static str {
+    ABOUT.iter().find(|(n, _)| *n == name).map_or("", |a| a.1)
+}
+
+/// Options every tool has, said once and short, in place of a line each.
+#[rustfmt::skip]
+const EVERYWHERE: &[(&str, &str)] = &[
+    ("overwrite", "--overwrite (replace a file that is there)"),
+    ("dry_run", "--dry-run (say what would be done)"),
+    ("json", "--json (the whole answer as JSON)"),
+    ("json_brief", "--json-brief (the answer in few words)"),
+    ("fast", "--fast (quick and rough, to look at)"),
+    ("quality", "--quality N (lower is better and bigger)"),
+    ("codec", "--codec h264, hevc, av1 or prores"),
+    ("hw", "--hw (encode on the graphics card)"),
+    ("no_hw", "--no-hw"),
+    ("timeout", "--timeout SECONDS (for one FFmpeg run)"),
+    ("progress", "--progress"),
+    ("plan", "--plan FILE (write down what would be done)"),
+];
+
+const WIDE: usize = 100;
+
+/// `text` over several lines no wider than WIDE, every line after `indent` spaces but the first.
+fn wrapped(text: &str, indent: usize) -> String {
+    let mut out = String::new();
+    let mut at = indent;
+    for w in text.split_whitespace() {
+        let n = w.chars().count();
+        if at > indent && at + 1 + n > WIDE {
+            out.push('\n');
+            out.push_str(&" ".repeat(indent));
+            at = indent;
+        } else if at > indent {
+            out.push(' ');
+            at += 1;
+        }
+        out.push_str(w);
+        at += n;
+    }
+    out
+}
+
+/// What stands after an option's name.
+fn value(o: &Opt) -> String {
+    if o.ty == Ty::Flag {
+        return String::new();
+    }
+    let v = match &o.choices {
+        Some(c) => c.join("|"),
+        None => match o.ty {
+            Ty::Int | Ty::Float | Ty::Fps => "N".into(),
+            _ => "X".into(),
+        },
+    };
+    match o.ty {
+        Ty::Optional(_) => format!(" [{v}]"),
+        _ => format!(" {v}"),
+    }
+}
+
+/// argparse's `%(default)s` and `%%`, filled in.
+fn filled(text: &str, o: &Opt) -> String {
+    let d = match &o.default {
+        Val::None => "None".into(),
+        Val::Bool(b) => b.to_string(),
+        Val::Str(s) => s.clone(),
+        Val::Int(i) => i.to_string(),
+        Val::Float(f) => g(*f),
+        Val::Rate(r) => g(r.value),
+        Val::List(l) => l.join(","),
+    };
+    text.replace("%(default)s", &d)
+        .replace("%(default)g", &d)
+        .replace("%%", "%")
+}
+
+/// The whole of a command's `--help`. `files` is what it takes besides options: "INPUT", "INPUT...".
+pub fn help(tool: &str, opts: &[Opt], files: &str, required: &[&str]) -> String {
+    let mut call = format!("ffmpeg-skill {tool}");
+    if !files.is_empty() {
+        call += &format!(" {files}");
+    }
+    for o in opts.iter().filter(|o| required.contains(&o.dest)) {
+        call += &format!(" {}{}", o.names[0], value(o));
+    }
+    if opts.iter().any(|o| o.dest == "output") {
+        call += " -o OUTPUT";
+    }
+    let mut out = format!("{call} [options]\n{}\n\n", about(tool));
+    for o in opts {
+        if EVERYWHERE.iter().any(|(d, _)| *d == o.dest) {
+            continue;
+        }
+        let known = o.names.iter().find_map(|n| crate::helps::help(tool, n));
+        let mut text = filled(known.unwrap_or(o.help), o);
+        if let (None, Some(_), Val::Str(d)) = (known, &o.choices, &o.default) {
+            text = format!("{text}{}default: {d}", if text.is_empty() { "" } else { "; " });
+        }
+        let head = format!("  {}{}", o.names.join(", "), value(o));
+        let text = wrapped(&text, 22);
+        if text.is_empty() {
+            out += &format!("{head}\n");
+        } else if head.chars().count() > 20 {
+            out += &format!("{head}\n{:22}{text}\n", "");
+        } else {
+            out += &format!("{head:22}{text}\n");
+        }
+    }
+    let also: Vec<&str> = EVERYWHERE
+        .iter()
+        .filter(|(d, _)| opts.iter().any(|o| o.dest == *d))
+        .map(|(_, t)| *t)
+        .collect();
+    if !also.is_empty() {
+        out += &format!("\n{}\n", wrapped(&format!("As everywhere: {}", also.join(", ")), 0));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_says_what_it_is_for_in_one_line() {
+        for (name, _) in crate::tools::TOOLS {
+            let a = about(name);
+            assert!(!a.is_empty(), "{name} has no line");
+            assert!(a.chars().count() <= 90, "{name}: {a}");
+        }
+        for (i, (n, _)) in ABOUT.iter().enumerate() {
+            assert!(ABOUT[..i].iter().all(|(m, _)| m != n), "{n} twice");
+        }
+    }
+
+    #[test]
+    fn a_long_text_keeps_its_column() {
+        let t = wrapped(&"word ".repeat(40), 22);
+        assert!(t.lines().skip(1).all(|l| l.starts_with(&" ".repeat(22)) && l.len() <= WIDE));
+    }
+}

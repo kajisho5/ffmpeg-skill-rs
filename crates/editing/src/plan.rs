@@ -288,7 +288,7 @@ fn shots(src: &Clip, pieces: &[(u64, u64)], seen: &Seen, e: &Edit, across: bool)
 /// The first of `places` where a band `tall` high meets no face and nothing `taken`; where all of them
 /// do, the height between the first and last of `within` that covers least, as near to the first
 /// place as it can be. Everything is in parts of the frame, `span` in its frames.
-fn free(
+pub fn free(
     places: &[f64],
     within: (f64, f64),
     tall: f64,

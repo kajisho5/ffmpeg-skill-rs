@@ -60,8 +60,8 @@ pub fn main() {
     );
     let dir = make_temp_dir("edit-");
     if st().dry_run {
-        let windows = work::look(&w, &work);
-        work.settle(&w, windows);
+        let looked = work::look(&w, &work);
+        work.settle(&w, looked);
         remove_temp_dir(&dir);
         return told(&w, &work, &[]);
     }
@@ -90,7 +90,7 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
         }
         say(&mut cmd, &["-c", "copy"]);
         finish(cmd, work);
-        work.settle(w, vec![]);
+        work.settle(w, work::Looked::default());
         work.did.push(if quiet {
             "the picture as it was".into()
         } else {
@@ -104,12 +104,12 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
             &["-i", path, "-map", "0:a:0", "-c", "copy", "-vn"],
         );
         finish(cmd, work);
-        work.settle(w, vec![]);
+        work.settle(w, work::Looked::default());
         work.did.push("the sound as it was".into());
         return;
     }
     // looking for faces and making the sound ready, at the same time
-    let (made, windows) = std::thread::scope(|s| {
+    let (made, looked) = std::thread::scope(|s| {
         let now: &Work = work;
         let eyes = s.spawn(move || work::look(w, now));
         let made = if quiet || sound {
@@ -119,7 +119,7 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
         };
         (made, eyes.join().unwrap_or_default())
     });
-    work.settle(w, windows);
+    work.settle(w, looked);
     if work.kind == Kind::Sound {
         let Some((file, ready)) = made else {
             die_hint(

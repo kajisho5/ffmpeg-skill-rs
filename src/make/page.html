@@ -721,11 +721,13 @@ function popup() {
   p.append(el('button', {onclick: () => { const only = new Array(about.words.length).fill(false); only.fill(true, a, b + 1); keepOnly(only); unselect(); }}, say('Only this', 'ここだけ')));
   const r = about.sentences.find(x => a >= x[0] && a < x[1]);
   if (r && !(a <= r[0] && b >= r[1] - 1)) p.append(el('button', {onclick: () => { sel = [r[0], Math.max(b, r[1] - 1)]; words(); popup(); }}, say('Sentence', '文ごと')));
-  const q = spans[a].getBoundingClientRect(), z = spans[b].getBoundingClientRect();
-  over(q.top === z.top ? (q.left + z.right) / 2 : q.left + 60, q.top - 8);
+  const q = spans[a].getBoundingClientRect(), z = spans[b].getBoundingClientRect(), end = spans[spans.length - 1].getBoundingClientRect();
+  // Below the last line there is nothing to cover.
+  const under = z.top === end.top && innerHeight - z.bottom > 60;
+  over(q.top === z.top ? (q.left + z.right) / 2 : (under ? z.left : q.left) + 60, under ? z.bottom + 8 : q.top - 8, under);
 }
-function over(x, y) {
-  const p = $('pop'); p.hidden = false;
+function over(x, y, under) {
+  const p = $('pop'); p.hidden = false; p.style.transform = under ? 'translate(-50%,0)' : '';
   const w = p.offsetWidth / 2 + 8;
   p.style.left = `${clamp(x, w, innerWidth - w)}px`; p.style.top = `${Math.max(50, y)}px`;
 }

@@ -45,6 +45,7 @@ pub mod state;
 pub mod text;
 pub mod timeline;
 pub mod tools;
+pub mod usage;
 pub mod xcorr;
 
 /// A refusal or failure, as ffmpeg-skill's die()/refuse() report it: "error: ..." and "hint: ..."

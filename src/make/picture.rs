@@ -4,16 +4,17 @@
 use ffskill::analysis::run_analysis;
 use ffskill::runner::require_tool;
 use senses::letters::{Ink, Letters, OWN, Style, plate};
-use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+use tiny_skia::{FilterQuality, Mask, MaskType, Pixmap, PixmapPaint, Transform};
 
 const WIDE: u32 = 1600;
 const TALL: u32 = 1000;
 const EDGE: f32 = 56.0;
-const PAPER: Ink = Ink(250, 250, 249, 1.0);
-const TEXT: Ink = Ink(24, 24, 27, 1.0);
-const QUIET: Ink = Ink(113, 113, 122, 1.0);
-const TAKEN: Ink = Ink(212, 212, 216, 1.0);
-const KEPT: Ink = Ink(79, 70, 229, 1.0);
+// the look of the review page: ink, and one yellow for what was seen and kept
+const PAPER: Ink = Ink(16, 16, 19, 1.0);
+const TEXT: Ink = Ink(244, 244, 245, 1.0);
+const QUIET: Ink = Ink(168, 168, 179, 1.0);
+const TAKEN: Ink = Ink(44, 44, 53, 1.0);
+const KEPT: Ink = Ink(255, 214, 10, 1.0);
 
 pub struct Shown<'a> {
     pub source: &'a str,
@@ -23,6 +24,8 @@ pub struct Shown<'a> {
     pub result: &'a str,
     pub result_size: (u32, u32),
     pub result_seconds: f64,
+    /// The moments of the finished clip to show, as far as there is room.
+    pub moments: [f64; 2],
     /// Kept stretches of the source.
     pub kept: &'a [(f64, f64)],
     /// A moment of the source, and the frame there: whether it moves from side to side, its edge and
@@ -66,6 +69,16 @@ fn still(path: &str, t: f64, w: u32, h: u32) -> Option<Pixmap> {
     let out = run_analysis(cmd, false, false);
     let mut p = Pixmap::new(w, h)?;
     (out.raw.len() == p.data().len()).then(|| p.data_mut().copy_from_slice(&out.raw))?;
+    Some(p)
+}
+
+/// The picture with its corners cut round.
+fn rounded(mut p: Pixmap, r: f32) -> Option<Pixmap> {
+    let (w, h) = (p.width() as f32, p.height() as f32);
+    let mut shape = Pixmap::new(p.width(), p.height())?;
+    plate(&mut shape, 0.0, 0.0, w, h, r, Ink::WHITE);
+    let mask = Mask::from_pixmap(shape.as_ref(), MaskType::Alpha);
+    p.apply_mask(&mask);
     Some(p)
 }
 
@@ -117,14 +130,11 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
     let right = WIDE as f32 - EDGE - shown as f32 * cw as f32 - gap * (shown - 1) as f32;
     let (before, first, second) = std::thread::scope(|t| {
         let a = t.spawn(|| {
-            still(
-                s.result,
-                s.result_seconds * if shown == 1 { 0.5 } else { 0.18 },
-                cw,
-                ch,
-            )
+            still(s.result, s.moments[0], cw, ch).and_then(|p| rounded(p, 16.0))
         });
-        let b = (shown == 2).then(|| t.spawn(|| still(s.result, s.result_seconds * 0.68, cw, ch)));
+        let b = (shown == 2).then(|| {
+            t.spawn(|| still(s.result, s.moments[1], cw, ch).and_then(|p| rounded(p, 16.0)))
+        });
         let room = right - EDGE - 70.0;
         let k = (room / s.size.0 as f32).min(high / s.size.1 as f32);
         let (w, h) = ((s.size.0 as f32 * k) as u32, (s.size.1 as f32 * k) as u32);
@@ -165,7 +175,7 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
                 c.max(0.01),
                 d.max(0.01),
                 0.0,
-                Ink(12, 12, 14, 0.55),
+                Ink(11, 11, 13, 0.6),
             );
         }
         for (a, b, c, d) in [
@@ -177,6 +187,7 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
             plate(&mut p, a, b, c, d, 0.0, Ink(255, 214, 10, 1.0));
         }
     }
+    let p = rounded(p, 16.0)?;
     let sy = top + (high - h as f32) / 2.0;
     put(&mut on, &p, EDGE, sy);
     write(&mut on, "Before", EDGE, 84.0, 34.0, TEXT);

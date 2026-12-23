@@ -9,7 +9,7 @@ use crate::make::sound;
 use crate::make::source::Source;
 use editing::captions::Frame;
 use editing::edit::Edit;
-use editing::facts::Seen;
+use editing::facts::{Face, Seen};
 use editing::pace::{self, Pace};
 use editing::plan::{Window, framed, whole};
 use ffskill::state::{die, die_hint, note, st};
@@ -53,6 +53,15 @@ pub struct Work {
     pub keep_picture: bool,
     pub keep_sound: bool,
     pub did: Vec<String>,
+    /// The faces as they stand in the output's frame, by its frame number: letters keep off them.
+    pub faces: Vec<(u64, Face)>,
+}
+
+/// What was looked for in the pictures: the window of each cropped input, and the faces in the output.
+#[derive(Default)]
+pub struct Looked {
+    windows: Vec<Option<Window>>,
+    faces: Vec<(u64, Face)>,
 }
 
 impl Work {
@@ -324,6 +333,7 @@ pub fn plan(w: &Wish) -> Work {
         output,
         parts,
         frame,
+        faces: vec![],
         keep_picture: false,
         keep_sound: false,
         did,
@@ -332,27 +342,73 @@ pub fn plan(w: &Wish) -> Work {
     work
 }
 
-/// Where the window of each cropped input goes: this is the part that has to look at pictures.
-pub fn look(w: &Wish, work: &Work) -> Vec<Option<Window>> {
-    let one = |p: &Part| match p.shown {
-        Shown::Window(None) => Some(window(
-            w,
-            &p.src,
-            &p.pieces,
-            (work.frame.width, work.frame.height),
-        )),
-        _ => None,
-    };
-    work.parts.iter().map(one).collect()
+/// Look at the pictures, where a wish needs that: a frame that follows a face, or letters that keep
+/// off one.
+pub fn look(w: &Wish, work: &Work) -> Looked {
+    let frame = (work.frame.width, work.frame.height);
+    let mut out = Looked::default();
+    let mut before = 0;
+    for p in &work.parts {
+        let cropped = matches!(p.shown, Shown::Window(None));
+        let written = w.title.is_some() || w.captions.is_some();
+        let seen = if (cropped && !w.centre || written) && w.turn == 0 && !p.src.still && p.src.seconds >= 0.5 && !st().dry_run {
+            facts::seen(&p.src, &p.stretches(), &Cache::about(&p.src.path, true))
+        } else {
+            Seen::default()
+        };
+        let mut clip = p.src.clip.clone();
+        clip.shown = turned(w, &p.src);
+        let nobody = Seen::default();
+        let (window, mut faces) = framed(&clip, &p.pieces, if w.centre { &nobody } else { &seen }, &Edit::default(), frame);
+        if !cropped {
+            // the whole picture is shown: where it lies in the frame, in parts of that
+            let (own, wanted) = (clip.shown.0 as f64 / clip.shown.1 as f64, frame.0 as f64 / frame.1 as f64);
+            let (kx, ky) = match p.shown {
+                Shown::All => (1.0, 1.0),
+                _ if own > wanted => (1.0, wanted / own),
+                _ => (own / wanted, 1.0),
+            };
+            let (dx, dy) = ((1.0 - kx) / 2.0, (1.0 - ky) / 2.0);
+            let place = |v: f32, k: f64, d: f64| (v as f64 * k + d) as f32;
+            let mut frames = 0;
+            faces.clear();
+            for (a, b) in &p.pieces {
+                for l in &seen.looks {
+                    let n = p.src.frame(l.t);
+                    if *a <= n && n < *b {
+                        faces.extend(l.faces.iter().map(|f| {
+                            let f = Face {
+                                x: place(f.x, kx, dx),
+                                y: place(f.y, ky, dy),
+                                w: f.w * kx as f32,
+                                h: f.h * ky as f32,
+                                ..f.clone()
+                            };
+                            (frames + n - a, f)
+                        }));
+                    }
+                }
+                frames += b - a;
+            }
+        }
+        // from the source's frames to the output's
+        let all: u64 = p.pieces.iter().map(|x| x.1 - x.0).sum();
+        let k = p.frames as f64 / all.max(1) as f64;
+        out.faces.extend(faces.into_iter().map(|(n, f)| (before + (n as f64 * k) as u64, f)));
+        out.windows.push(cropped.then_some(window));
+        before += p.frames;
+    }
+    out
 }
 
 impl Work {
-    pub fn settle(&mut self, w: &Wish, windows: Vec<Option<Window>>) {
-        for (p, win) in self.parts.iter_mut().zip(windows) {
+    pub fn settle(&mut self, w: &Wish, looked: Looked) {
+        for (p, win) in self.parts.iter_mut().zip(looked.windows) {
             if win.is_some() {
                 p.shown = Shown::Window(win);
             }
         }
+        self.faces = looked.faces;
         say(w, self);
     }
 }
@@ -370,22 +426,6 @@ fn shown_as(w: &Wish, src: &Source, (fw, fh): (u32, u32), fit: Fit) -> Shown {
         Fit::Blur => Shown::Blur,
         Fit::Crop => Shown::Window(None),
     }
-}
-
-fn window(w: &Wish, src: &Source, pieces: &[(u64, u64)], frame: (u32, u32)) -> Window {
-    let looks = !w.centre && w.turn == 0 && !src.still && src.seconds >= 0.5 && !st().dry_run;
-    let seen = if looks {
-        let spans: Vec<(f64, f64)> = pieces
-            .iter()
-            .map(|p| (src.time(p.0), src.time(p.1)))
-            .collect();
-        facts::seen(src, &spans, &Cache::about(&src.path, true))
-    } else {
-        Seen::default()
-    };
-    let mut clip = src.clip.clone();
-    clip.shown = turned(w, src);
-    framed(&clip, pieces, &seen, &Edit::default(), frame).0
 }
 
 /// What can be taken over without encoding it again.

@@ -457,6 +457,13 @@ pub fn main() {
             result: &output,
             result_size: e.size(),
             result_seconds: plan.seconds(),
+            // where something is written, so the letters are seen as well
+            moments: [0.18, 0.68].map(|part| {
+                let t = part * plan.seconds();
+                let far = |p: &&editing::pages::Page| ((p.start + p.end) / 2.0 - t).abs();
+                let near = plan.pages.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
+                near.map_or(t, |p| p.start + 0.7 * (p.end - p.start))
+            }),
             kept: &plan.kept,
             moment: src.time((from + to) / 2),
             window: (plan.window.part < 0.9999).then(|| {
