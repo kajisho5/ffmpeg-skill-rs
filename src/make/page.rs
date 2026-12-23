@@ -114,6 +114,22 @@ fn link(path: &str, folder: &Path) -> String {
 const FILM_SECONDS: f64 = 300.0;
 const FILM_BYTES: f64 = 10e6;
 
+/// What a page that may be sent to somebody says of a file: its path as it was typed or as seen from
+/// the page, and only its name when that would tell where on this machine it lies.
+fn seen_from(folder: &Path, path: &str) -> String {
+    let typed = Path::new(path);
+    if typed.is_relative() {
+        return path.into();
+    }
+    let home = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let full = std::fs::canonicalize(path).unwrap_or_else(|_| typed.to_path_buf());
+    let near = full
+        .strip_prefix(&home)
+        .ok()
+        .or(full.file_name().map(Path::new));
+    near.map_or(path.into(), |p| p.to_string_lossy().into())
+}
+
 /// A small copy of the source to look at inside the page, as base64. Empty: the source is too long
 /// for that, and the page links to it instead.
 fn film(src: &Source) -> String {
@@ -143,10 +159,11 @@ fn film(src: &Source) -> String {
         "veryfast",
         "-g",
         "24",
-        "-b:v",
-        &picture.to_string(),
+        // as good as it has to be to look at, and never more than fits
+        "-crf",
+        "27",
         "-maxrate",
-        &(picture * 3 / 2).to_string(),
+        &picture.to_string(),
         "-bufsize",
         &(picture * 2).to_string(),
         "-c:a",
@@ -178,13 +195,14 @@ pub fn write(f: &Facts, output: &str, conditions: &[Condition], name: &str) {
     let film = film(f.src);
     let mut data = json!({
         "live": false,
-        "source": link(&f.src.path, &folder),
+        "source": if film.is_empty() { link(&f.src.path, &folder) } else { String::new() },
         "made": link(output, &folder),
         "about": about(f.src, Some(f.h), f.seen, &levels(f.src)),
         "edit": f.e.to_json(),
         "plan": editing::page::drawn(f.plan, f.e),
         "conditions": conditions.iter().map(Condition::to_json).collect::<Vec<_>>(),
     });
+    data["about"]["path"] = json!(seen_from(&folder, &f.src.path));
     if !PLANNER.is_empty() {
         data["planner"] = json!(packed(PLANNER));
         data["font"] = json!(packed(senses::letters::OWN_FACE));

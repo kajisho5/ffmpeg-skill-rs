@@ -9,6 +9,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -80,7 +81,18 @@ def main() -> int:
             for o in re.findall(r"(?<![\w-])--[a-z][a-z-]*", cell):
                 if o not in options("edit"):
                     wrong.append(f"{p.name}: edit has no {o} (in: {cell[:60]})")
-    print("\n".join(wrong) or f"{len(READMES)} READMEs agree with the program")
+    # the website: what it offers to ask for, and that both of its languages can be written
+    sys.path.insert(0, str(ROOT / "site"))
+    import build
+    wrong += [f"site: edit has no {o}" for _, _, _, option, _ in build.WISHES for o in re.findall(r"^--[a-z-]+", option) if o not in options("edit")]
+    with tempfile.TemporaryDirectory() as d:
+        sys.argv = ["build.py", d]
+        build.main()
+        for f in ("index.html", "ja/index.html"):
+            t = (Path(d) / f).read_text(encoding="utf-8")
+            wrong += [f"site: {f} shows {x}, which is not there" for x in re.findall(r'(?:src|href|poster)="((?!https?:|#|data:)[^"]+)"', t)
+                      if not ((Path(d) / f).parent / x).exists() and "velisa" not in x]
+    print("\n".join(wrong) or f"{len(READMES)} READMEs and the website agree with the program")
     return bool(wrong)
 
 

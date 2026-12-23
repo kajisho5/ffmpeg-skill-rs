@@ -8,14 +8,14 @@ use crate::make::cache::Cache;
 use crate::make::captions as drawn;
 use crate::make::facts::{self, Ask};
 use crate::make::graph::{begin_at, colours, dimmed, even, framed, scaled, squared, sum};
-use crate::make::source::{by_clock, open_at};
+use crate::make::source::{Source, by_clock, open_at};
 use editing::captions::{self, Frame, Look, Title, band, top};
 use editing::pace;
 use editing::pages::{Page, Shape, Unit, pages};
 use editing::places::Safe;
 use editing::plan::free;
 use editing::style::Measure;
-use editing::{breaks, facts::Word};
+use editing::{breaks, facts::Heard};
 use ffskill::state::{die_hint, note};
 use senses::letters::Letters;
 
@@ -175,6 +175,41 @@ fn wrapped(
     captions::balanced(&all, language, widest, &look.style, letters)
 }
 
+/// What is said in what is made, on its own clock: the words of each input where its stretches went, or
+/// those of the sound that takes their place.
+fn listened(w: &Wish, work: &Work) -> Vec<Heard> {
+    let hear = |src: &Source, stretches: &[(f64, f64)]| {
+        let ask = Ask {
+            within: facts::around(stretches, src),
+            ..Ask::default()
+        };
+        facts::heard(src, &ask, &Cache::about(&src.path, true), |_, _| {})
+    };
+    if let Some(file) = &w.audio {
+        let end = work.seconds();
+        let mut h = hear(&Source::any(file), &[(0.0, end)]);
+        h.words.retain(|x| x.start < end);
+        return vec![h];
+    }
+    let (mut out, mut before) = (vec![], 0);
+    for p in &work.parts {
+        let (stretches, begins) = (p.stretches(), work.frame.seconds(before));
+        before += p.frames;
+        if !p.src.sound {
+            continue;
+        }
+        let mut h = hear(&p.src, &stretches);
+        h.words
+            .retain(|x| stretches.iter().any(|k| x.start < k.1 && k.0 < x.end));
+        for x in &mut h.words {
+            x.start = begins + pace::moved_near(x.start, &stretches) / w.speed;
+            x.end = begins + pace::moved_near(x.end, &stretches) / w.speed;
+        }
+        out.push(h);
+    }
+    out
+}
+
 /// The cues of a file, or what is heard, as pages on the output's clock.
 fn written(
     w: &Wish,
@@ -197,43 +232,6 @@ fn written(
     };
     let widest = f.width as f32 * room as f32;
     if wanted == "auto" {
-        let Some(src) = work
-            .parts
-            .first()
-            .map(|p| &p.src)
-            .filter(|s| s.sound && work.parts.len() == 1)
-        else {
-            die_hint(
-                "--captions auto listens to one input with sound",
-                "--captions FILE.srt",
-            );
-        };
-        let h = facts::heard(
-            src,
-            &Ask::default(),
-            &Cache::about(&src.path, true),
-            |_, _| {},
-        );
-        if !h.known {
-            die_hint(
-                "there is no speech model on this machine yet, so nothing can be written down",
-                "ffmpeg-skill setup speech, or --captions FILE.srt",
-            );
-        }
-        let words: Vec<Word> = h
-            .words
-            .iter()
-            .filter(|x| kept(x.start, x.end))
-            .map(|x| Word {
-                start: moved(x.start),
-                end: moved(x.end),
-                ..x.clone()
-            })
-            .collect();
-        if words.is_empty() {
-            note("nobody says anything: there are no captions");
-        }
-        g.did.push(format!("captions from {}", h.from));
         let shape = Shape {
             widest,
             lines: 2,
@@ -241,7 +239,17 @@ fn written(
             longest: 6.0,
         };
         let mut width = captions::spaced(letters, &look.style);
-        return pages(&words, &h.language, &shape, |t| width(t));
+        let mut from = String::new();
+        let mut out = vec![];
+        for h in listened(w, work) {
+            out.extend(pages(&h.words, &h.language, &shape, |t| width(t)));
+            from = h.from;
+        }
+        if out.is_empty() {
+            note("nobody says anything: there are no captions");
+        }
+        g.did.push(format!("captions from {from}"));
+        return out;
     }
     let cues = ffskill::captions::parse_srt(wanted);
     if cues.is_empty() {

@@ -50,7 +50,12 @@ pub fn model(asked: Option<&str>) -> Option<(String, PathBuf)> {
             return Some((format!("whisper {name}"), folder));
         }
         let folder = PathBuf::from(name);
-        return whole(&folder).then(|| (format!("the model in {name}"), folder));
+        // its last name is enough to know it by; a page that is sent to somebody says this too
+        let last = folder
+            .file_name()
+            .map_or(name.into(), |n| n.to_string_lossy());
+        let label = format!("the model in {last}");
+        return whole(&folder).then_some((label, folder));
     }
     ["large", "medium", "small", "base", "tiny"]
         .into_iter()

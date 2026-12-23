@@ -10,7 +10,7 @@ awkward   clips that trip editors (a late picture, no sound, turned by its metad
           with the answer listed in HONEST.
 colour    one colour, written in every way a camera or a program writes it, is the same colour in everything
           that is made of it.
-moment    a stretch from the middle is that stretch, frame by frame and in its sound, whatever the file is: with an index,
+moment    a stretch from the middle, or the whole, is that stretch, frame by frame and in its sound, whatever the file is: with an index,
           without one, with one keyframe in twenty seconds, with a clock that begins at ninety.
 guessed   calls as somebody writes them who has not read the help: they work, or say what to write.
 local     every file handed to FFmpeg is opened as a local file, and FFMPEG_SKILL_ROOTS holds.
@@ -245,9 +245,12 @@ class Run:
             first = re.search(r"silence_end: ([\d.]+)", tone)
             at = 13 - starts[0][0]  # where the tone has to begin in what was made
             heard = first is not None and abs(float(first[1]) - at) < 0.05
-            return f"{name} {words}", len(got) == len(want) and off <= 1.6 and heard, f"{len(got)} frames for {len(want)}, off by {off}, tone at {first and first[1]} for {at}"
+            # where the sound begins a little before the picture, the whole file is that much longer
+            more = (0, 1) if starts == [(0, 20)] else (0,)
+            return f"{name} {words}", len(got) - len(want) in more and off <= 1.6 and heard, f"{len(got)} frames for {len(want)}, off by {off}, tone at {first and first[1]} for {at}"
         jobs = [(n, w, s) for n in ("mp4", "mkv", "ts", "mpg") for w, s in (
-            ("IN --from 12 --to 14", [(12, 14)]), ("IN --only 12-14,16-17", [(12, 14), (16, 17)]), ("IN@12-14 m.ts@16-17", [(12, 14), (16, 17)]))]
+            ("IN --from 12 --to 14", [(12, 14)]), ("IN --only 12-14,16-17", [(12, 14), (16, 17)]), ("IN@12-14 m.ts@16-17", [(12, 14), (16, 17)]),
+            ("IN --size 160x90", [(0, 20)]))]
         return self.each(one, [j for j in jobs if self.wanted(j[0])])
 
     def guessed(self):
@@ -258,6 +261,13 @@ class Run:
         for call, code, says in GUESSED:  # in order: one reads what another wrote
             got, said = self.call(call.split(), d)
             out.append((call or "(nothing)", got == code and re.search(says, said) is not None, f"exit {got}\n{said}"))
+        # what is missing is said before anything is made, and in a dry run too
+        bare = dict(self.env, XDG_DATA_HOME=str(d / "bare"), HOME=str(d / "bare"), APPDATA=str(d / "bare"), LOCALAPPDATA=str(d / "bare"))
+        ff("-i", str(d / "plain.mp4"), "-an", "-c", "copy", str(d / "mute.mp4"))
+        for call, says in (("edit plain.mp4 -o g8.mp4 --captions auto --dry-run", "speech model"), ("edit plain.mp4 plain.mp4 -o g8.mp4 --captions auto", "speech model"),
+                           ("edit mute.mp4 -o g8.mp4 --captions auto --dry-run", "no sound")):
+            got, said = self.call(call.split(), d, bare)
+            out.append((call, got == 1 and says in said and not (d / "g8.mp4").exists(), f"exit {got}\n{said}"))
         return out
 
     def local(self):
@@ -299,6 +309,10 @@ class Run:
                         free.append(" ".join(a)[:160])
                     since = i
             out.append((words.split(" -o")[0], code == 0 and n > 1 and not free, f"exit {code}, {n} inputs\n" + "\n".join(free) + said))
+        # a page that may be sent to somebody does not say where on this machine its files lie
+        code, said = self.call(["make", "short", str(d / "in" / "a.mp4"), "-o", str(d / "out.mp4"), "--captions", "off", "--page"], d)
+        page = (d / "out.html").read_text(encoding="utf-8") if (d / "out.html").exists() else str(d)
+        out.append(("the page of make short", code == 0 and str(d) not in page and '"path":"in/a.mp4"' in page, f"exit {code}\n{said}"))
         env = dict(self.env, FFMPEG_SKILL_ROOTS=str(d / "in"), TMPDIR=str(d / "tmp"))
         (d / "tmp").mkdir()
         (d / "away" / "e.json").write_text("{}")

@@ -5,6 +5,7 @@ use super::out::{self, Kind};
 use super::wish::{Fit, Input, Size, Wish, usual};
 use crate::make::cache::Cache;
 use crate::make::facts;
+use crate::make::listen;
 use crate::make::sound;
 use crate::make::source::Source;
 use editing::captions::Frame;
@@ -339,7 +340,27 @@ pub fn plan(w: &Wish) -> Work {
         did,
     };
     keep(w, &mut work);
+    if w.captions.as_deref() == Some("auto") {
+        can_listen(w, &work);
+    }
     work
+}
+
+/// Words that have to be heard need something to hear and something that hears. Said before anything
+/// is made, and in a dry run too.
+fn can_listen(w: &Wish, work: &Work) {
+    if w.audio.is_none() && !work.parts.iter().any(|p| p.src.sound) {
+        die_hint(
+            "--captions auto writes what is said, and there is no sound here",
+            "--captions FILE.srt",
+        );
+    }
+    if listen::model(None).is_none() {
+        die_hint(
+            "there is no speech model on this machine yet, so nothing can be written down",
+            "ffmpeg-skill setup speech, or --captions FILE.srt",
+        );
+    }
 }
 
 /// Look at the pictures, where a wish needs that: a frame that follows a face, or letters that keep

@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="[[en||ja]]">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#101013">
+<title>[[ffmpeg-skill: video editing for your AI agent||ffmpeg-skill：AIに頼む動画編集]]</title>
+<meta name="description" content="[[Say what should change. One command cuts, frames, captions and levels your video on your own machine, and checks the file it wrote. Free and open source.||どう変えたいかを言えば、カットも縦長も字幕も音量も、コマンド1つ。手元のパソコンだけで動き、できたファイルまで測って確かめます。無料のオープンソースです。]]">
+<link rel="canonical" href="{{home}}[[||ja/]]">
+<link rel="alternate" hreflang="en" href="{{home}}">
+<link rel="alternate" hreflang="ja" href="{{home}}ja/">
+<link rel="alternate" hreflang="x-default" href="{{home}}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ffmpeg-skill">
+<meta property="og:description" content="[[It watches. It listens. It cuts. Video editing for your AI agent.||見る。聞く。切る。AIに頼む動画編集。]]">
+<meta property="og:url" content="{{home}}[[||ja/]]">
+<meta property="og:image" content="{{home}}brand/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="{{root}}brand/mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{root}}brand/apple-touch-icon.png">
+<link rel="preload" href="{{root}}fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"ffmpeg-skill","applicationCategory":"MultimediaApplication","operatingSystem":"macOS, Linux, Windows","license":"https://opensource.org/licenses/MIT","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"{{home}}","codeRepository":"https://github.com/kajisho5/ffmpeg-skill"}
+</script>
+<style>
+@font-face{font-family:Inter;src:url({{root}}fonts/inter.woff2) format("woff2");font-weight:100 900;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02C6,U+02DA,U+02DC,U+2000-206F,U+2190-2193,U+2212,U+2215}
+@font-face{font-family:"JetBrains Mono";src:url({{root}}fonts/mono.woff2) format("woff2");font-weight:500;font-display:swap}
+:root{
+  --ink:#101013;--deep:#0b0b0d;--panel:#17171b;--raise:#212128;--line:#2c2c35;
+  --text:#f4f4f5;--soft:#a8a8b3;--faint:#83838f;--lit:#ffd60a;--onlit:#16161a;--pass:#3ecf8e;
+  --sans:Inter,"Hiragino Sans","Hiragino Kaku Gothic ProN","Yu Gothic UI","Noto Sans JP",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,"Hiragino Sans","Yu Gothic UI",monospace;
+  --side:max(20px,env(safe-area-inset-left),calc((100vw - 1200px)/2));
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{scroll-behavior:smooth;scroll-padding-top:72px;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--ink);color:var(--text);font:400 17px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+:lang(ja) body,body:lang(ja){line-height:1.8;word-break:auto-phrase}
+a{color:inherit;text-underline-offset:.22em;text-decoration-thickness:1px}
+a:hover{text-decoration-color:var(--lit)}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+code,pre{font-family:var(--mono);font-weight:500}
+img,video{display:block;max-width:100%}
+:focus-visible{outline:2px solid var(--lit);outline-offset:3px;border-radius:6px}
+.wrap{padding-inline:var(--side)}
+.skip{position:absolute;left:-999px;top:8px;background:var(--lit);color:var(--onlit);padding:8px 14px;border-radius:8px;z-index:30}
+.skip:focus{left:16px}
+h1,h2,h3,p,pre,ul,dl,dd,figure{margin:0}
+h1,h2{font-weight:800;letter-spacing:-.05em;line-height:.96;text-wrap:balance}
+h2{font-size:clamp(2.5rem,6.6vw,5.1rem)}
+h2+p{margin-top:22px;max-width:39em;color:var(--soft);font-size:clamp(1rem,1.5vw,1.16rem);text-wrap:pretty}
+:lang(ja) h1,:lang(ja) h2{letter-spacing:-.02em;line-height:1.12}
+:lang(ja) h2{font-size:clamp(2.1rem,5.4vw,4.2rem)}
+em{font-style:normal;color:var(--lit)}
+section{padding-block:clamp(72px,11vw,150px) 0}
+
+/* the page's own playhead */
+.head{position:fixed;inset:0 0 auto;height:3px;z-index:20;transform-origin:0 0;transform:scaleX(var(--at,0));background:var(--lit)}
+
+header{position:sticky;top:0;z-index:15;display:flex;align-items:center;gap:8px 26px;height:60px;padding-inline:var(--side);background:color-mix(in srgb,var(--ink) 88%,transparent);backdrop-filter:blur(14px)}
+header .name{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.02em;text-decoration:none;margin-right:auto}
+header nav{display:flex;gap:24px;font-size:15px}
+header nav a{text-decoration:none;color:var(--soft)}
+header nav a:hover{color:var(--text)}
+header .tongue{font-size:14px;color:var(--soft);text-decoration:none;border:1px solid var(--line);border-radius:7px;padding:3px 10px;line-height:22px}
+@media(max-width:760px){header nav a:not(.keep){display:none}header{gap:18px}}
+
+/* ---------- the headline: three captions, one word lit, and that one cut ---------- */
+.hero{padding-block:clamp(26px,3.2vw,46px) clamp(26px,2.8vw,40px);display:grid;grid-template-columns:auto minmax(300px,1fr);gap:30px clamp(32px,6vw,88px);align-items:end}
+h1{font-size:clamp(3.9rem,9.4vw,7.7rem);line-height:.9}
+h1>span{display:block;transition:color .25s}
+h1>span.on{color:var(--lit)}
+.cut{position:relative;display:inline-block;color:transparent}
+.cut::before,.cut::after{content:attr(data-w);position:absolute;inset:0;color:var(--lit);transition:transform .32s cubic-bezier(.16,1.3,.3,1)}
+.cut::before{clip-path:polygon(-20% -30%,120% -30%,120% 34%,-20% 74%)}
+.cut::after{clip-path:polygon(-20% 73%,120% 33%,120% 130%,-20% 130%)}
+.cut.done::before{transform:translate(.075em,-.03em)}
+.cut.done::after{transform:translate(-.055em,.035em)}
+.lead p{font-size:clamp(1.12rem,1.75vw,1.4rem);line-height:1.5;letter-spacing:-.012em;text-wrap:pretty}
+:lang(ja) .lead p{line-height:1.75;letter-spacing:0}
+.lead small{display:block;margin-top:14px;color:var(--soft);font-size:15px;line-height:1.55}
+@media(min-width:900px){:lang(ja) .hero{grid-template-columns:1fr}:lang(ja) h1{font-size:min(10vw,7.7rem)}:lang(ja) h1>span{display:inline-block}:lang(ja) .lead{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 56px;align-items:end}:lang(ja) .lead .cmd{grid-area:1/2/3/3}}
+@media(max-width:899px){.hero{grid-template-columns:1fr}:lang(ja) h1{font-size:19vw}}
+.cmd{display:flex;align-items:center;gap:14px;margin-top:26px;border:1.5px solid var(--lit);border-radius:12px;padding:13px 10px 13px 20px;width:fit-content;max-width:100%}
+.cmd code{font-size:clamp(14px,1.5vw,17px);overflow-x:auto;white-space:nowrap;scrollbar-width:none}
+.cmd code::before{content:"$ ";color:var(--faint)}
+.copy{flex:none;min-width:74px;text-align:center;font-size:14px;font-weight:600;color:var(--onlit);background:var(--lit);border-radius:7px;padding:5px 12px;line-height:22px}
+.copy:hover{background:#ffe04a}
+
+/* ---------- the stage: a clip, and what was found in it ---------- */
+.stage{padding-top:0}
+.screen{position:relative;aspect-ratio:16/9;border-radius:clamp(8px,1.2vw,16px);overflow:hidden;background:#000}
+.screen video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.screen video.off{visibility:hidden}
+.win{position:absolute;top:0;bottom:0;left:var(--x,34%);width:31.64%;border:clamp(2px,.3vw,4px) solid var(--lit);border-radius:clamp(6px,1vw,14px);box-shadow:0 0 0 200vw rgba(9,9,11,.7);transition:left .4s cubic-bezier(.16,1.15,.3,1),opacity .2s,transform .5s cubic-bezier(.16,1.4,.3,1),box-shadow .5s}
+.screen.raw .win{opacity:0;transform:scale(1.25);box-shadow:0 0 0 200vw rgba(9,9,11,0)}
+.cap{position:absolute;inset:62% 4% auto;text-align:center;font-weight:800;font-size:clamp(9.5px,1.06vw,13.4px);line-height:1.28;letter-spacing:-.01em;color:#fff;text-shadow:0 0 .1em #000,0 .06em .14em #000,0 0 .42em rgba(0,0,0,.55)}
+@media(max-width:899px){.cap{font-size:clamp(9.5px,1.75vw,15px)}}
+.cap b{color:var(--lit);font-weight:800}
+.big{position:absolute;inset:0;display:grid;place-items:center;width:100%}
+.big span{display:grid;place-items:center;width:84px;height:84px;border-radius:50%;background:var(--lit);color:var(--onlit)}
+.tools{display:flex;align-items:center;align-content:start;gap:10px 14px;flex-wrap:wrap;padding-block:16px 14px;font-size:15px;color:var(--soft)}
+.tools button{display:flex;align-items:center;gap:8px;border-radius:8px;padding:5px 12px;background:var(--raise);color:var(--text);line-height:22px}
+.tools button:hover{background:var(--line)}
+.tools .clock{margin-left:auto;font-variant-numeric:tabular-nums}
+.tools .clock b{color:var(--text);font-weight:600}
+.pair{display:flex;background:var(--raise);border-radius:8px;padding:3px}
+.pair button{background:none;padding:2px 12px;color:var(--soft)}
+.pair button[aria-checked=true]{background:var(--line);color:var(--text)}
+.line{position:relative;height:58px;display:flex;gap:3px;touch-action:none;cursor:pointer}
+.line i{flex:var(--n) 1 0;min-width:0;overflow:hidden;border-radius:7px;background:var(--panel);transition:flex-grow .6s cubic-bezier(.3,.9,.2,1),margin .6s,opacity .4s}
+.line i svg{width:100%;height:100%;display:block}
+.line i.kept{box-shadow:inset 0 0 0 2px var(--lit)}
+.line i.kept path{fill:var(--lit)}
+.line i.gap{background:repeating-linear-gradient(-55deg,var(--panel) 0 5px,var(--raise) 5px 10px)}
+.line i.gap path{fill:#4b4b57}
+.line i.gap.gone{flex-grow:.0001;margin-right:-3px;opacity:0}
+.line .now{position:absolute;top:-7px;bottom:-7px;left:var(--p,0);width:2px;background:#fff;pointer-events:none}
+.line .now::before{content:"";position:absolute;top:0;left:-5px;border:6px solid transparent;border-top-color:#fff}
+.pane{display:grid;grid-template:"see say" auto "use say" auto "line say" 1fr/minmax(0,1.64fr) minmax(0,1fr);column-gap:clamp(24px,2.8vw,40px)}
+.screen{grid-area:see}.tools{grid-area:use}.line{grid-area:line}.talk{grid-area:say}
+.said{margin-top:20px;display:grid;gap:.34em;font-weight:700;font-size:clamp(1.16rem,1.86vw,1.56rem);line-height:1.36;letter-spacing:-.028em}
+.said p{display:grid;grid-template-columns:46px minmax(0,1fr);align-items:baseline}
+.said time{font:500 12.5px/1 var(--mono);letter-spacing:0;color:var(--faint)}
+.said button{border-radius:.2em;padding:0 .1em;margin-inline:-.1em .14em;letter-spacing:inherit;font-weight:inherit;line-height:1.24;transition:background .12s,color .12s}
+.said button:hover{box-shadow:inset 0 -.09em var(--lit)}
+.said button.on{background:var(--lit);color:var(--onlit)}
+.said button[aria-pressed=true]{color:#6d6d79;text-decoration:line-through;text-decoration-thickness:.1em;text-decoration-color:var(--lit)}
+.said small{font:500 11.5px/1 var(--mono);letter-spacing:0;color:var(--faint);white-space:nowrap;margin-right:.7em;vertical-align:.24em;text-decoration:line-through}
+.stage .hint{color:var(--soft);font-size:15px;line-height:1.5}
+:lang(ja) .stage .hint{line-height:1.7}
+.stage .hint strong{display:block;margin-bottom:6px;color:var(--text);font-size:1.14rem;letter-spacing:-.015em}
+@media(max-width:899px){.pane{grid-template:"see" "use" "line" "say"/minmax(0,1fr)}.talk{padding:28px 0 0}.screen{position:sticky;top:64px;z-index:2}.said{font-size:clamp(1.3rem,5.4vw,1.9rem)}.line{height:48px}}
+
+/* ---------- wishes ---------- */
+.ask{margin-top:44px;border-left:3px solid var(--lit);padding-left:clamp(16px,2.4vw,30px);display:grid;gap:18px}
+.ask p{font-weight:700;font-size:clamp(1.3rem,2.7vw,2.05rem);line-height:1.34;letter-spacing:-.03em;min-height:2.68em;text-wrap:pretty}
+:lang(ja) .ask p{letter-spacing:0;line-height:1.5;min-height:3em}
+.ask .run{display:flex;gap:16px;align-items:flex-start}
+.ask pre{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft);font-size:clamp(13.5px,1.35vw,16px);line-height:1.75;min-height:3.5em}
+.ask pre b{color:var(--lit);font-weight:500}
+.tiles{margin-top:34px;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,232px),1fr));gap:12px}
+@media(max-width:560px){.tiles{grid-template-columns:1fr 1fr;gap:9px}}
+.tile{display:flex;flex-direction:column;text-align:left;background:var(--panel);border-radius:12px;overflow:hidden;box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow .15s}
+.tile:hover{box-shadow:inset 0 0 0 1px var(--soft)}
+.tile[aria-pressed=true]{box-shadow:inset 0 0 0 3px var(--lit)}
+.tile .see{position:relative;aspect-ratio:16/10;display:grid;place-items:center;overflow:hidden;background:#0a0a0c;margin:3px 3px 0;border-radius:10px 10px 0 0}
+.tile video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.tile .see svg{width:72%;fill:var(--lit)}
+.tile .see svg .dull{fill:#4b4b57}
+.tile .words{padding:12px 14px 14px;font-weight:600;line-height:1.35}
+.tile code{display:block;margin-top:5px;font-size:13px;color:var(--soft)}
+.tile[aria-pressed=true] code{color:var(--lit)}
+.tile .see strong{font-size:clamp(1.7rem,3.4vw,2.7rem);letter-spacing:-.05em;font-weight:800}
+.tile .see strong small{font-size:.5em;color:var(--soft);letter-spacing:0}
+
+/* ---------- the editor ---------- */
+.desk{margin-top:44px;position:relative;border-radius:14px;overflow:hidden;border:3px solid var(--lit);background:var(--deep)}
+.desk img,.desk iframe{display:block;width:100%;border:0}
+.desk img{aspect-ratio:1200/750;object-fit:cover;object-position:0 0;opacity:.62}
+.desk iframe{height:min(82vh,820px)}
+.desk button{position:absolute;inset:0;width:100%;display:grid;place-items:center}
+.desk button span{background:var(--lit);color:var(--onlit);font-weight:700;font-size:clamp(1rem,1.6vw,1.25rem);border-radius:11px;padding:15px 26px}
+.desk button:hover span{background:#ffe04a}
+.under{margin-top:18px;color:var(--soft);font-size:15px}
+
+/* ---------- numbers: every column a pile of plates ---------- */
+.piles{margin-top:56px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:56px clamp(28px,5vw,72px)}
+.pile h3{font-size:1.12rem;font-weight:700;letter-spacing:-.02em;line-height:1.3}
+.pile h3 small{display:block;font-weight:400;font-size:14px;letter-spacing:0;color:var(--soft)}
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:0 14px;height:300px;align-items:end;margin-top:26px}
+.cols>div{display:grid;gap:9px;justify-items:center;text-align:center}
+.cols b{font-weight:800;font-size:clamp(1.3rem,2.2vw,1.85rem);letter-spacing:-.045em;line-height:1;font-variant-numeric:tabular-nums}
+.cols i{width:100%;height:calc(var(--h)*196px);background:repeating-linear-gradient(0deg,#6b6b79 0 6px,transparent 6px 8px);transition:height .9s cubic-bezier(.2,.9,.2,1);transition-delay:calc(var(--k)*120ms)}
+.cols .mine i{background:repeating-linear-gradient(0deg,var(--lit) 0 6px,transparent 6px 8px)}
+.cols .mine b,.cols .mine span{color:var(--lit)}
+.cols span{font-size:14px;line-height:1.25;color:var(--soft);min-height:2.5em}
+.piles.wait i{height:0}
+@media(max-width:820px){.piles{grid-template-columns:1fr}.cols{height:250px}}
+.how{margin-top:40px;color:var(--soft);font-size:15px;max-width:56em}
+details>summary{cursor:pointer}
+table{border-collapse:collapse;margin-top:14px;font-variant-numeric:tabular-nums}
+th,td{padding:7px 26px 7px 0;text-align:left;font-weight:400;border-bottom:1px solid var(--line)}
+thead th{color:var(--faint)}
+.scroll{overflow-x:auto}
+
+/* ---------- receipts ---------- */
+.two{margin-top:46px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px;align-items:start}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+.slip{background:var(--panel);border-radius:14px;padding:22px clamp(16px,2.2vw,28px) 26px}
+.slip h3{font-size:1.06rem;font-weight:700;letter-spacing:-.02em;margin-bottom:14px}
+.slip pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:clamp(12.5px,1.2vw,14.5px);line-height:1.85;color:var(--soft)}
+.slip pre b{font-weight:500;color:var(--text)}
+.slip pre u{text-decoration:none;color:var(--pass)}
+.slip pre s{text-decoration:none;color:var(--lit)}
+
+/* ---------- start, questions, the end ---------- */
+.start{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:30px clamp(28px,5vw,72px);margin-top:46px}
+@media(max-width:820px){.start{grid-template-columns:minmax(0,1fr)}}
+.start h3{font-size:1.2rem;letter-spacing:-.02em}
+.start p{color:var(--soft);margin-top:8px}
+.start pre{background:var(--panel);border-radius:12px;padding:18px 20px;margin-top:16px;font-size:13.5px;line-height:1.7;overflow-x:auto;color:var(--soft)}
+.faq{margin-top:40px;border-top:1px solid var(--line)}
+.faq details{border-bottom:1px solid var(--line)}
+.faq summary{list-style:none;display:flex;justify-content:space-between;gap:20px;padding:20px 0;font-weight:600;font-size:1.1rem;letter-spacing:-.015em}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"";flex:none;width:14px;height:14px;margin-top:.35em;background:linear-gradient(var(--lit),var(--lit)) center/14px 2px no-repeat,linear-gradient(var(--lit),var(--lit)) center/2px 14px no-repeat;transition:transform .2s}
+.faq details[open] summary::after{transform:rotate(45deg)}
+.faq details p{color:var(--soft);max-width:44em;padding:0 0 24px}
+.beside{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px clamp(28px,5vw,72px);margin-top:clamp(60px,8vw,110px)}
+.beside p{color:var(--soft);margin-top:12px}
+.beside a{display:inline-block;margin-top:12px}
+@media(max-width:820px){.beside{grid-template-columns:minmax(0,1fr)}}
+footer{margin-top:clamp(72px,10vw,130px);padding-block:26px max(34px,env(safe-area-inset-bottom));border-top:1px solid var(--line);color:var(--soft);font-size:15px;display:flex;flex-wrap:wrap;gap:10px 26px}
+footer p{flex-basis:100%;font-size:14px;color:var(--faint)}
+footer span{margin-right:auto}
+@media(prefers-reduced-motion:reduce){*,::before,::after{transition-duration:.01ms!important;animation-duration:.01ms!important}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<div class="head" id="head" aria-hidden="true"></div>
+<a class="skip" href="#main">[[Skip to the content||本文へ]]</a>
+<header>
+  <a class="name" href="#main"><svg width="21" height="24" viewBox="0 0 22 24" fill="none" stroke="#ffd60a" stroke-width="3" stroke-linecap="round" aria-hidden="true"><rect x="1.8" y="1.8" width="18.4" height="20.4" rx="4"/><path d="M7.4 15.8h7.2" stroke-width="3.6"/></svg>ffmpeg-skill</a>
+  <nav aria-label="[[Sections||見出し]]"><a href="#say">[[What you can ask||頼めること]]</a><a href="#editor">[[The editor||編集画面]]</a><a href="#numbers">[[Numbers||比べた結果]]</a><a href="#start">[[Install||始める]]</a><a class="keep" href="https://github.com/kajisho5/ffmpeg-skill">GitHub</a></nav>
+  <a class="tongue" href="{{other}}" hreflang="[[ja||en]]" lang="[[ja||en]]">[[日本語||English]]</a>
+</header>
+
+<main id="main">
+<div class="hero wrap">
+  <h1 id="h1"><span>[[It watches.||見る。]]</span> <span>[[It listens.||聞く。]]</span> <span>[[It <i class="cut" id="cut" data-w="cuts." style="font-style:normal">cuts.</i>||<i class="cut" id="cut" data-w="切る。" style="font-style:normal">切る。</i>]]</span></h1>
+  <div class="lead">
+    <p>[[Video editing for your AI agent. You say what should change. One command makes it, and then checks the file it wrote.||AIに頼む動画編集です。どう変えたいかを言えば、コマンド1つで仕上がり、できたファイルまで測って確かめます。]]</p>
+    <small>[[Runs on your machine. Free and open source. Nothing is uploaded.||手元のパソコンだけで動きます。無料のオープンソースで、何もアップロードしません。]]</small>
+    <div class="cmd"><code id="install">npx ffmpeg-skill setup</code><button class="copy" type="button" data-copy="install">[[Copy||コピー]]</button></div>
+  </div>
+</div>
+
+<section class="stage wrap" aria-label="[[Try it on this clip||この動画で試す]]">
+  <div class="pane">
+    <div class="screen raw" id="screen">
+      <video id="v0" muted playsinline preload="metadata" poster="{{root}}media/talk.jpg" src="{{root}}media/talk.mp4" tabindex="-1" aria-label="[[A man talks to the camera in a garden; then two others, on a stage and on a sofa.||庭で話す男性。続いて、舞台とソファで話す2人。]]"></video>
+      <video id="v1" class="off" muted playsinline preload="none" src="{{root}}media/talk.mp4" tabindex="-1" aria-hidden="true"></video>
+      <div class="win" id="win" aria-hidden="true"><div class="cap" id="cap"></div></div>
+      <button class="big" id="big" type="button" hidden aria-label="[[Play||再生]]"><span><svg width="30" height="30" viewBox="0 0 30 30" fill="currentColor"><path d="M8 4.5v21l17-10.500z"/></svg></span></button>
+    </div>
+    <div class="talk">
+      <p class="hint">[[<strong>Click a word, and it is cut out.</strong>Everything yellow is what the program found by itself: where the face is, what is said and when, and where nobody speaks.||<strong>言葉を押すと、映像からも消えます。</strong>黄色いものは、どれもプログラムが自分で見つけました。顔の位置、話した言葉とその時刻、だれも話していないところ。]]</p>
+      <div class="said" id="said" role="group" aria-label="[[What is said. Arrow keys move, Enter takes a word out or puts it back.||話した言葉。矢印キーで移動、Enterで消す・戻す。]]"></div>
+    </div>
+    <div class="tools">
+      <button type="button" id="play">[[Pause||止める]]</button>
+      <button type="button" id="sound">[[Sound on||音を出す]]</button>
+      <div class="pair" role="radiogroup" aria-label="[[Which one to watch||どちらを見るか]]"><button type="button" role="radio" id="before" aria-checked="true">[[Before||元の動画]]</button><button type="button" role="radio" id="after" aria-checked="false">[[After||できた動画]]</button></div>
+      <span class="clock" id="clock"></span>
+    </div>
+    <div class="line" id="line" aria-hidden="true"></div>
+  </div>
+</section>
+
+<section class="wrap" id="say">
+  <h2>[[Say it. It is <em>done.</em>||言えば、<em>できている。</em>]]</h2>
+  <p>[[Pick what you want. Your agent turns the sentence into one call, however long it gets, and the picture is encoded once.||したいことを選んでください。文がどれだけ長くなっても、AIが打つのは1回だけ。映像を書き出すのも1回です。]]</p>
+  <div class="ask">
+    <p id="wish" aria-live="polite"></p>
+    <div class="run"><pre id="call"></pre><button class="copy" type="button" data-copy="call">[[Copy||コピー]]</button></div>
+  </div>
+  <div class="tiles" id="tiles">
+{{tiles}}
+  </div>
+</section>
+
+<section class="wrap" id="editor">
+  <h2>[[Or do it <em>by hand.</em>||<em>手で</em>直してもいい。]]</h2>
+  <p>[[<code>ffmpeg-skill review talk.mp4</code> opens this on your machine. Strike a word and the picture is cut there; drag the frame, type a title, pick a colour. It is one HTML file: you can send it to somebody who has nothing installed.||<code>ffmpeg-skill review talk.mp4</code> で、手元に同じ画面が開きます。言葉を消せばそこで映像が切れ、枠を動かす、題を打つ、色を選ぶ、がその場で見えます。1つのHTMLファイルなので、何も入れていない人にもそのまま送れます。]]</p>
+  <div class="desk" id="desk"><img src="{{root}}media/editor.jpg" width="1200" height="750" loading="lazy" alt="[[The editor: the words on the left, the upright picture in the middle, captions, title and framing on the right, the timeline below.||編集画面。左に話した言葉、中央に縦長の映像、右に字幕と題と枠、下にタイムライン。]]"><button type="button" id="open"><span>[[Open the editor right here||ここで編集画面を開く]]</span></button></div>
+  <p class="under">[[This is the page as the program wrote it, with the clip inside ({{editor_mb}} MB).||プログラムが書き出したページそのものです。動画も中に入っています（{{editor_mb}} MB）。]] <a href="{{root}}media/editor.html">[[Open it on its own page||別のページで開く]]</a></p>
+</section>
+
+<section class="wrap" id="numbers">
+  <h2>[[Right, quicker and <em>cheaper.</em>||正しく、速く、<em>安く。</em>]]</h2>
+  <p>[[An agent can write FFmpeg by itself. This is what that costs. The same 24 everyday requests, three times each way, with the same small, inexpensive model. The files were measured; what the agent said about them was not read.||AIは、FFmpegを自分で書いて動かすこともできます。違うのは手間です。よくある編集の依頼24件を、同じ小さなモデルに3つのやり方で3回ずつ頼みました。採点はできたファイルを測って行い、AIの報告は見ていません。]]</p>
+  <div class="piles" id="piles">
+{{piles}}
+  </div>
+  <div class="how">
+    <p>[[Averages for all 24 in one sitting, the three ways at the same time on one machine ({{date}}). The requests are older than 5.0 and were known while it was written. What an agent reads first is down from 15,475 characters to 2,944.||24件を続けて行ったときの平均です。3つのやり方を同じマシンで同時に動かしました（{{date}}）。依頼は5.0より前からあるもので、開発中も中身を知っていました。AIが最初に読む説明は、15,475文字から2,944文字になりました。]]</p>
+    <details><summary>[[As a table||表で見る]]</summary><div class="scroll">
+{{table}}
+    </div></details>
+  </div>
+</section>
+
+<section class="wrap" id="checks">
+  <h2>[[It measures its own <em>work.</em>||できたかどうかは、<em>測る。</em>]]</h2>
+  <p>[[Every file is opened again after it is written. What did not come out right is said first, and what cannot be measured is called not measured.||書き出したファイルは、必ずもう一度開いて測ります。うまくいかなかったことを先に伝え、測れなかったことは「測れなかった」と言います。]]</p>
+  <div class="two">
+    <div class="slip"><h3>[[What your agent reads when it is done||できたときに、AIが読む答え]]</h3>
+<pre><b>$ ffmpeg-skill make short talk.mp4</b>
+talk_short.mp4
+1080x1920, 20.8 s, <u>all 7 checks passed</u>
+took out 10.0 of 30.7 s
+face in the frame in 103 of 103 looks
+12 captions from whisper small
+loudness -14.0 LUFS
+before and after: talk_short.png</pre></div>
+    <div class="slip"><h3>[[And when it is not for the program to decide||プログラムが決めるべきでないとき]]</h3>
+<pre><b>$ ffmpeg-skill make short talk.mp4 --max-seconds 8</b>
+1 (1.7 s) Hey, hello there.
+2 (1.6 s) Well, good morning.
+3 (1.5 s) Hope you're having a good day.
+4 (3.2 s) Artificial intelligence is changing how we work with video.
+5 (2.7 s) Today, we'll look at three practical examples.
+6 (5.4 s) The first thing that matters is looking closely at your footage.
+<s>without its pauses this is 20.7 s and may be 8 s: name the sentences to keep</s></pre></div>
+  </div>
+</section>
+
+<section class="wrap" id="start">
+  <h2>[[One line to <em>start.</em>||始めるのは、<em>1行。</em>]]</h2>
+  <div class="start">
+    <div>
+      <h3>[[For Claude Code, Cursor and Codex||Claude Code、Cursor、Codex で使う]]</h3>
+      <p>[[It puts the skill where they look for it, and gets FFmpeg when it is missing. It needs nothing else: no Python, no graphics card, no account.||それぞれが読む場所にスキルを置き、FFmpegがなければ入れます。ほかには何も要りません。Pythonも、グラフィックボードも、アカウントも不要です。]]</p>
+      <div class="cmd"><code id="install2">npx ffmpeg-skill setup</code><button class="copy" type="button" data-copy="install2">[[Copy||コピー]]</button></div>
+    </div>
+    <div>
+      <h3>[[For an app without a shell, as an MCP server||コマンドを打てないアプリでは、MCPサーバーとして]]</h3>
+      <p>[[Four tools, about 700 tokens for the whole list. The folders you name are all it may touch.||道具は4つ、一覧は全部で約700トークンです。書いたフォルダーの中だけを読み書きします。]]</p>
+<pre id="mcp">{"mcpServers": {"ffmpeg-skill": {
+  "command": "npx", "args": ["-y", "ffmpeg-skill", "mcp"],
+  "env": {"FFMPEG_SKILL_ROOTS": "/Users/me/Movies"}}}}</pre>
+    </div>
+  </div>
+  <div class="faq" id="faq">
+    <details><summary>[[Does my footage leave my machine?||動画が外に送られることはありますか？]]</summary><p>[[No. The program finds faces, hears words and encodes on your machine. It uses the network only to install itself, and once more if you ask for the speech model.||ありません。顔を探すのも、言葉を聞き取るのも、書き出しも、すべて手元で行います。通信するのは、入れるときと、音声認識のモデルを入れるときだけです。]]</p></details>
+    <details><summary>[[Which languages can it caption?||どの言語の字幕を作れますか？]]</summary><p>[[It writes captions in the language that is spoken, in any script your fonts have. The speech model is fetched once with <code>ffmpeg-skill setup speech</code> (250 MB). Without it you still get the clip, and are told what is missing.||話している言語のまま、文字を持つフォントが手元にあれば、どの言語でも作ります。音声認識のモデルは <code>ffmpeg-skill setup speech</code> で1回だけ入れます（250 MB）。なくても動画はでき、何が足りないかを伝えます。]]</p></details>
+    <details><summary>[[What became of the 41 tools of 4.x?||4.xの41個の道具はどうなりましたか？]]</summary><p>[[They are all still there, under their names, for when one thing has to be exactly so. An agent no longer has to know them: <code>edit</code>, <code>make short</code> and <code>review</code> cover the everyday work.||すべて同じ名前で残っています。細かく決めたいときのためのもので、AIがふだん使うのは <code>edit</code>、<code>make short</code>、<code>review</code> の3つです。]]</p></details>
+    <details><summary>[[How does it compare with Remotion?||Remotionとはどう違いますか？]]</summary><p>[[They complement each other. ffmpeg-skill edits footage you already have; Remotion renders a video from React components.||補い合う関係です。ffmpeg-skillは手元にある映像を編集し、RemotionはReactの部品から映像を描きます。]]</p></details>
+    <details><summary>[[What does it cost?||いくらかかりますか？]]</summary><p>[[Nothing. It is MIT licensed. If it saves you time, you can help keep it going through <a href="https://github.com/sponsors/kajisho5">GitHub Sponsors</a>.||無料です（MITライセンス）。役に立ったら、<a href="https://github.com/sponsors/kajisho5">GitHub Sponsors</a> で応援できます。]]</p></details>
+  </div>
+  <div class="beside">
+    <div>
+      <img src="{{root}}brand/velisa-horizontal-on-dark.svg" alt="Velisa" width="91" height="30" loading="lazy">
+      <p>[[On its own, it is a local FFmpeg engine. In Velisa, it is the hands: it cuts, measures and exports, and reports back in JSON. It never decides what to cut.||単体では、手元で動く FFmpeg のエンジンです。Velisa の中では「手」の役目で、カット、測定、書き出しをして、結果を JSON で返します。どこを切るかを決めることはしません。]]</p>
+      <a href="https://github.com/kajisho5/Velisa">Velisa</a>
+    </div>
+    <div>
+      <h3>What Is Verification-Driven Coding? A Discipline for Not Trusting Generation</h3>
+      <p>Kajiyama, S. (2026). Zenodo. doi:10.5281/zenodo.23720216</p>
+      <a href="https://doi.org/10.5281/zenodo.23720216">[[Read the paper||論文を読む]]</a>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="wrap">
+  <span>© 2026 kajisho5 · MIT · [[Part of Velisa||Velisa の一部]]</span>
+  <a href="https://github.com/kajisho5/ffmpeg-skill">GitHub</a>
+  <a href="https://www.npmjs.com/package/ffmpeg-skill">npm</a>
+  <a href="https://github.com/kajisho5/ffmpeg-skill/blob/main/README[[||.ja]].md">README</a>
+  <a href="https://github.com/sponsors/kajisho5">[[Sponsor||応援する]]</a>
+  <p>[[The people in the pictures do not exist: the clips are AI-generated. FFmpeg is a program of its own, with its own licence.||映像に出てくる人は実在しません（AIで作った動画です）。FFmpegは別のプログラムで、独自のライセンスがあります。]]</p>
+</footer>
+
+<script id="data" type="application/json">{{data}}</script>
+<script>
+{{script}}
+</script>
+</body>
+</html>

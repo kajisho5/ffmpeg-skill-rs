@@ -166,6 +166,11 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
             track.extend(out::sound(&work.output, None));
         }
     } else if sound {
+        // read by the clock written in the file, the sound begins where the picture does
+        let zero = work.parts[0].src.meta["start_time"].as_f64().unwrap_or(0.0);
+        if zero != 0.0 && whole.iter().any(|a| a == "-copyts") {
+            say(&mut whole, &["-itsoffset", &format!("{:.6}", -zero)]);
+        }
         say(&mut whole, &["-i", path]);
         say(
             &mut track,

@@ -33,8 +33,13 @@ pub struct Ask {
 /// From the first to the last moment an edit uses, a little wider, when that is less than the source:
 /// of a talk of an hour only the two minutes asked for are listened to.
 pub fn hull(e: &Edit, src: &Source) -> Option<(f64, f64)> {
-    let from = e.only.iter().map(|o| o.0).reduce(f64::min)? - 1.5;
-    let to = e.only.iter().map(|o| o.1).reduce(f64::max)? + 1.5;
+    around(&e.only, src)
+}
+
+/// The same for stretches of a source.
+pub fn around(stretches: &[(f64, f64)], src: &Source) -> Option<(f64, f64)> {
+    let from = stretches.iter().map(|o| o.0).reduce(f64::min)? - 1.5;
+    let to = stretches.iter().map(|o| o.1).reduce(f64::max)? + 1.5;
     let (from, to) = (from.max(0.0), to.min(src.seconds));
     (to - from < 0.8 * src.seconds).then_some((from, to))
 }
@@ -56,7 +61,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
     }
     if src.sound {
         let within = ask.within.map(|w| [few(w.0), few(w.1)]);
-        let on = json!({"model": model.as_ref().map(|m| &m.0), "language": ask.language, "within": within});
+        let on = json!({"model": model.as_ref().map(|m| m.1.to_string_lossy()), "language": ask.language, "within": within});
         if let Some(h) = cache.get("heard", &on).as_ref().and_then(from_json) {
             out = h;
         } else {
