@@ -58,6 +58,23 @@ pub fn main() {
     }
 }
 
+/// What is going on, for somebody who waits at a terminal. An agent only pays for reading it.
+pub(crate) fn going_on(what: &str) {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal() {
+        ffskill::state::info(what);
+    }
+}
+
+/// What the checks say in one phrase.
+pub(crate) fn verdict(all: usize, odd: usize) -> String {
+    match (all, odd) {
+        (1, 0) => "checked".into(),
+        (n, 0) => format!("all {n} checks passed"),
+        (n, k) => format!("{k} of {n} checks did not pass"),
+    }
+}
+
 /// `talk_short.mp4` for `talk.mov`.
 pub fn output_for(input: &str, edit: &editing::edit::Edit) -> String {
     let suffix = match edit.frame_name() {

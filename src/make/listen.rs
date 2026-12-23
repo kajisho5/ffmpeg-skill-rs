@@ -3,7 +3,7 @@
 
 use editing::breaks;
 use ffskill::captions::{parse_srt, strip_markup, whisper_word_timings};
-use ffskill::state::{die_hint, info};
+use ffskill::state::die_hint;
 use senses::whisper::{FILES, Listener, Word};
 use std::path::{Path, PathBuf};
 
@@ -128,7 +128,7 @@ pub fn hear(
     language: Option<&str>,
     told: impl FnMut(f64, &[Word]),
 ) -> Said {
-    info(&format!("listening with {name} ..."));
+    super::going_on(&format!("listening with {name} ..."));
     let opened = Listener::open(folder).unwrap_or_else(|e| {
         die_hint(
             format!(

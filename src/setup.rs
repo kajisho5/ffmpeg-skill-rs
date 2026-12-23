@@ -1,0 +1,247 @@
+//! `setup speech` fetches a speech model once; `doctor` says in a few lines what works on this machine
+//! and what to run for what does not.
+
+use crate::make::listen;
+use ffskill::args::{Ty, Val, apply_common, common_plain, opt, parse_optional_input, usage_error};
+use ffskill::py::sha256_hex;
+use ffskill::runner::{ffmpeg_encoders, ffmpeg_filters, ffmpeg_version, require_tool};
+use ffskill::state::{die, die_hint, st};
+use senses::letters::Letters;
+use serde_json::json;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+struct Model {
+    name: &'static str,
+    megabytes: u32,
+    /// Where it is published, at one revision, so it is the same for everybody.
+    from: &'static str,
+    /// Its files: where each lies there, its size, and its SHA-256.
+    files: &'static [(&'static str, u64, &'static str)],
+}
+
+#[rustfmt::skip]
+const MODELS: &[Model] = &[
+    Model {
+        name: "small",
+        megabytes: 250,
+        from: "https://huggingface.co/onnx-community/whisper-small_timestamped/resolve/65caa70f294b46e1c33ff820aae6b16d048ab818",
+        files: &[
+            ("config.json", 2227, "457854d452f17661e197d74aee12b8e74fb75ba30ebfaa7426d0d61ea1e08a18"),
+            ("generation_config.json", 3893, "f538b28220c6a6d6f1af1458d4141cacb4ef4963df3de98a19490440c412ddf0"),
+            ("vocab.json", 1036584, "50d6a919f0a0601d56a04eb583c780d18553aa388254ba3158eb6a00f13e2c1a"),
+            ("onnx/encoder_model_quantized.onnx", 92240498, "9f5635b596e6084045c7426ca6f6f99db8ce606ea895397c3b4a3c0aa3f9b070"),
+            ("onnx/decoder_model_merged_quantized.onnx", 156795750, "c831996a6d5a535cf17447b0d7ecc36da6b72696e6fb906852ba6136b9199abb"),
+        ],
+    },
+    Model {
+        name: "base",
+        megabytes: 78,
+        from: "https://huggingface.co/onnx-community/whisper-base_timestamped/resolve/608c49e61301901684bc36cac8f74b95ff6b5a8e",
+        files: &[
+            ("config.json", 2243, "f4d0608f7d918166da7edb3e188de5ef1bfe70d9802e785d271fd88111e9cf4b"),
+            ("generation_config.json", 3832, "61070cf8de25b1e9256e8e102ded49d8d24a8369ed36ef84fdf21549e68125a0"),
+            ("vocab.json", 1036584, "50d6a919f0a0601d56a04eb583c780d18553aa388254ba3158eb6a00f13e2c1a"),
+            ("onnx/encoder_model_quantized.onnx", 23159167, "2714484ebe1bae7c1646e8eadb768bb9d415cf11763466d21f23039a29c62e6f"),
+            ("onnx/decoder_model_merged_quantized.onnx", 53712708, "cf9a8d5bcddc0917a0078135b484cedcaf44f28909cd91910abd29dced9171db"),
+        ],
+    },
+];
+
+/// Fetch `url` into `file` with what the system has; what went wrong, otherwise.
+fn fetch(url: &str, file: &Path) -> Result<(), String> {
+    use std::io::IsTerminal;
+    let to = file.to_string_lossy().into_owned();
+    let show = std::io::stderr().is_terminal();
+    let bar = if show { "--progress-bar" } else { "-sS" };
+    let quiet = if show { "--show-progress" } else { "-nv" };
+    let shell = format!(
+        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{url}' -OutFile '{to}'"
+    );
+    let ways: [(&str, Vec<&str>); 3] = [
+        ("curl", vec!["-fL", "--retry", "3", bar, "-o", &to, url]),
+        ("wget", vec!["-q", quiet, "-O", &to, url]),
+        ("powershell", vec!["-NoProfile", "-Command", &shell]),
+    ];
+    let mut why = String::from("neither curl nor wget is here");
+    for (program, args) in ways {
+        let ran = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output();
+        match ran {
+            Ok(r) if r.status.success() => return Ok(()),
+            Ok(r) => why = format!("{program}: {}", String::from_utf8_lossy(&r.stderr).trim()),
+            Err(_) => {}
+        }
+    }
+    Err(why)
+}
+
+pub fn setup() {
+    const TOOL: &str = "setup";
+    let mut opts = vec![opt(
+        &["--model"],
+        "model",
+        Ty::Str,
+        "small (250 MB, hears better) or base (78 MB, quicker)",
+        Val::Str("small".into()),
+    )];
+    opts.extend(common_plain());
+    let mut a = parse_optional_input(TOOL, &opts);
+    apply_common(TOOL, &opts, &mut a);
+    if a.input != "speech" {
+        usage_error(
+            TOOL,
+            "there is one thing to set up: ffmpeg-skill setup speech",
+        );
+    }
+    let name = a.str("model").unwrap_or_default();
+    let Some(m) = MODELS.iter().find(|m| m.name == name) else {
+        die_hint(
+            format!("there is no speech model {name:?} to fetch"),
+            "--model small or --model base",
+        );
+    };
+    let folder = listen::models().join(format!("whisper-{}", m.name));
+    let own = |f: &str| folder.join(f.rsplit('/').next().unwrap_or(f));
+    let right = |p: &Path, size: u64, sum: &str| {
+        std::fs::metadata(p).is_ok_and(|x| x.len() == size)
+            && std::fs::read(p).is_ok_and(|b| sha256_hex(&b) == sum)
+    };
+    if st().dry_run {
+        println!("would fetch {} MB into {}", m.megabytes, folder.display());
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(&folder) {
+        die(format!("{} cannot be made: {e}", folder.display()));
+    }
+    let mut fetched = 0;
+    for (file, size, sum) in m.files {
+        let to = own(file);
+        if right(&to, *size, sum) {
+            continue;
+        }
+        let part = to.with_extension(format!("{}.part", std::process::id()));
+        if let Err(e) = fetch(&format!("{}/{file}", m.from), &part) {
+            let _ = std::fs::remove_file(&part);
+            die_hint(
+                format!("{file} could not be fetched: {e}"),
+                format!(
+                    "or put the files of {} into {} by hand",
+                    m.from,
+                    folder.display()
+                ),
+            );
+        }
+        if !right(&part, *size, sum) {
+            let _ = std::fs::remove_file(&part);
+            die(format!(
+                "{file} did not arrive as it was published: nothing was kept of it"
+            ));
+        }
+        if let Err(e) = std::fs::rename(&part, &to) {
+            die(format!("{} cannot be written: {e}", to.display()));
+        }
+        fetched += size;
+    }
+    if st().json {
+        println!(
+            "{}",
+            json!({"status": "completed", "model": format!("whisper {}", m.name), "folder": folder, "fetched_bytes": fetched})
+        );
+    } else {
+        println!(
+            "whisper {} is ready{}",
+            m.name,
+            if fetched == 0 { ", as it was" } else { "" }
+        );
+    }
+}
+
+pub fn doctor() {
+    const TOOL: &str = "doctor";
+    let opts = common_plain();
+    let mut a = parse_optional_input(TOOL, &opts);
+    apply_common(TOOL, &opts, &mut a);
+    // without ffmpeg this ends with how to get it
+    let (ffmpeg, _) = (require_tool("ffmpeg"), require_tool("ffprobe"));
+    let (major, minor) = ffmpeg_version();
+    let (encoders, filters) = (ffmpeg_encoders(), ffmpeg_filters());
+    let lacks = |all: &std::collections::HashSet<String>, wanted: &[(&str, &str)]| -> Vec<String> {
+        wanted
+            .iter()
+            .filter(|(n, _)| !all.contains(*n))
+            .map(|(n, what)| format!("{n} ({what})"))
+            .collect()
+    };
+    let mut missing = lacks(
+        &encoders,
+        &[
+            ("libx264", "mp4"),
+            ("aac", "its sound"),
+            ("libmp3lame", "mp3"),
+            ("libvpx-vp9", "webm"),
+            ("libopus", "webm's sound"),
+        ],
+    );
+    missing.extend(lacks(
+        &filters,
+        &[
+            ("overlay", "captions and logos"),
+            ("zscale", "HDR"),
+            ("scdet", "finding cuts"),
+            ("paletteuse", "gif"),
+        ],
+    ));
+    let model = listen::model(None).map(|m| m.0);
+    let mut letters = Letters::new("ja", &[]);
+    let style = editing::style::Style::caption(40.0);
+    let scripts = [
+        ("Japanese", "日本語"),
+        ("Chinese", "简体字"),
+        ("Korean", "한국어"),
+        ("Arabic", "العربية"),
+        ("Hindi", "हिन्दी"),
+        ("Thai", "ภาษาไทย"),
+    ];
+    let without: Vec<&str> = scripts
+        .iter()
+        .filter(|(_, t)| !letters.line(&[t], &style).missing.is_empty())
+        .map(|s| s.0)
+        .collect();
+    let needed =
+        ["libx264", "aac"].iter().all(|e| encoders.contains(*e)) && filters.contains("overlay");
+    if st().json {
+        println!(
+            "{}",
+            json!({"status": "completed", "ready": needed, "ffmpeg": format!("{major}.{minor}"), "ffmpeg_path": ffmpeg, "missing": missing, "speech": model, "no_font_for": without})
+        );
+    } else {
+        println!(
+            "{}",
+            if needed {
+                "ready"
+            } else {
+                "not ready: this ffmpeg lacks what an mp4 needs"
+            }
+        );
+        println!(
+            "ffmpeg {major}.{minor}, {ffmpeg}{}",
+            if missing.is_empty() {
+                String::new()
+            } else {
+                format!("; without {}", missing.join(", "))
+            }
+        );
+        println!("{}", model.map_or("speech: no model yet, so no captions from what is said -> ffmpeg-skill setup speech".into(), |m| format!("speech: {m}")));
+        if !without.is_empty() {
+            println!("letters: no font for {}", without.join(", "));
+        }
+    }
+    if !needed {
+        std::process::exit(1);
+    }
+}

@@ -2,22 +2,30 @@
 
 mod edit;
 mod make;
+mod setup;
 
 use ffskill::tools::{BY_NAME, TOOLS, find};
 use std::process::exit;
 
 fn overview() -> String {
     let mut out = String::from(
-        "usage: ffmpeg-skill make short talk.mp4\n       ffmpeg-skill TOOL [arguments]\n\n\
-         whole jobs in one call:\n  make short   someone talking, as a finished vertical clip\n  review       change it by its words, in the browser\n\ntools:\n",
+        "ffmpeg-skill edit in.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:16 --lufs -14\n    \
+         say what should be different, as much of it as you like: one encode, and the file is checked\n\
+         ffmpeg-skill make short talk.mp4\n    \
+         somebody talking becomes a vertical clip: pauses out, face in the frame, captions on the words\n\
+         ffmpeg-skill review talk.mp4\n    \
+         the same by hand, in the browser: strike a word and the picture is cut\n\
+         ffmpeg-skill look in.mp4\n    \
+         one picture that shows what is in a video\n\n\
+         `ffmpeg-skill edit --help` lists what edit can change. For one thing in every detail there is a\n\
+         tool, each with its own --help:\n",
     );
     let width = TOOLS.iter().map(|(n, _)| n.len()).max().unwrap_or(0) + 2;
     for row in TOOLS.chunks(76 / width) {
         let line: String = row.iter().map(|(n, _)| format!("{n:width$}")).collect();
         out.push_str(&format!("  {}\n", line.trim_end()));
     }
-    out.push_str("\n`ffmpeg-skill TOOL --help` lists a tool's options.");
-    out
+    out.trim_end().to_string()
 }
 
 fn main() {
@@ -61,7 +69,17 @@ fn main() {
         "edit" => Some(edit::main as fn()),
         "make" => Some(make::main as fn()),
         "review" => Some(make::page::main as fn()),
+        "setup" => Some(setup::setup as fn()),
+        "doctor" => Some(setup::doctor as fn()),
         _ => None,
+    };
+    // `ffmpeg-skill trim in.mp4 ...`: a wish said as a verb
+    let name = match edit::verb(&name).filter(|_| find(&name).is_none()) {
+        Some(more) => {
+            words.extend(more.iter().map(|s| s.to_string()));
+            "edit".to_string()
+        }
+        None => name,
     };
     let Some(start) = own(&name).or_else(|| find(&name)) else {
         let near = ffskill::brand::close_match(
@@ -69,14 +87,14 @@ fn main() {
             &TOOLS
                 .iter()
                 .map(|(n, _)| *n)
-                .chain(["edit", "make", "review"])
+                .chain(["edit", "make", "review", "setup", "doctor"])
                 .collect::<Vec<_>>(),
         );
         eprintln!(
             "ffmpeg-skill: error: there is no tool {name:?}{}",
             near.map_or(String::new(), |n| format!("; did you mean {n}?"))
         );
-        eprintln!("{}", overview());
+        eprintln!("hint: ffmpeg-skill alone shows what there is");
         exit(2);
     };
     ffskill::args::set_call(&name, words);

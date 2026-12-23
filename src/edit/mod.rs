@@ -22,6 +22,28 @@ use serde_json::{Map, Value, json};
 use wish::Wish;
 use work::Work;
 
+/// Verbs people use for one wish, and what they add to the call.
+#[rustfmt::skip]
+const VERBS: &[(&str, &[&str])] = &[
+    ("trim", &[]), ("clip", &[]), ("resize", &[]), ("scale", &[]), ("rotate", &[]), ("flip", &[]),
+    ("convert", &[]), ("transcode", &[]), ("concat", &[]), ("merge", &[]), ("speed", &[]), ("fade", &[]),
+    ("subtitle", &[]), ("subtitles", &[]), ("watermark", &[]), ("volume", &[]),
+    ("mute", &["--mute"]),
+    ("grayscale", &["--grayscale"]),
+    ("normalize", &["--normalize"]),
+    ("vertical", &["--frame", "9:16"]),
+    ("letterbox", &["--bars"]),
+    ("compress", &["--smaller"]),
+    ("gif", &["--as", "gif"]),
+    ("thumbnail", &["--as", "jpg"]),
+    ("screenshot", &["--as", "jpg"]),
+    ("extract-audio", &["--as", "mp3"]),
+];
+
+pub fn verb(name: &str) -> Option<&'static [&'static str]> {
+    VERBS.iter().find(|v| v.0 == name).map(|v| v.1)
+}
+
 pub fn main() {
     let words = ffskill::args::argv();
     if words.is_empty() || words.iter().any(|a| a == "-h" || a == "--help") {
@@ -168,7 +190,8 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
         }
         _ => {}
     }
-    let preset = w.preset.clone().unwrap_or_else(|| "veryfast".into());
+    let usual = if w.smaller { "medium" } else { "veryfast" };
+    let preset = w.preset.clone().unwrap_or_else(|| usual.into());
     let output = work.output.clone();
     let encode = |quality: &Quality, preset: &str, track: &[String]| {
         let mut c = whole.clone();
@@ -177,7 +200,7 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
         say(&mut c, &["-r", &rate, "-frames:v", &frames]);
         c
     };
-    let crf = Quality::Crf(w.crf.unwrap_or(18));
+    let crf = Quality::Crf(w.crf.unwrap_or(if w.smaller { 26 } else { 18 }));
     let Some(most) = w.most_bytes else {
         return finish(encode(&crf, &preset, &track), work);
     };
@@ -302,7 +325,10 @@ fn small(
                 crate::make::graph::even(f.height as f64 * k),
             );
             let last = c[i + 3].clone();
-            c[i + 1] = format!("{};{last}scale={gw}:{gh}:flags=lanczos[small]", c[i + 1]);
+            c[i + 1] = format!(
+                "{};{last}scale={gw}:{gh}:flags=lanczos,setsar=1[small]",
+                c[i + 1]
+            );
             c[i + 3] = "[small]".into();
         }
         c
@@ -367,7 +393,12 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
     }
     if matches!(work.kind, Kind::Video | Kind::Sound | Kind::Gif) {
         let long = got["duration"].as_f64();
-        let want = work.seconds();
+        // a picture taken over alone is as long as it was, whatever its sound was
+        let own = work.parts[0].src.meta["video"]["duration"].as_f64();
+        let want = match own {
+            Some(d) if work.keep_picture && a.is_null() => d,
+            _ => work.seconds(),
+        };
         // an encoder rounds the sound up to its own blocks, and an mp3 adds one
         let slack = 0.06 + f.seconds(1);
         say(
@@ -483,10 +514,7 @@ fn told(w: &Wish, work: &Work, checks: &[Condition]) {
         facts.push("nothing written (dry run)".into());
     } else {
         facts.push(big);
-        facts.push(match odd.len() {
-            0 => format!("all {} checks passed", checks.len()),
-            n => format!("{n} of {} checks did not pass", checks.len()),
-        });
+        facts.push(crate::make::verdict(checks.len(), odd.len()));
     }
     eprintln!("{}", facts.join(", "));
     if !work.did.is_empty() {

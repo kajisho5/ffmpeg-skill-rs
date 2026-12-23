@@ -45,10 +45,6 @@ pub fn kind(path: &str) -> Option<Kind> {
     EXTENSIONS.iter().find(|x| x.0 == e).map(|x| x.1)
 }
 
-pub fn known(path: &str) -> bool {
-    kind(path).is_some()
-}
-
 /// Whether the file named takes this source's picture as it is.
 pub fn holds_picture(output: &str, src: &Source) -> bool {
     let codec = src.meta["video"]["codec"].as_str().unwrap_or("");

@@ -220,17 +220,12 @@ pub fn plan(w: &Wish) -> Work {
     let output = w.output.clone().unwrap_or_else(|| {
         let first = &w.inputs[0].path;
         let stem = ffskill::captions::splitext_root(first);
-        let ext = std::path::Path::new(first)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("mp4")
-            .to_lowercase();
-        let ext = if w.at.is_some() {
-            "jpg".into()
-        } else if out::kind(&format!("x.{ext}")) == Some(Kind::Video) {
-            ext
-        } else {
-            "mp4".to_string()
+        let own = out::ext(first);
+        let ext = match &w.ext {
+            Some(e) => e.clone(),
+            None if w.at.is_some() => "jpg".into(),
+            None if out::kind(first) == Some(Kind::Video) => own,
+            None => "mp4".into(),
         };
         format!("{stem}_edit.{ext}")
     });
@@ -413,6 +408,7 @@ fn keep(w: &Wish, work: &mut Work) {
         && w.most_bytes.is_none()
         && w.crf.is_none()
         && w.preset.is_none()
+        && !w.smaller
         && !p.src.still
         && out::holds_picture(&work.output, &p.src);
     work.keep_sound = whole

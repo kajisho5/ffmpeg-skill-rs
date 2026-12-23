@@ -9,7 +9,7 @@ use editing::edit::Edit;
 use editing::facts::{Face, Heard, Look, Seen, Word};
 use editing::pace;
 use ffskill::see;
-use ffskill::state::{die_hint, info};
+use ffskill::state::die_hint;
 use senses::faces::Finder;
 use senses::voice;
 use serde_json::{Value, json};
@@ -207,7 +207,7 @@ pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
             .and_then(seen_from_json)
             .unwrap_or_else(|| {
                 if finder.is_none() {
-                    info("looking for faces ...");
+                    super::going_on("looking for faces ...");
                 }
                 let s = see::look(
                     finder.get_or_insert_with(Finder::new),

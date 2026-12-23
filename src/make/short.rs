@@ -173,7 +173,12 @@ fn wanted(a: &Parsed) -> Edit {
     };
     let given = |k: &str| a.given.contains(&k);
     if let Some(v) = text("place") {
-        e.place = v;
+        // a short for YouTube is a Short
+        e.place = if v == "youtube" && text("frame").is_none() {
+            "shorts".into()
+        } else {
+            v
+        };
     }
     if let Some(v) = text("frame") {
         e.frame = Some(v);
@@ -651,8 +656,7 @@ impl Told<'_> {
         println!("{}", self.output);
         let checks = match (dry, odd.len()) {
             (true, _) => "nothing written (dry run)".into(),
-            (_, 0) => format!("all {} checks passed", self.conditions.len()),
-            (_, n) => format!("{n} of {} checks did not pass", self.conditions.len()),
+            (_, n) => super::verdict(self.conditions.len(), n),
         };
         eprintln!(
             "{}x{}, {:.1} s, {checks}",

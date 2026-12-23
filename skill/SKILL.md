@@ -1,0 +1,50 @@
+---
+name: ffmpeg-skill
+description: Edits video and sound with one command that checks its own result - cut, join, resize, vertical 9:16 that follows the speaker, captions (from a file or from the speech), music, loudness, speed, GIF, thumbnail, smaller files - and turns a talk into a finished short. Use for any request about a video or audio file.
+---
+
+# ffmpeg-skill
+
+Run `ffmpeg-skill` (or `npx -y ffmpeg-skill`). Put everything that is asked for into **one** call. Do not probe
+before or check afterwards: the answer gives size and length and says whether every check passed.
+
+## Change a video or a sound
+
+    ffmpeg-skill edit IN... -o OUT [wishes]
+
+OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav.
+
+- part: `--from 0:10 --to 0:40`, `--first 15`, `--last 5`, `--cut 12-15` (without it), `--only 0:05-0:09,1:00-1:04`
+- join: several INs in order; `a.mp4@5-12` is a part of one
+- shape: `--frame 9:16` (1:1, 4:5, 16:9) fills the frame and follows a face; `--center` crops the middle, `--bars` shows all of it with black bars
+- size: `--size 1280x720`, `720p`, `50%`, `--width 320`; `--max-mb 10`; `--smaller`
+- `--for tiktok` (or reels, shorts, x, linkedin, youtube): that place's frame and loudness
+- picture: `--rotate 90`, `--flip h`, `--fps 24`, `--grayscale`, `--title "TEXT"`, `--logo logo.png --logo-at bottom-right`
+- fades: `--fade 1` at both ends, `--fade-in 1`, `--fade-out 1`
+- captions: `--captions subs.srt`, or `--captions auto` to write what is said
+- time: `--speed 2`, `--no-pauses`
+- sound: `--mute`, `--lufs -14`, `--gain 6` (dB), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
+- one picture: `-o frame.jpg --at 4`
+
+Example: `ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:16 --captions auto --lufs -14`
+
+## Somebody talks: a finished clip
+
+    ffmpeg-skill make short talk.mp4 --for shorts --title "What it is about"
+
+`--for` is shorts (YouTube), reels (Instagram), tiktok, x or linkedin. It takes the pauses out, keeps the face in the frame, lights up the words as they are said, sets the loudness.
+Too long for the place: it ends with code 3 and lists the sentences by number; choose the best and call again with
+`--keep 2,5-7`. Also `--only 1:00-3:00`, `--take-out "um"`, `--fix HEARD=RIGHT`, `--page` (one HTML file in which a
+person can change the clip and gets a line to paste back to you).
+
+## Look
+
+`ffmpeg-skill look IN` makes one picture of what is in a video. `ffmpeg-skill review IN` lets the person edit it by hand
+in the browser.
+
+## The answer
+
+First line: the file. Then size, length, checks, what was done. A line with `!` or `warning` is for the person: pass it
+on. An existing file is replaced only with `--overwrite`. No speech model yet: `ffmpeg-skill setup speech` (once).
+
+`ffmpeg-skill edit --help` has every wish; `ffmpeg-skill` lists 41 single tools (stabilize, denoise, color, multicam, ...).
