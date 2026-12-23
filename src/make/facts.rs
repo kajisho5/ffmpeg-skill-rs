@@ -60,7 +60,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
         if let Some(h) = cache.get("heard", &on).as_ref().and_then(from_json) {
             out = h;
         } else {
-            let pcm = sound::for_the_ear(&src.path, ask.within);
+            let pcm = sound::for_the_ear(src, ask.within);
             let chances = voice::chances(&pcm);
             if let Some(m) = &model {
                 let said = listen::hear(&pcm, m, ask.language.as_deref(), told);

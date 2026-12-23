@@ -29,7 +29,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from words import now
+from words import help_now as now
 
 
 # probe reads only, so both versions read the same files; each is made here by ffmpeg
@@ -87,7 +87,7 @@ def compare_probe(py_tool, rs_tool, work):
         for base in ([sys.executable, str(py_tool)], [str(rs_tool)]):
             proc = subprocess.run(base + argv, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
             # ffmpeg's log prefixes carry the address of a context, which differs on every run
-            got.append((proc.returncode, re.sub(r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]", proc.stdout)))
+            got.append((proc.returncode, "\n".join(now(ln) for ln in re.sub(r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]", proc.stdout).split("\n"))))
         same = got[0] == got[1]
         failures += not same
         print(f"{'same' if same else 'DIFF'}  probe {' '.join(argv)}")
@@ -3275,6 +3275,8 @@ def _normalise(value, d: Path):
         value = re.sub(r"(ffskill_2pass_|ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         value = re.sub(r"\b[A-Z0-9_]{1,6}~\d+", "<8.3>", value)  # a folder's short name on Windows
         value = now(value)  # 4.x names a file, cut.py; 5.0 a command
+        if "invalid choice" in value and len(value) > 250:  # cut off at so many characters, "check.py" and all
+            value = value[:200]
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -4273,6 +4275,7 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         if p.suffix in (".html", ".md"):
             # a report names the folder it was made in (the --after's absolute path)
             data = data.replace(str(d).encode("utf-8"), b"<dir>").replace(d.name.encode("utf-8"), b"<case>")
+            data = "\n".join(now(ln) for ln in data.decode("utf-8").split("\n")).encode("utf-8")
             if mask:
                 data = mask(data.decode("utf-8")).encode("utf-8")
         return hashlib.sha256(data).hexdigest()

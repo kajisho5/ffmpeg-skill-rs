@@ -80,6 +80,18 @@ Everything in the last column of the first table, and: reasons for the commonest
 `side_files` in `caption`, `look`'s document over MCP, `--lang` on `overlay`, `platform` in a
 project, the version in a saved plan, and a list of ranges read from a file by `cut --segments`.
 
+## The MCP server
+
+| 4.x | 5.0 |
+|---|---|
+| `python3 mcp/server.py`; the 12 core tools listed by default, 41 on request | `ffmpeg-skill mcp`; four tools: `edit`, `make_short`, `look`, `tool` (the 41 by name, called as on a command line) |
+| an answer as JSON, in `content` and again in `structuredContent` (#853) | the few lines the command prints; `"json": true` among the wishes gives JSON |
+| `look` answers with a path | `look` answers with the picture |
+| MCP 2024-11-05 | 2026-07-28 (no handshake, `server/discover`), and every version from 2024-11-05 to 2025-11-25 |
+
+A client's settings change from `"command": "python3", "args": [".../mcp/server.py"]` to
+`"command": "npx", "args": ["-y", "ffmpeg-skill", "mcp"]`. `FFMPEG_SKILL_MCP_TOOLS` and `FFMPEG_SKILL_MCP_FULL` do nothing any more.
+
 ## The review page
 
 | 4.x | 5.0 |

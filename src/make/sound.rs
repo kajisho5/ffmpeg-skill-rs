@@ -2,6 +2,7 @@
 //! brought to its loudness.
 
 use super::level::{self, Sound};
+use super::source::Source;
 use ffskill::analysis::run_analysis;
 use ffskill::runner::{limit_for, require_tool, stream_child, timed_out};
 use ffskill::state::die;
@@ -21,32 +22,31 @@ fn ffmpeg() -> Vec<String> {
     .to_vec()
 }
 
+/// Samples without a gap from the first wanted one on: holes are filled, what comes before is dropped.
+fn steady(at: f64, rate: u64) -> String {
+    let shift = if at == 0.0 {
+        String::new()
+    } else {
+        format!("asetpts=PTS{:+.6}/TB,", -at)
+    };
+    format!("{shift}aresample={rate}:async=1:first_pts=0")
+}
+
 /// The first sound track as the ear hears it: 16 kHz, one channel, starting at the file's own zero.
 /// `within`: from and to in seconds, and it starts there.
-pub fn for_the_ear(path: &str, within: Option<(f64, f64)>) -> Vec<f32> {
+pub fn for_the_ear(src: &Source, within: Option<(f64, f64)>) -> Vec<f32> {
     let mut cmd = ffmpeg();
+    let mut at = 0.0;
     if let Some((from, to)) = within {
-        let part = [
-            "-ss",
-            &format!("{from:.3}"),
-            "-t",
-            &format!("{:.3}", to - from),
-        ];
-        cmd.extend(part.map(String::from));
+        let open = src.open_at(from);
+        cmd.extend(open.options);
+        cmd.extend(["-t".into(), format!("{:.3}", to - from + open.early)]);
+        at = open.at;
     }
+    let steady = steady(at, 16000);
     cmd.extend(
         [
-            "-i",
-            path,
-            "-map",
-            "0:a:0",
-            "-af",
-            "aresample=16000:async=1:first_pts=0",
-            "-ac",
-            "1",
-            "-f",
-            "f32le",
-            "-",
+            "-i", &src.path, "-map", "0:a:0", "-af", &steady, "-ac", "1", "-f", "f32le", "-",
         ]
         .map(String::from),
     );
@@ -93,7 +93,7 @@ fn pairs(raw: &[u8]) -> impl Iterator<Item = [f32; 2]> {
 
 /// The kept pieces of the sound one after the other. `pieces`: the first and last-plus-one sample
 /// (at [`RATE`]) of each, in order. Every join fades over 5 ms, so none of them clicks.
-pub fn cut(path: &str, pieces: &[(u64, u64)]) -> Sound {
+pub fn cut(src: &Source, pieces: &[(u64, u64)]) -> Sound {
     const FADE: u64 = RATE / 200;
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
         return vec![];
@@ -103,24 +103,14 @@ pub fn cut(path: &str, pieces: &[(u64, u64)]) -> Sound {
     let start = first.0.saturating_sub(RATE) as f64 / RATE as f64;
     let from = (start * RATE as f64).round() as u64;
     let mut cmd = ffmpeg();
-    if from > 0 {
-        cmd.extend(["-ss".into(), format!("{start:.6}")]);
-    }
-    let long = (last.1 - from) as f64 / RATE as f64 + 1.0;
+    let open = src.open_at(start);
+    cmd.extend(open.options);
+    let long = (last.1 - from) as f64 / RATE as f64 + 1.0 + open.early;
+    let steady = steady(open.at, RATE);
     cmd.extend(["-t".into(), format!("{long:.6}")]);
     cmd.extend(
         [
-            "-i",
-            path,
-            "-map",
-            "0:a:0",
-            "-af",
-            "aresample=48000:async=1:first_pts=0",
-            "-ac",
-            "2",
-            "-f",
-            "f32le",
-            "-",
+            "-i", &src.path, "-map", "0:a:0", "-af", &steady, "-ac", "2", "-f", "f32le", "-",
         ]
         .map(String::from),
     );

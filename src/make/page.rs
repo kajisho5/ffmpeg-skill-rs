@@ -12,6 +12,7 @@ use editing::edit::Edit;
 use editing::facts::{Heard, Seen};
 use editing::plan::{self, Plan};
 use ffskill::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse};
+use ffskill::base64;
 use ffskill::signals;
 use ffskill::state::{die, die_hint, st};
 use senses::letters::Letters;
@@ -44,7 +45,7 @@ fn levels(src: &Source) -> Vec<u8> {
     if !src.sound {
         return vec![];
     }
-    super::sound::for_the_ear(&src.path, None)
+    super::sound::for_the_ear(src, None)
         .chunks(800)
         .map(|c| {
             let top = c.iter().fold(0f32, |m, v| m.max(v.abs())).max(1e-5);
@@ -66,23 +67,6 @@ fn inline(v: &Value) -> String {
 fn html(data: &Value, film: &str) -> String {
     PAGE.replacen("/*DATA*/null", &inline(data), 1)
         .replacen("/*FILM*/", film, 1)
-}
-
-/// Bytes as text a page can hold.
-fn base64(bytes: &[u8]) -> String {
-    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = c
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
-        for i in 0..4 {
-            let sign = SIGNS[(n >> (18 - 6 * i)) as usize & 63] as char;
-            out.push(if i <= c.len() { sign } else { '=' });
-        }
-    }
-    out
 }
 
 fn packed(bytes: &[u8]) -> String {

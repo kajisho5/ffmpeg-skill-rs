@@ -20,7 +20,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from words import now
+from words import help_now as now
 
 _X = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p"
 RENDER_FIXTURES = [

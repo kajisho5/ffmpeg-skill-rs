@@ -12,6 +12,7 @@ pub const ABOUT: &[(&str, &str)] = &[
     ("review", "The same by hand, in the browser: strike a word and the picture is cut"),
     ("setup", "Fetch a speech model, once: `setup speech`. Captions from what is said need one"),
     ("doctor", "What works on this machine, and what to run for what does not"),
+    ("mcp", "The same for an app without a shell: an MCP server on stdin and stdout"),
     ("audio", "Clean up a voice, lay music under it, change level, fades, pan and channels"),
     ("background", "A clip of one colour or a gradient, also see-through"),
     ("batch", "The same steps for every file in a folder; a second run does only what changed"),

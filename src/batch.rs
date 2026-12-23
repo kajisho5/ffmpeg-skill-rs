@@ -517,7 +517,8 @@ pub fn recipe_key(recipe: &Value) -> String {
     }
     // `cut` and `cut.py` name the same step: one key, and the one 4.x has
     let mut keyed = recipe.clone();
-    for step in keyed["steps"].as_array_mut().into_iter().flatten() {
+    let steps = keyed.get_mut("steps").and_then(Value::as_array_mut);
+    for step in steps.into_iter().flatten() {
         if let Some(n) = step[0].as_str().filter(|n| !n.ends_with(".py")) {
             step[0] = json!(format!("{n}.py"));
         }

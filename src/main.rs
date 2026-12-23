@@ -2,6 +2,7 @@
 
 mod edit;
 mod make;
+mod mcp;
 mod setup;
 
 use ffskill::tools::{BY_NAME, TOOLS, find};
@@ -97,6 +98,7 @@ fn main() {
         "setup" => Some(setup::setup as fn()),
         "doctor" => Some(setup::doctor as fn()),
         "tools" => Some(tools as fn()),
+        "mcp" => Some(mcp::main as fn()),
         _ => None,
     };
     // `ffmpeg-skill trim in.mp4 ...`: a wish said as a verb
@@ -113,7 +115,7 @@ fn main() {
             &TOOLS
                 .iter()
                 .map(|(n, _)| *n)
-                .chain(["edit", "make", "review", "setup", "doctor", "tools"])
+                .chain(["edit", "make", "review", "setup", "doctor", "tools", "mcp"])
                 .collect::<Vec<_>>(),
         );
         eprintln!(

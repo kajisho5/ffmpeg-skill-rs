@@ -30,6 +30,19 @@ npx ffmpeg-skill setup
 
 Claude Code、Cursor、Codex がスキルを探す場所に入れ、FFmpeg がなければそれも入れます。あとはエージェントに頼むだけです。
 
+<details>
+<summary>シェルを持たないアプリで使うとき（MCP サーバー）</summary>
+
+```json
+{"mcpServers": {"ffmpeg-skill": {
+  "command": "npx", "args": ["-y", "ffmpeg-skill", "mcp"],
+  "env": {"FFMPEG_SKILL_ROOTS": "/Users/me/Movies"}}}}
+```
+
+ツールは4つ（`edit`、`make_short`、`look`、`tool`）で、一覧は全部で約700トークンです。`FFMPEG_SKILL_ROOTS` は、読み書きしてよいフォルダの指定です。書かなければ、どこでも使えます。
+
+</details>
+
 ## 言えば、できている
 
 > talk.mp4 をショート動画にして。タイトルは「動画を見る3つの方法」。

@@ -18,7 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from words import now
+from words import help_now as now
 
 _AV = "-map 0:v -map 1:a -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 5 -c:a aac -shortest"
 FIXTURES = [
@@ -436,12 +436,12 @@ WATCH_CASES = [
      {"argv": _W, "do": [("watching", "WRITE:in/a.mp4=b.mov"), ("=== a", ""), ("skip .cached. a|=== a", "INT")]}),
     ("watch, a recipe that writes with no {out}", R(["metadata.py", "{in}", "--title", "x"]), _IN, {"argv": _W, "do": []}),
     ("watch, a negative interval", R(_PROXY), _IN, {"argv": _RUN + ["--watch", "-1"], "do": []}),
-    ("stopped while a step runs", R(_LONG), _THREE, {"argv": _RUN, "do": [("→ proxy.py .*long", "WAIT:2.5"), ("", "INT")]}),
+    ("stopped while a step runs", R(_LONG), _THREE, {"argv": _RUN, "do": [(r"→ proxy(\.py)? .*long", "WAIT:2.5"), ("", "INT")]}),
     ("stopped by SIGTERM while a step runs, text", R(_LONG), _THREE,
-     {"argv": _RUN + ["NOJSON"], "do": [("→ proxy.py .*long", "WAIT:2.5"), ("", "TERM")]}),
+     {"argv": _RUN + ["NOJSON"], "do": [(r"→ proxy(\.py)? .*long", "WAIT:2.5"), ("", "TERM")]}),
     ("stopped in a project's render", PJ({**_P, "export": {"preset": "youtube"}}), ["in/long.mp4", "in/z.mp4=a.mp4"],
-     {"argv": _RUN, "do": [("→ render.py", "WAIT:3.5"), ("", "INT")]}),
-    ("stopped in a nested batch", N({"steps": [_LONG]}), _IN + ["in/sub/long.mp4"], {"argv": _RUN, "do": [("→ batch.py", "WAIT:3.5"), ("", "INT")]}),
+     {"argv": _RUN, "do": [(r"→ render(\.py)?", "WAIT:3.5"), ("", "INT")]}),
+    ("stopped in a nested batch", N({"steps": [_LONG]}), _IN + ["in/sub/long.mp4"], {"argv": _RUN, "do": [(r"→ batch(\.py)?", "WAIT:3.5"), ("", "INT")]}),
     *[(f"stopped: {n}", {"p.json": {"clips": [{"src": "in/long.mp4", "speed": 1.5}], "output": "in/x.mp4", "export": {"preset": "youtube"}}}, ["in/long.mp4"],
        {"argv": ["TOOL:" + n.split()[0], *line.split()], "do": [("ffmpeg -h|→ cut", "WAIT:2.5"), ("", sig)]})
       for n, line, sig in (("proxy", "in/long.mp4 -o in/x.mp4 --height 1080 --quality 1", "INT"),

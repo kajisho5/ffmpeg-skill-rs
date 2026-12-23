@@ -1,7 +1,7 @@
 //! Doing what was planned: the letters' films, the sound, and the one encode.
 
 use super::captions::{self, Written};
-use super::graph::{dimmed, framed, is_hdr, squared, sum};
+use super::graph::{begin_at, dimmed, framed, squared, sum};
 use super::level::Sound;
 use super::sound::{self, Level};
 use super::source::Source;
@@ -74,7 +74,7 @@ pub fn render(
                 (sample(*x), sample(*x) + long)
             })
             .collect();
-        let cut = sound::cut(&src.path, &spans);
+        let cut = sound::cut(src, &spans);
         (made.level, finished) = sound::deliver(&cut, lufs, -1.0, &work, &at("sound.m4a"));
     }
     let sound_file = src.sound.then(|| at("sound.m4a"));
@@ -117,16 +117,19 @@ fn encode(
 ) -> Vec<String> {
     let (w, h) = (plan.frame.width, plan.frame.height);
     let first = plan.pieces[0].0;
+    let open = src.open_at(src.time(first));
     let rate = format!("{}/{}", src.rate.0, src.rate.1);
     let choose = sum(plan
         .pieces
         .iter()
         .map(|(x, y)| format!("between(n,{},{})", x - first, y - 1 - first)));
-    let window = framed(src.shown, &plan.window, (w, h), is_hdr(src));
+    let window = framed(src.shown, &plan.window, (w, h), src);
     let (square, light) = (squared(src), dimmed(src));
     let mut graph = format!(
-        "[0:V:0]{square}fps={rate}:start_time=0,select='{choose}',setpts=N*{}/({}*TB),{window}{light},setsar=1,format=yuv420p[p0]",
-        src.rate.1, src.rate.0
+        "[0:V:0]{}{square}fps={rate}:start_time=0,select='{choose}',setpts=N*{}/({}*TB),{window}{light},setsar=1,format=yuv420p[p0]",
+        begin_at(open.at),
+        src.rate.1,
+        src.rate.0
     );
     for (i, (_, (x, y))) in films.iter().enumerate() {
         let input = 1 + usize::from(sound.is_some()) + i;
@@ -137,13 +140,11 @@ fn encode(
         ));
     }
     let mut cmd = ffmpeg_base();
-    if first > 0 {
-        cmd.extend(["-ss".into(), format!("{:.6}", src.time(first))]);
-    }
+    cmd.extend(open.options);
     let last_used = plan.pieces[plan.pieces.len() - 1].1;
     cmd.extend([
         "-t".into(),
-        format!("{:.6}", src.time(last_used - first) + 0.5),
+        format!("{:.6}", src.time(last_used - first) + 0.5 + open.early),
     ]);
     cmd.extend(["-i".into(), src.path.clone()]);
     for f in sound.iter().chain(films.iter().map(|f| &f.0)) {

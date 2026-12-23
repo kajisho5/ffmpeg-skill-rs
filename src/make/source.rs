@@ -23,6 +23,48 @@ impl std::ops::Deref for Source {
     }
 }
 
+/// How a file is opened to be read from a moment of it.
+pub struct Opened {
+    /// What stands before its `-i`.
+    pub options: Vec<String>,
+    /// Seconds that come before the moment and are dropped.
+    pub early: f64,
+    /// The time the moment has in what is read.
+    pub at: f64,
+}
+
+/// A stream without an index (MPEG-TS, MPEG-PS: broadcasts, camcorders) is opened by its clock.
+pub fn by_clock(meta: &Value) -> bool {
+    let format = meta["format"].as_str().unwrap_or("");
+    format.split(',').any(|f| f == "mpegts" || f == "mpeg")
+}
+
+/// Open a file at `at`. `clock`: by its own clock, which every input of a command has to be when one is.
+///
+/// Opened in the middle such a stream often starts past the picture that everything after it depends
+/// on, so nothing comes at all, and FFmpeg may count its time from somewhere else. So it is read from
+/// the beginning, or from half a minute before the moment, and by the times that are written in it.
+pub fn open_at(meta: &Value, at: f64, clock: bool) -> Opened {
+    let from = match (clock, by_clock(meta)) {
+        (true, true) if at <= 60.0 => 0.0,
+        (true, true) => at - 30.0,
+        _ => at,
+    };
+    let mut options = vec![];
+    if clock {
+        options.push("-copyts".into());
+    }
+    if from > 0.0 {
+        options.extend(["-ss".into(), format!("{from:.6}")]);
+    }
+    let zero = meta["start_time"].as_f64().unwrap_or(0.0);
+    Opened {
+        options,
+        early: at - from,
+        at: if clock { zero + at } else { 0.0 },
+    }
+}
+
 impl Source {
     /// Anything ffmpeg reads: a video, a picture or a sound (whose picture is 0 x 0).
     pub fn any(path: &str) -> Source {
@@ -41,6 +83,11 @@ impl Source {
             still: is_still_input(&meta),
             meta,
         }
+    }
+
+    /// [`open_at`] for a command whose only file this is.
+    pub fn open_at(&self, at: f64) -> Opened {
+        open_at(&self.meta, at, by_clock(&self.meta))
     }
 
     /// A video long and large enough to make a clip of.

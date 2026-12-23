@@ -1,13 +1,14 @@
 //! The picture of what is made, as one graph: every input's used frames, framed, one after the other,
 //! and over them what is written or laid on top.
 
-use super::out::Kind;
+use super::out::{self, Kind};
 use super::wish::Wish;
 use super::work::{Part, Shown, Work};
 use crate::make::cache::Cache;
 use crate::make::captions as drawn;
 use crate::make::facts::{self, Ask};
-use crate::make::graph::{dimmed, even, framed, is_hdr, scaled, squared, sum};
+use crate::make::graph::{begin_at, colours, dimmed, even, framed, scaled, squared, sum};
+use crate::make::source::{by_clock, open_at};
 use editing::captions::{self, Frame, Look, Title, band, top};
 use editing::pace;
 use editing::pages::{Page, Shape, Unit, pages};
@@ -64,7 +65,8 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
     let (src, f) = (&p.src, &work.frame);
     let first = p.pieces[0].0;
     let last = p.pieces[p.pieces.len() - 1].1;
-    let mut args = vec![];
+    let (mut args, mut at) = (vec![], 0.0);
+    let clock = work.parts.iter().any(|p| by_clock(&p.src.meta));
     if src.still {
         args.extend([
             "-loop".into(),
@@ -75,14 +77,15 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
             format!("{:.4}", src.time(last) + 0.5),
         ]);
     } else {
-        if first > 0 {
-            args.extend(["-ss".into(), format!("{:.6}", src.time(first))]);
-        }
-        args.extend(["-t".into(), format!("{:.6}", src.time(last - first) + 0.5)]);
+        let open = open_at(&src.meta, src.time(first), clock);
+        args.extend(open.options);
+        let long = src.time(last - first) + 0.5 + open.early;
+        args.extend(["-t".into(), format!("{long:.6}")]);
+        at = open.at;
     }
+    let begin = begin_at(at);
     args.extend(["-i".into(), src.path.clone()]);
     let input = g.input(&args);
-    let hdr = is_hdr(src);
     let choose = sum(p
         .pieces
         .iter()
@@ -104,7 +107,7 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
         format!("fps={}:start_time=0,", rate(f.rate))
     };
     let head = format!(
-        "[{input}:V:0]{}{turn}fps={}:start_time=0,select='{choose}',setpts=N*{}/({}*TB){slower},{pace}tpad=stop_mode=clone:stop_duration=2,trim=end_frame={},",
+        "[{input}:V:0]{begin}{}{turn}fps={}:start_time=0,select='{choose}',setpts=N*{}/({}*TB){slower},{pace}tpad=stop_mode=clone:stop_duration=2,trim=end_frame={},",
         squared(src),
         rate(src.rate),
         src.rate.1,
@@ -112,6 +115,7 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
         p.frames,
     );
     let (fw, fh) = (f.width, f.height);
+    let (flags, colours) = colours(src);
     let (shown, bars) = (
         if w.turn % 180 == 90 {
             (src.shown.1, src.shown.0)
@@ -119,17 +123,12 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
             src.shown
         },
         format!(
-            "scale={fw}:{fh}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
+            "scale={fw}:{fh}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}"
         ),
     );
-    let colours = if hdr {
-        ""
-    } else {
-        ":out_color_matrix=bt709:out_range=tv"
-    };
     let shape = match &p.shown {
-        Shown::Window(Some(win)) => framed(shown, win, (fw, fh), hdr),
-        Shown::Window(None) | Shown::All => scaled(fw, fh, hdr),
+        Shown::Window(Some(win)) => framed(shown, win, (fw, fh), src),
+        Shown::Window(None) | Shown::All => scaled(fw, fh, src),
         Shown::Bars => format!("{bars}{colours},pad={fw}:{fh}:(ow-iw)/2:(oh-ih)/2:color=black"),
         Shown::Blur => {
             // blurred small and made large again: the same to the eye, and quick
@@ -395,6 +394,16 @@ pub fn graph(w: &Wish, work: &Work, dir: &str) -> Graph {
             "fade=t=out:st={:.4}:d={fall}",
             (work.seconds() - fall).max(0.0)
         ));
+    }
+    // a picture that is no video has colours of its own: said here, or FFmpeg guesses them
+    let from = "scale=in_color_matrix=bt709:in_range=tv";
+    let exact = "flags=accurate_rnd+full_chroma_int+full_chroma_inp";
+    match work.kind {
+        Kind::Still if matches!(out::ext(&work.output).as_str(), "jpg" | "jpeg") => end.push(
+            format!("{from}:out_color_matrix=bt601:out_range=pc:{exact},format=yuvj420p"),
+        ),
+        Kind::Still | Kind::Gif => end.push(format!("{from}:{exact},format=rgb24")),
+        _ => {}
     }
     if work.kind == Kind::Gif {
         end.push("split[g][h];[g]palettegen=stats_mode=diff[i];[h][i]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle".into());

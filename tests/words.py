@@ -13,6 +13,7 @@ _RULES = [(re.compile(a), b) for a, b in (
     (r'\["script\.py", args', '["tool", args'),
     (r"names a script that isn't one of this skill's own tools: (.*) \(must be a bare filename like 'silence\.py', found in scripts/\)",
      r"names no tool of ffmpeg-skill: \1 (a tool's name, like 'silence')"),
+    (rf"(step \d+ \({_TOOL})\.py\)", r"\1)"),
     # two tools at once
     (rf"\b({_TOOL})\.py/({_TOOL})\.py\b", r"ffmpeg-skill \1 or \2"),
     (rf"→ ({_TOOL})\.py\b", r"→ \1"),

@@ -78,14 +78,40 @@ pub fn dimmed(src: &Source) -> String {
     )
 }
 
-/// To `w` x `h`. HDR keeps its own colours here; [`dimmed`] comes after it.
-pub fn scaled(w: impl std::fmt::Display, h: impl std::fmt::Display, hdr: bool) -> String {
-    let colours = if hdr {
-        ""
-    } else {
-        ":out_color_matrix=bt709:out_range=tv"
-    };
-    format!("scale={w}:{h}:flags=lanczos{colours}")
+/// How a scale reads and writes colours: its `flags` and the options after them. A picture that does not
+/// say how its colours are written is read as BT.709, as players read it: FFmpeg by itself would read it
+/// as BT.601 and shift every colour. HDR keeps its own here; [`dimmed`] comes after it.
+pub fn colours(src: &Source) -> (&'static str, &'static str) {
+    if is_hdr(src) {
+        return ("lanczos", "");
+    }
+    let v = &src.meta["video"];
+    let (space, pix) = (
+        v["color_space"].as_str().unwrap_or("unknown"),
+        v["pix_fmt"].as_str().unwrap_or(""),
+    );
+    let full = v["color_range"] == "pc" || pix.starts_with("yuvj");
+    let yuv = pix.starts_with("yuv") || pix.starts_with("nv") || pix.starts_with("p0");
+    match space {
+        "bt709" | "unknown" | "unspecified" | "" if yuv && !full => (
+            "lanczos",
+            ":in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv",
+        ),
+        "unknown" | "unspecified" | "" => (
+            EXACT,
+            ":in_color_matrix=bt709:out_color_matrix=bt709:out_range=tv",
+        ),
+        _ => (EXACT, ":out_color_matrix=bt709:out_range=tv"),
+    }
+}
+
+/// Where colours are worked out again: without these every one comes out a step darker.
+const EXACT: &str = "lanczos+accurate_rnd+full_chroma_int+full_chroma_inp";
+
+/// To `w` x `h`.
+pub fn scaled(w: impl std::fmt::Display, h: impl std::fmt::Display, src: &Source) -> String {
+    let (flags, options) = colours(src);
+    format!("scale={w}:{h}:flags={flags}{options}")
 }
 
 /// To the nearest even number: 4:2:0 pictures have no odd sides.
@@ -94,22 +120,22 @@ pub fn even(v: f64) -> f64 {
 }
 
 /// The window of a picture `shown` big as a frame of `w` x `h`.
-pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), hdr: bool) -> String {
+pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), src: &Source) -> String {
     let (sw, sh) = (shown.0 as f64, shown.1 as f64);
     let (moves, part) = (&window.path.moves, window.part);
     if part > 0.9999 {
-        return scaled(w, h, hdr);
+        return scaled(w, h, src);
     }
     if moves.iter().any(|m| m.x0 != m.x1) {
         // scaled before it is cropped, so a slow move goes by single pixels
         return if window.across {
             let full = even(sw * h as f64 / sh);
             let x = edge(moves, full);
-            format!("{},crop={w}:{h}:x='{x}':y=0", scaled(full, h, hdr))
+            format!("{},crop={w}:{h}:x='{x}':y=0", scaled(full, h, src))
         } else {
             let full = even(sh * w as f64 / sw);
             let y = edge(moves, full);
-            format!("{},crop={w}:{h}:x=0:y='{y}'", scaled(w, full, hdr))
+            format!("{},crop={w}:{h}:x=0:y='{y}'", scaled(w, full, src))
         };
     }
     let cut = if window.across {
@@ -119,5 +145,14 @@ pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), hdr: bool)
         let (ch, y) = (even(sh * part), edge(moves, sh));
         format!("crop={}:{ch}:x=0:y='{y}'", shown.0 / 2 * 2)
     };
-    format!("{cut},{}", scaled(w, h, hdr))
+    format!("{cut},{}", scaled(w, h, src))
+}
+
+/// The head of a picture's chain that makes the moment `at` its beginning.
+pub(crate) fn begin_at(at: f64) -> String {
+    if at == 0.0 {
+        String::new()
+    } else {
+        format!("setpts=PTS{:+.6}/TB,", -at)
+    }
 }

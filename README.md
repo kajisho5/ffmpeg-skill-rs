@@ -31,6 +31,20 @@ npx ffmpeg-skill setup
 It puts the skill where Claude Code, Cursor and Codex look for it, and gets FFmpeg when it is missing. Then ask your
 agent for what you want.
 
+<details>
+<summary>For an app without a shell: the same as an MCP server</summary>
+
+```json
+{"mcpServers": {"ffmpeg-skill": {
+  "command": "npx", "args": ["-y", "ffmpeg-skill", "mcp"],
+  "env": {"FFMPEG_SKILL_ROOTS": "/Users/me/Movies"}}}}
+```
+
+Four tools (`edit`, `make_short`, `look`, `tool`), about 700 tokens for the whole list. `FFMPEG_SKILL_ROOTS` names the
+folders it may read and write; leave it out to allow all.
+
+</details>
+
 ## You say it, it is done
 
 > Make a Short out of talk.mp4 and call it "Three ways to look at video".

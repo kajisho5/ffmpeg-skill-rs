@@ -220,3 +220,20 @@ pub fn compact(v: &Value) -> String {
     write(v, &mut s, None, 0);
     s
 }
+
+/// Bytes as text: for a page, a report, an MCP answer.
+pub fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            let sign = SIGNS[(n >> (18 - 6 * i)) as usize & 63] as char;
+            out.push(if i <= c.len() { sign } else { '=' });
+        }
+    }
+    out
+}

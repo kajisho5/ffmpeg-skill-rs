@@ -142,7 +142,7 @@ fn stretches(w: &Wish, i: &Input, src: &Source, did: &mut Vec<String>) -> Vec<(f
         did.push(format!("took out {out:.1} s"));
     }
     if w.no_pauses && src.sound {
-        let pcm = sound::for_the_ear(&src.path, None);
+        let pcm = sound::for_the_ear(src, None);
         let said = pace::sounding(&pcm, &voice::chances(&pcm));
         if said.is_empty() {
             note("there is nothing to hear in this sound: no pause was taken out");

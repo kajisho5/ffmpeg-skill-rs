@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """`edit`, run as people run it.
 
-    python3 tests/edit.py --program target/release/ffmpeg-skill [--part ordinary,awkward,guessed,local] [--only NAME]
+    python3 tests/edit.py --program target/release/ffmpeg-skill [--part ordinary,awkward,colour,moment,guessed,local] [--only NAME]
 
 ordinary  the benchmark's 24 everyday requests, one `edit` call each, graded by the benchmark's own
           checkers (benchmarks/tasks.py), which measure the file and do not read what was said.
 awkward   clips that trip editors (a late picture, no sound, turned by its metadata, HDR, odd sizes, a
           varying rate, ...), each with fifteen kinds of wish: every run passes its own checks, or ends
           with the answer listed in HONEST.
+colour    one colour, written in every way a camera or a program writes it, is the same colour in everything
+          that is made of it.
+moment    a stretch from the middle is that stretch, frame by frame and in its sound, whatever the file is: with an index,
+          without one, with one keyframe in twenty seconds, with a clock that begins at ninety.
 guessed   calls as somebody writes them who has not read the help: they work, or say what to write.
 local     every file handed to FFmpeg is opened as a local file, and FFMPEG_SKILL_ROOTS holds.
 Everything it reads is made here with FFmpeg's own test sources.
@@ -176,10 +180,75 @@ class Run:
                 return f"{clip} {wish}", bool(re.search(fair, said)), said
             passed = False
             for line in said.splitlines():
-                if line.startswith("{"):
+                if line.startswith("{") and line.endswith("}"):
                     passed = json.loads(line).get("passed") is True
             return f"{clip} {wish}", code == 0 and passed, said
         return self.each(one, [(c, w) for c in AWKWARD for w in WISHES if self.wanted(c, w, f"{c} {w}")])
+
+    def colour(self):
+        d = self.work / "colour"
+        d.mkdir()
+        want = (200, 60, 40)
+
+        def shown(path, matrix):
+            """The colour in the middle of the first picture, as a player shows it."""
+            r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:V:0", "-frames:v", "1", "-vf",
+                                f"scale=in_color_matrix={matrix}:flags=accurate_rnd+full_chroma_int+full_chroma_inp,format=rgb24,"
+                                "crop=8:8,scale=1:1:flags=area", "-f", "rawvideo", "-"], capture_output=True)
+            return tuple(r.stdout[:3])
+
+        def one(job):
+            size, tag, wish, ext = job
+            name = f"{size}_{tag}"
+            matrix, rng, pix = {"none": ("bt709", "tv", "yuv420p"), "bt709": ("bt709", "tv", "yuv420p"),
+                                "smpte170m": ("bt601", "tv", "yuv420p"), "full": ("bt709", "pc", "yuvj420p")}[tag]
+            out = d / f"{name}_{wish.replace(' ', '').replace(':', '')}.{ext}"
+            code, said = self.call(["edit", f"{name}.mp4", "-o", out.name, "--crf", "4", *wish.split()], d)
+            space = "bt601" if ext == "jpg" else "bt709"
+            got = shown(out, space) if code == 0 else ()
+            worst = max([abs(a - b) for a, b in zip(got, want)] or [999])
+            return f"{name} {wish} {ext}", worst <= (9 if ext == "gif" else 4), f"{got} for {want}\n{said}"
+        for size in ("640x360", "1280x720"):
+            for tag, how in (("none", "bt709:out_range=tv,format=yuv420p"), ("bt709", "bt709:out_range=tv,format=yuv420p"),
+                             ("smpte170m", "bt601:out_range=tv,format=yuv420p"), ("full", "bt709:out_range=pc,format=yuvj420p")):
+                tagged = [] if tag == "none" else ["-colorspace", "smpte170m" if tag == "smpte170m" else "bt709"]
+                ff("-f", "lavfi", "-i", f"color=0x{want[0]:02x}{want[1]:02x}{want[2]:02x}:s={size}:r=25:d=1,format=rgb24,scale=out_color_matrix={how}",
+                   *tagged, "-c:v", "libx264", "-crf", "4", "-preset", "ultrafast", str(d / f"{size}_{tag}.mp4"))
+        kinds = [("--frame 1:1", "mp4"), ("--frame 9:16 --fit blur", "mp4"), ("--grayscale --size 320x180", "mp4"), ("", "webm"), ("--at 0.4", "jpg"), ("--at 0.4", "png"), ("", "gif")]
+        jobs = [(s, t, w, e) for s in ("640x360", "1280x720") for t in ("none", "bt709", "smpte170m", "full") for w, e in kinds if "gray" not in w]
+        return self.each(one, [j for j in jobs if self.wanted(*j)])
+
+    def moment(self):
+        d = self.work / "moment"
+        d.mkdir()
+        # the brightness says the time (10 levels a second), and a tone begins at 13.0
+        ff("-f", "lavfi", "-i", "color=gray:s=320x180:r=25:d=20,format=yuv420p,geq=lum='16+10*T':cb=128:cr=128", "-f", "lavfi", "-i",
+           "aevalsrc='0.5*sin(2*PI*440*t)*gte(t,13)':d=20:s=48000", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "6", "-g", "500",
+           "-colorspace", "bt709", "-c:a", "aac", str(d / "m.mp4"))
+        ff("-i", str(d / "m.mp4"), "-c", "copy", str(d / "m.mkv"))
+        ff("-i", str(d / "m.mp4"), "-c", "copy", "-output_ts_offset", "90", str(d / "m.ts"))
+        ff("-i", str(d / "m.mp4"), "-c:v", "mpeg2video", "-q:v", "2", "-c:a", "mp2", str(d / "m.mpg"))
+
+        def one(job):
+            name, words, starts = job
+            out = d / f"{name}_{abs(hash(words))}.mp4"
+            code, said = self.call(["edit", *words.replace("IN", f"m.{name}").split(), "-o", out.name, "--crf", "6"], d)
+            if code:
+                return f"{name} {words}", False, said
+            r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:v", "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+                                "-f", "null", "-"], capture_output=True, text=True).stdout
+            got = [float(x) for x in re.findall(r"YAVG=([\d.]+)", r)]
+            want = [16 + 10 * (a + i / 25) for a, b in starts for i in range(round((b - a) * 25))]
+            off = max([abs(a - b) for a, b in zip(got, want)] or [999])
+            tone = subprocess.run(["ffmpeg", "-v", "info", "-i", str(out), "-af", "silencedetect=n=-40dB:d=0.2", "-f", "null", "-"],
+                                  capture_output=True, text=True).stderr
+            first = re.search(r"silence_end: ([\d.]+)", tone)
+            at = 13 - starts[0][0]  # where the tone has to begin in what was made
+            heard = first is not None and abs(float(first[1]) - at) < 0.05
+            return f"{name} {words}", len(got) == len(want) and off <= 1.6 and heard, f"{len(got)} frames for {len(want)}, off by {off}, tone at {first and first[1]} for {at}"
+        jobs = [(n, w, s) for n in ("mp4", "mkv", "ts", "mpg") for w, s in (
+            ("IN --from 12 --to 14", [(12, 14)]), ("IN --only 12-14,16-17", [(12, 14), (16, 17)]), ("IN@12-14 m.ts@16-17", [(12, 14), (16, 17)]))]
+        return self.each(one, [j for j in jobs if self.wanted(j[0])])
 
     def guessed(self):
         d = self.work / "guessed"
@@ -251,7 +320,7 @@ class Run:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", default=str(ROOT / "target" / "release" / "ffmpeg-skill"))
-    ap.add_argument("--part", default="ordinary,awkward,guessed,local")
+    ap.add_argument("--part", default="ordinary,awkward,colour,moment,guessed,local")
     ap.add_argument("--only", action="append", help="one request, clip or wish, by name")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--keep", help="work in this folder, and leave it")

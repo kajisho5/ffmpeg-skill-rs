@@ -442,6 +442,7 @@ pub fn main() {
         let moves = &plan.window.path.moves;
         let shown = picture::Shown {
             source: &src.path,
+            meta: &src.meta,
             size: src.shown,
             seconds: src.seconds,
             result: &output,

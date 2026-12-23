@@ -1,9 +1,11 @@
 //! One picture that shows what a job did: the source with the frame that was chosen in it, the
 //! finished clip, and the source's length with what was taken out of it.
 
+use super::source::{by_clock, open_at};
 use ffskill::analysis::run_analysis;
 use ffskill::runner::require_tool;
 use senses::letters::{Ink, Letters, OWN, Style, plate};
+use serde_json::Value;
 use tiny_skia::{FilterQuality, Mask, MaskType, Pixmap, PixmapPaint, Transform};
 
 const WIDE: u32 = 1600;
@@ -26,6 +28,8 @@ pub struct Shown<'a> {
     pub result_seconds: f64,
     /// The moments of the finished clip to show, as far as there is room.
     pub moments: [f64; 2],
+    /// What is known of the source.
+    pub meta: &'a Value,
     /// Kept stretches of the source.
     pub kept: &'a [(f64, f64)],
     /// A moment of the source, and the frame there: whether it moves from side to side, its edge and
@@ -36,8 +40,8 @@ pub struct Shown<'a> {
     pub lines: Vec<String>,
 }
 
-/// One frame of `path` at `t`, `w` x `h` pixels.
-fn still(path: &str, t: f64, w: u32, h: u32) -> Option<Pixmap> {
+/// One frame of `path` at `t`, `w` x `h` pixels. `meta`: what is known of the file.
+fn still(path: &str, meta: &Value, t: f64, w: u32, h: u32) -> Option<Pixmap> {
     let mut cmd: Vec<String> = [
         &require_tool("ffmpeg"),
         "-hide_banner",
@@ -47,11 +51,20 @@ fn still(path: &str, t: f64, w: u32, h: u32) -> Option<Pixmap> {
     ]
     .map(String::from)
     .to_vec();
-    let shape = format!("scale={w}:{h}:flags=lanczos,format=rgba");
+    let open = open_at(meta, t, by_clock(meta));
+    cmd.extend(open.options);
+    // read as a player reads it when it does not say how its colours are written
+    let matrix = if meta["video"]["color_space"].is_null() {
+        ":in_color_matrix=bt709"
+    } else {
+        ""
+    };
+    let shape = format!(
+        "trim=start={:.6},scale={w}:{h}:flags=lanczos{matrix},format=rgba",
+        open.at
+    );
     cmd.extend(
         [
-            "-ss",
-            &format!("{t:.3}"),
             "-i",
             path,
             "-map",
@@ -129,14 +142,18 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
     let (cw, ch) = ((cw / 2.0) as u32 * 2, (cw / shape / 2.0) as u32 * 2);
     let right = WIDE as f32 - EDGE - shown as f32 * cw as f32 - gap * (shown - 1) as f32;
     let (before, first, second) = std::thread::scope(|t| {
-        let a = t.spawn(|| still(s.result, s.moments[0], cw, ch).and_then(|p| rounded(p, 16.0)));
+        let a = t.spawn(|| {
+            still(s.result, &Value::Null, s.moments[0], cw, ch).and_then(|p| rounded(p, 16.0))
+        });
         let b = (shown == 2).then(|| {
-            t.spawn(|| still(s.result, s.moments[1], cw, ch).and_then(|p| rounded(p, 16.0)))
+            t.spawn(|| {
+                still(s.result, &Value::Null, s.moments[1], cw, ch).and_then(|p| rounded(p, 16.0))
+            })
         });
         let room = right - EDGE - 70.0;
         let k = (room / s.size.0 as f32).min(high / s.size.1 as f32);
         let (w, h) = ((s.size.0 as f32 * k) as u32, (s.size.1 as f32 * k) as u32);
-        let c = still(s.source, s.moment, w, h);
+        let c = still(s.source, s.meta, s.moment, w, h);
         (
             c,
             a.join().ok().flatten(),

@@ -61,7 +61,9 @@ pub fn main() {
 /// What is going on, for somebody who waits at a terminal. An agent only pays for reading it.
 pub(crate) fn going_on(what: &str) {
     use std::io::IsTerminal;
-    if std::io::stderr().is_terminal() {
+    if std::env::var_os(crate::mcp::STEPS_ENV).is_some() {
+        eprintln!("{}{what}", crate::mcp::STEP);
+    } else if std::io::stderr().is_terminal() {
         ffskill::state::info(what);
     }
 }

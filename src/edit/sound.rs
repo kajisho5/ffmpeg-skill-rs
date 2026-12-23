@@ -34,9 +34,9 @@ fn other(path: &str, n: u64, again: bool, flag: &str) -> Sound {
     }
     let long = samples(src.seconds).max(1);
     if !again || long >= n {
-        return cut(path, &[(0, n)]);
+        return cut(&src, &[(0, n)]);
     }
-    let once = cut(path, &[(0, long)]);
+    let once = cut(&src, &[(0, long)]);
     let mut all = Sound::with_capacity(n as usize);
     while (all.len() as u64) < n {
         let left = n as usize - all.len();
@@ -121,7 +121,7 @@ pub fn sound(w: &Wish, work: &Work, dir: &str) -> Option<Sound> {
                     .iter()
                     .map(|k| (samples(k.0), samples(k.1)))
                     .collect();
-                let s = cut(&p.src.path, &pieces);
+                let s = cut(&p.src, &pieces);
                 if w.speed == 1.0 {
                     s
                 } else {
