@@ -140,6 +140,21 @@ sound is there and as loud as it should be, whether it stays under the limit you
 said first, and what cannot be measured is reported as not measured. A file that is already there is replaced only when
 you say `--overwrite`, and your source is never touched.
 
+## Why not let the agent write FFmpeg itself?
+
+It can. This is what it costs. The same 24 everyday requests, three times each way; the files were measured, what the
+agent said about them was not read.
+
+| | right | the agent wrote | it took | commands |
+|---|---|---|---|---|
+| FFmpeg alone | 70 of 72 | 20,129 tokens | 3 min 32 s | 39 |
+| ffmpeg-skill 4.40 | 67 of 72 | 24,666 tokens | 5 min 30 s | 51 |
+| **ffmpeg-skill 5.0** | **72 of 72** | **6,157 tokens** | **2 min 16 s** | **27** |
+
+<sub>Averages for all 24 in one sitting, with a small, inexpensive model, the three ways at the same time on one machine
+(2026-12-23). The requests are older than 5.0 and were known while it was written.
+[What was asked and how it is graded](benchmarks/three_ways.py) · [every run](benchmarks/results/2026-12-23.json)</sub>
+
 ## What is inside
 
 One program. It brings its own eyes (it finds faces), its own ears (it hears where somebody speaks, and with a speech

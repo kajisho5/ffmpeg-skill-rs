@@ -38,6 +38,18 @@ ffmpeg-skill make short talk.mp4 --title "Três jeitos de olhar um vídeo"
 
 Para legendas a partir da fala, baixe uma vez o modelo de voz: `ffmpeg-skill setup speech` (250 MB).
 
+## Por que não deixar o agente escrever o FFmpeg?
+
+Os mesmos 24 pedidos do dia a dia, três vezes de cada jeito, com os arquivos medidos:
+
+| | certos | o agente escreveu | levou |
+|---|---|---|---|
+| só FFmpeg | 70 de 72 | 20.129 tokens | 3 min 32 s |
+| ffmpeg-skill 4.40 | 67 de 72 | 24.666 tokens | 5 min 30 s |
+| **ffmpeg-skill 5.0** | **72 de 72** | **6.157 tokens** | **2 min 16 s** |
+
+[Como foi medido](README.md#why-not-let-the-agent-write-ffmpeg-itself)
+
 A documentação completa está em [inglês](README.md). Achou um erro nesta tradução? Correções são bem-vindas.
 
 [MIT](LICENSE)
