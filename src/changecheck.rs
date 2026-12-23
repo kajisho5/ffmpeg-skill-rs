@@ -194,16 +194,6 @@ fn plural(n: usize) -> &'static str {
     if n != 1 { "s" } else { "" }
 }
 
-/// The frame as decoded and auto-rotated, which is what --compare's ffmpeg pass sees.
-fn decoded_size(v: &Value) -> (i64, i64) {
-    let n = |k: &str| v[k].as_i64().unwrap_or(0);
-    if (v["rotation"].as_f64().unwrap_or(0.0) as i64).rem_euclid(180) == 90 {
-        (n("height"), n("width"))
-    } else {
-        (n("width"), n("height"))
-    }
-}
-
 struct Similar {
     ssim: f64,
     worst: f64,
@@ -223,11 +213,21 @@ fn figure(line: &str, key: &str) -> Option<f64> {
 }
 
 /// compare_pictures(): SSIM (mean and the worst frame) and PSNR of the two pictures, in one pass.
-fn compare_pictures(path: &str, reference: &str) -> Option<Similar> {
+/// `squares`: each file's square_pixels() filter; the caller checks display_size() first.
+fn compare_pictures(path: &str, reference: &str, squares: (&str, &str)) -> Option<Similar> {
+    let lead = |s: &str| {
+        if s.is_empty() {
+            String::new()
+        } else {
+            format!("{s},")
+        }
+    };
     let tmp = make_temp_dir("ffskill_compare_");
     let stats = crate::os::path_join(&tmp, "ssim.log");
     let graph = format!(
-        "[0:V:0]settb=1/1000,setpts=N,format=yuv444p,split[a0][a1];[1:V:0]settb=1/1000,setpts=N,format=yuv444p,split[b0][b1];[a0][b0]ssim=shortest=1:stats_file={};[a1][b1]psnr=shortest=1",
+        "[0:V:0]{}settb=1/1000,setpts=N,format=yuv444p,split[a0][a1];[1:V:0]{}settb=1/1000,setpts=N,format=yuv444p,split[b0][b1];[a0][b0]ssim=shortest=1:stats_file={};[a1][b1]psnr=shortest=1",
+        lead(squares.0),
+        lead(squares.1),
         escape_filter_path(&stats)
     );
     let mut cmd = vec![require_tool("ffmpeg")];
@@ -305,7 +305,7 @@ pub fn similarity(
             "one of the files has no picture",
         );
     }
-    let (a, b) = (decoded_size(v), decoded_size(rv));
+    let (a, b) = (display_size(v), display_size(rv));
     if a != b {
         return row(
             "similarity",
@@ -320,7 +320,7 @@ pub fn similarity(
         );
     }
     let want = format!("mean SSIM >= {}", g(SSIM_WARN));
-    let Some(s) = compare_pictures(path, reference) else {
+    let Some(s) = compare_pictures(path, reference, (&square_pixels(v), &square_pixels(rv))) else {
         return row(
             "similarity",
             "WARN",

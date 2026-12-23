@@ -1259,7 +1259,33 @@ pub fn main() {
         return;
     }
     if keeps.is_empty() || held.is_empty() {
-        die("nothing would be kept; raise --threshold (e.g. -45) or check the audio");
+        let level = std::path::Path::new(&input)
+            .exists()
+            .then(|| crate::mixing::measured_level_dbfs(&input, None, None))
+            .flatten();
+        let Some((_, peak)) = level else {
+            die(format!(
+                "nothing would be kept: the sound of {input} could not be measured"
+            ));
+        };
+        if peak > threshold {
+            die(format!(
+                "nothing would be kept: every piece left is shorter than --min-keep {} s; see what is removed with --list",
+                g(min_keep)
+            ));
+        }
+        die(format!(
+            "nothing would be kept: all of the sound is under --threshold {} dBFS{}",
+            g(threshold),
+            if peak > -90.0 {
+                format!(
+                    " (it peaks at {peak:.1}); lower it (e.g. {})",
+                    g((peak - 20.0).floor())
+                )
+            } else {
+                "; the track is silent".to_string()
+            }
+        ));
     }
     if removed < 0.05 {
         info("no removable silence found; output would equal the input");

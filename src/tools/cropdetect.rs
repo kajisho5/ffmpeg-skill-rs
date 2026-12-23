@@ -294,6 +294,14 @@ pub fn main() {
         .as_f64()
         .filter(|d| *d != 0.0)
         .unwrap_or(0.0);
+    // windows that overlap would count the same seconds twice and three times: a clip shorter than
+    // the footage asked for is read once from end to end, in as many windows as fit
+    let length = (seconds / samples.max(1) as f64).max(0.5);
+    let (mut windows, mut sampled) = (samples, length * samples as f64);
+    if 0.0 < duration && duration < sampled {
+        windows = ((duration / length + 1e-6) as i64).max(1);
+        sampled = duration;
+    }
     let mut failed: Vec<Value> = vec![];
     let limit = if limit_arg < 1.0 {
         limit_arg
@@ -308,8 +316,8 @@ pub fn main() {
     } else {
         detect(
             &a.input,
-            seconds,
-            samples,
+            sampled,
+            windows,
             limit,
             round,
             duration,
@@ -322,22 +330,22 @@ pub fn main() {
         ("file".into(), json!(a.input)),
         ("source_width".into(), json!(sw)),
         ("source_height".into(), json!(sh)),
-        ("windows".into(), json!(samples)),
+        ("windows".into(), json!(windows)),
         ("windows_failed".into(), json!(failed.len())),
     ];
     if !failed.is_empty() {
         let starts: Vec<Value> = failed.iter().map(|f| f["start"].clone()).collect();
         warn(
             &format!(
-                "cropdetect could not decode {} of {samples} sampled windows; the crop rests on the other {}: {}",
+                "cropdetect could not decode {} of {windows} sampled windows; the crop rests on the other {}: {}",
                 failed.len(),
-                samples - failed.len() as i64,
+                windows - failed.len() as i64,
                 failed.last().unwrap()["error"].as_str().unwrap_or("")
             ),
             "cropdetect_windows_failed",
             vec![
                 ("failed", json!(failed.len())),
-                ("windows", json!(samples)),
+                ("windows", json!(windows)),
                 ("starts", json!(starts)),
             ],
         );
@@ -384,7 +392,7 @@ pub fn main() {
         }
     }
     if a.flag("motion_centre") && !pending {
-        let centre = motion_centre(&a.input, seconds, samples, duration, sw, sh);
+        let centre = motion_centre(&a.input, sampled, windows, duration, sw, sh);
         let n = centre.len();
         result.push(("motion_centre".into(), Value::Array(centre)));
         info(&format!("--motion-centre: {n} measured points"));

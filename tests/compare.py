@@ -3730,6 +3730,9 @@ ANALYSIS_FIXTURES = [
     ("short.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=0.3 -f lavfi -i sine=d=0.3 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                   "-c:a aac -shortest"),
     ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=2 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("sarsq.mp4", "-i sar.mp4 -vf scale=320:240,setsar=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                       "-vf setfield=tff -flags +ilme+ildct"),
     ("rotated.mp4", "-display_rotation:v:0 90 -i lb.mp4 -c copy"),
     ("tenbit.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p10le"),
     ("hdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
@@ -4420,6 +4423,27 @@ WAVEFORM_CASES += [
     ("--at with --platform", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--platform", "tiktok"]),
     ("--at with --style and --on-silent", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--style", "spectrum", "--on-silent", "fail"]),
     ("--at with --fps and --opacity", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--fps", "30", "--opacity", "0.5"]),
+]
+
+
+# interlaced and non-square deliveries, clips shorter than cropdetect's footage, a report's pack
+# guidance and unknown platform, and what silence says when nothing would be kept
+ANALYSIS_CASES["check"] += [
+    ("an interlaced delivery", ["@interlaced.mp4", "--platform", "youtube"]),
+    ("--compare non-square with its square copy", ["@sar.mp4", "--platform", "youtube", "--compare", "@sarsq.mp4"]),
+]
+ANALYSIS_CASES["cropdetect"] += [("a clip shorter than the footage", ["@short.mp4"]),
+                                 ("a two-second clip", ["@full.mp4"]), ("--motion-centre on a short clip", ["@full.mp4", "--motion-centre"])]
+ANALYSIS_CASES["report"] += [
+    ("--pack a pass with guidance", ["--pack", "p.md", "WRITE:p.md=| platform | file | size | duration | check |\n|---|---|---|---|---|\n"
+                                     "| x | y | z | w | pass (upload-limit guidance: big) |\n| x | y | z | w | passed |\n"]),
+    ("--platform unknown", ["--after", "full.mp4", "@full.mp4", "--platform", "youtub"]),
+    ("--platform nothing near", ["--after", "full.mp4", "@full.mp4", "--platform", "zzz"]),
+]
+SILENCE_CASES += [
+    ("nothing kept, all under --threshold", ["@tone.wav", "-o", "OUT.wav", "--threshold", "-5"]),
+    ("nothing kept, a silent track", ["@silence.wav", "-o", "OUT.wav"]),
+    ("nothing kept, pieces under --min-keep", ["@pauses.wav", "-o", "OUT.wav", "--min-keep", "100"]),
 ]
 
 
