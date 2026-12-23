@@ -1404,14 +1404,23 @@ pub fn main() {
         let ratio = aspect.as_deref().map(|s| parse_aspect(s, TOOL));
         (out_w, out_h) = frame_size(ratio, width, height, sw, sh);
         post.extend(enlarge_args(&meta, Some(out_w), Some(out_h)));
-        if aspect.is_some() && width.is_none() && height.is_none() && out_w * out_h < sw * sh {
-            let usual = if out_w > out_h { 1920 } else { 1080 };
-            if out_w < usual {
-                note(format!(
-                    "the frame is {out_w}x{out_h}: --aspect alone keeps the source's size and never enlarges; --width {usual} gives the usual delivery frame of this shape (enlarged {}x)",
-                    g_prec(usual as f64 / out_w as f64, 2)
-                ));
-            }
+        if aspect.is_some()
+            && width.is_none()
+            && height.is_none()
+            && sw != 0
+            && sh != 0
+            && out_w * out_h < sw * sh
+        {
+            warn(
+                &format!(
+                    "the delivered frame is {out_w}x{out_h}, smaller than the source frame {sw}x{sh}: give --width/--height for a larger frame"
+                ),
+                "frame_smaller_than_source",
+                vec![
+                    ("source", json!(format!("{sw}x{sh}"))),
+                    ("frame", json!(format!("{out_w}x{out_h}"))),
+                ],
+            );
         }
         if let Some(cp_path) = &crop_path {
             let ratio = parse_aspect(aspect.as_deref().unwrap(), TOOL);

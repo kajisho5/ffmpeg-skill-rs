@@ -93,10 +93,7 @@ fn options() -> Vec<Opt> {
         pick(
             "--stop-after",
             "stop_after",
-            &[
-                "clips", "join", "silence", "fit", "captions", "graphics", "overlays", "audio",
-                "loudness", "export",
-            ],
+            &STAGE_ORDER[..STAGE_ORDER.len() - 1],
         ),
         text("--template", "template"),
         flag("--list-templates", "list_templates"),
@@ -1952,7 +1949,9 @@ pub fn main() {
     }
     if let Some(path) = init {
         guard_side(&path, &[], &[]);
-        write_sidecar(&path, &(crate::pretty(&starter()) + "\n"));
+        if !st().dry_run {
+            write_sidecar(&path, &(crate::pretty(&starter()) + "\n"));
+        }
         info(&format!(
             "wrote {path}; edit clips/src and run: ffmpeg-skill render {path}"
         ));
@@ -1977,7 +1976,9 @@ pub fn main() {
         );
         inputs.extend(input_files(&proj, &|p| under(&at, p)));
         guard_side(&path, &inputs, &[]);
-        write_sidecar(&path, &(crate::pretty(&proj) + "\n"));
+        if !st().dry_run {
+            write_sidecar(&path, &(crate::pretty(&proj) + "\n"));
+        }
         info(&format!(
             "wrote {path}; edit it and run: ffmpeg-skill render {path}"
         ));
@@ -2438,6 +2439,10 @@ fn render(
     done.push("clips".into());
     let mut current = parts[0].clone();
 
+    if stop == Some("clips") {
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
+    }
+
     // ---- audiogram
     let ag = &proj["audiogram"];
     if truthy(ag) {
@@ -2476,16 +2481,8 @@ fn render(
         parts = vec![current.clone()];
         done.push("audiogram".into());
     }
-    let stopped = |run: &Run, current: &str, done: &[String], pics: &Pictures| {
-        let mut extra: Extra = vec![
-            ("stages".into(), json!(done)),
-            ("intermediate_preset".into(), run.preset_used()),
-        ];
-        extra.extend(pics.fields());
-        run.emit(current, extra);
-    };
-    if stop == Some("clips") {
-        return stopped(&run, &current, &done, &pics);
+    if stop == Some("audiogram") {
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
     }
 
     // ---- join
@@ -2568,7 +2565,7 @@ fn render(
         done.push("join".into());
     }
     if stop == Some("join") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
     }
 
     // ---- silence
@@ -2590,7 +2587,7 @@ fn render(
         done.push("silence".into());
     }
     if stop == Some("silence") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
     }
 
     // ---- fit (duration and/or frame): the fit object wins, the frame's value only where it has none
@@ -2746,7 +2743,7 @@ fn render(
         done.push("fit".into());
     }
     if stop == Some("fit") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- captions
@@ -2767,7 +2764,7 @@ fn render(
         done.push("captions".into());
     }
     if stop == Some("captions") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- graphics, overlays
@@ -2790,7 +2787,7 @@ fn render(
             }
         }
         if stop == Some(stage) {
-            return stopped(&run, &current, &done, &pics);
+            return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
         }
     }
 
@@ -2866,7 +2863,7 @@ fn render(
         done.push("audio".into());
     }
     if stop == Some("audio") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- loudness
@@ -2883,7 +2880,7 @@ fn render(
         done.push("loudness".into());
     }
     if stop == Some("loudness") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- export
@@ -2963,16 +2960,11 @@ fn render(
     }
     let caption_srt = json!(run.deliver_caption_srt(caption_srt, captioned, &output));
     if stop == Some("export") {
-        let mut extra: Extra = vec![
-            ("stages".into(), json!(done)),
+        let more = vec![
             ("check".into(), Value::Null),
-            ("cache".into(), run.cache.report()),
-            ("intermediate_preset".into(), run.preset_used()),
             ("caption_srt".into(), caption_srt),
         ];
-        extra.extend(render_path);
-        extra.extend(pics.fields());
-        return run.emit(&output, extra);
+        return run.stopped(&output, &done, &pics, caption_report, render_path, more);
     }
 
     // ---- chapters
@@ -3178,7 +3170,38 @@ fn render(
     run.emit(&output, extra);
 }
 
+/// The render_path of a run that stops before the fit stage decides it.
+fn unfit_path() -> Extra {
+    vec![
+        ("render_path".into(), json!("staged")),
+        ("render_path_reason".into(), json!("stop_after")),
+    ]
+}
+
 impl Run {
+    /// --stop-after: the result so far, with what a full run reports of it.
+    fn stopped(
+        &self,
+        current: &str,
+        done: &[String],
+        pics: &Pictures,
+        caption: Value,
+        render_path: Extra,
+        more: Extra,
+    ) {
+        let mut extra: Extra = vec![
+            ("stages".into(), json!(done)),
+            ("snap".into(), Value::Null),
+            ("cache".into(), self.cache.report()),
+            ("caption".into(), caption),
+            ("intermediate_preset".into(), self.preset_used()),
+        ];
+        extra.extend(more);
+        extra.extend(render_path);
+        extra.extend(pics.fields());
+        self.emit(current, extra);
+    }
+
     /// A check that was stopped, not failed: the run ends with its own kind and exit code, and says
     /// the delivery it had written is kept (#415).
     fn check_stopped(&self, err: &Value, doc: &Value, what: &str, output: &str, done: &[String]) {

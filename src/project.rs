@@ -272,9 +272,20 @@ fn check_overlay(ov: &Value, label: &str, rendered: bool) {
     }
 }
 
-const READ_ORDER: [&str; 11] = [
-    "clips", "join", "silence", "fit", "captions", "graphics", "overlays", "audio", "loudness",
-    "export", "check",
+const READ_ORDER: [&str; 13] = [
+    "clips",
+    "audiogram",
+    "join",
+    "silence",
+    "fit",
+    "captions",
+    "graphics",
+    "overlays",
+    "audio",
+    "loudness",
+    "export",
+    "chapters",
+    "check",
 ];
 
 /// Whether a run that stops after `stop_after` still runs `stage`.
@@ -307,7 +318,7 @@ pub fn validate(proj: &Value, timeline: bool, stop_after: Option<&str>) {
         };
         let stage = match name {
             "transition" => "join",
-            "silence" | "fit" | "captions" | "loudness" | "export" | "check" => name,
+            "audiogram" | "silence" | "fit" | "captions" | "loudness" | "export" | "check" => name,
             _ => return wanted,
         };
         wanted && (timeline || reaches(stage, stop_after))
@@ -898,7 +909,28 @@ pub fn template_project(name: &str, a: &Fill) -> Value {
             },
         );
     }
+    let logo = values
+        .iter()
+        .find(|(k, _)| *k == "$LOGO")
+        .unwrap()
+        .1
+        .clone();
     let (mut proj, _) = fill(&tpl, &values);
+    if given(&a.logo).is_some()
+        && let Some(overlays) = proj["overlays"].as_array_mut()
+    {
+        for ov in overlays {
+            // as wide as overlay --logo draws it: at its own width a large file covered most of
+            // the frame
+            if ov["image"].as_str() == logo.as_deref()
+                && let Some(o) = ov.as_object_mut()
+            {
+                o.entry("scale").or_insert_with(|| {
+                    load_brand(given(&a.brand).map(String::as_str))["logo_scale"].clone()
+                });
+            }
+        }
+    }
     if let Some(fit) = given(&a.fit) {
         let o = proj.as_object_mut().unwrap();
         let frame = o.entry("frame").or_insert(json!({}));
