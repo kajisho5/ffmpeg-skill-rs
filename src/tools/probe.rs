@@ -6,25 +6,10 @@
 //!
 //! Not ported yet: --analyze and --keyframes-near (both refused as not ported).
 
-use crate::{Failure, compact, did_you_mean, pretty, py_float, usage};
+use crate::{Failure, compact, pretty, py_float, usage};
 use serde_json::Value;
 
 const USAGE: &str = "usage: probe [-h] [--compact] [--field FIELD] [--keyframe-window S] [--dry-run] [--json] inputs [inputs ...]";
-const FLAGS: [&str; 13] = [
-    "--compact",
-    "--field",
-    "--analyze",
-    "--keyframes-near",
-    "--keyframe-window",
-    "--dry-run",
-    "--json",
-    "--json-brief",
-    "--progress",
-    "--fast",
-    "--timeout",
-    "--overwrite",
-    "--plan",
-];
 
 struct Args {
     inputs: Vec<String>,
@@ -88,14 +73,11 @@ fn parse_args() -> Args {
         i += 1;
     }
     if !unknown.is_empty() {
-        let mut msg = format!("unrecognized arguments: {}", unknown.join(" "));
-        if let Some(k) = did_you_mean(&unknown[0], &FLAGS) {
-            msg.push_str(&format!(
-                "\n{} is not an option of this tool; did you mean {k}?",
-                unknown[0]
-            ));
-        }
-        usage("probe", USAGE, &msg);
+        usage(
+            "probe",
+            USAGE,
+            &format!("unrecognized arguments: {}", unknown.join(" ")),
+        );
     }
     if a.inputs.is_empty() {
         usage(

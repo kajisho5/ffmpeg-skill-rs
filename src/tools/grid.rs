@@ -514,6 +514,7 @@ pub fn main() {
         ("rows".into(), json!(rows)),
         ("clips".into(), json!(n)),
     ];
+    extra.push(("picture_from".into(), json!(inputs)));
     if auto {
         extra.push(("font_used".into(), font_used));
     }

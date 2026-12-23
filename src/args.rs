@@ -250,11 +250,57 @@ fn looks_optional(s: &str) -> bool {
     s.starts_with('-') && s != "-" && !negative_number(s)
 }
 
-/// argparse's own refusal: the usage and the message on stderr, exit 2.
+/// The parser of this run, for reading a corrected command line again (teach's `try:`).
+#[derive(Clone)]
+struct Parser {
+    opts: Vec<Opt>,
+    positional: u8,
+    pos_name: String,
+    required: Vec<String>,
+}
+
+static PARSER: Mutex<Option<Parser>> = Mutex::new(None);
+
+thread_local! {
+    /// Set while a corrected line is only tried: a refusal unwinds instead of ending the run.
+    static TRYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this run's parser takes these words.
+fn parses(tool: &str, words: &[String]) -> bool {
+    let Some(p) = PARSER.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return false;
+    };
+    let typed = argv();
+    set_argv(words.to_vec());
+    TRYING.set(true);
+    let took = std::panic::catch_unwind(|| {
+        let required: Vec<&str> = p.required.iter().map(String::as_str).collect();
+        parse_inner(tool, &p.opts, p.positional, &p.pos_name, &required);
+    })
+    .is_ok();
+    TRYING.set(false);
+    set_argv(typed);
+    took
+}
+
+fn stop_trying() {
+    if TRYING.get() {
+        // unwinds without the panic hook's message
+        std::panic::resume_unwind(Box::new(()));
+    }
+}
+
+/// argparse's own refusal: the usage and the message on stderr, exit 2; under --json the failure
+/// document too, its hint the answer to a mistyped option or choice.
 pub fn usage_error(tool: &str, msg: &str) -> ! {
+    stop_trying();
     crate::runner::release_locks();
+    let taught = crate::teach::teach(tool, &argv(), msg, &|words| parses(tool, words));
+    let hint = Some(taught.trim().to_string()).filter(|h| !h.is_empty());
+    crate::state::usage_document(msg, hint);
     eprintln!("usage: {tool} [-h] [options] input");
-    eprintln!("{tool}: error: {msg}");
+    eprintln!("{tool}: error: {msg}{taught}");
     std::process::exit(2)
 }
 
@@ -371,6 +417,12 @@ fn parse_inner(
     pos_name: &str,
     required: &[&str],
 ) -> Parsed {
+    *PARSER.lock().unwrap_or_else(|e| e.into_inner()) = Some(Parser {
+        opts: opts.to_vec(),
+        positional,
+        pos_name: pos_name.to_string(),
+        required: required.iter().map(|r| r.to_string()).collect(),
+    });
     // every spelling of an option with more than one long one (typed_spellings() reads them)
     st().long_aliases = opts
         .iter()
@@ -390,7 +442,7 @@ fn parse_inner(
     if argv.iter().any(|a| a.chars().any(unsafe_char)) {
         not_ported(tool, "an argument with a control character or line break");
     }
-    let json_mode = argv.iter().any(|a| a == "--json" || a == "--json-brief");
+    let json_mode = !TRYING.get() && argv.iter().any(|a| a == "--json" || a == "--json-brief");
     let mut vals: HashMap<&'static str, Val> =
         opts.iter().map(|o| (o.dest, o.default.clone())).collect();
     let mut given: Vec<&'static str> = vec![];
@@ -446,6 +498,7 @@ fn parse_inner(
             }
         }
         if a == "-h" || a == "--help" {
+            stop_trying();
             let files = match positional {
                 0 => String::new(),
                 3 => "REFERENCE SECOND [MORE...]".into(),
@@ -615,18 +668,10 @@ fn parse_inner(
         );
     }
     if !unknown.is_empty() {
-        let mut msg = format!("unrecognized arguments: {}", unknown.join(" "));
-        for u in unknown.iter().filter(|u| u.starts_with("--")) {
-            let flag = u.split('=').next().unwrap();
-            let names: Vec<&str> = longs.iter().map(|(n, _)| *n).collect();
-            match crate::did_you_mean(flag, &names) {
-                Some(k) => msg.push_str(&format!(
-                    "\n{flag} is not an option of this tool; did you mean {k}?"
-                )),
-                None => msg.push_str(&format!("\n{flag} is not an option of this tool")),
-            }
-        }
-        usage_error(tool, &msg);
+        usage_error(
+            tool,
+            &format!("unrecognized arguments: {}", unknown.join(" ")),
+        );
     }
     if positional == 2 || positional == 3 || positional == 5 {
         input = inputs.first().cloned();

@@ -35,6 +35,18 @@ pub fn is_media_ext(path: &str) -> bool {
     !e.is_empty() && MEDIA_EXT.contains(&e.as_str())
 }
 
+/// "mono, stereo": the channel layout of each of probe()'s audio_streams, in file order.
+pub fn track_layouts(streams: &Value) -> String {
+    let layout = |s: &Value| match (s["channel_layout"].as_str(), s["channels"].as_i64()) {
+        (Some(l), _) if !l.is_empty() => l.to_string(),
+        (_, Some(1)) => "mono".to_string(),
+        (_, Some(n)) if n != 0 => format!("{n} channels"),
+        _ => "? channels".to_string(),
+    };
+    let all = streams.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    all.iter().map(layout).collect::<Vec<_>>().join(", ")
+}
+
 fn ffprobe(args: &[&str]) -> (bool, String, String) {
     let mut cmd = vec![require_tool("ffprobe")];
     cmd.extend(args.iter().map(|s| s.to_string()));
@@ -854,6 +866,7 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
                 audio_tracks: out["audio_streams"].as_array().map(Vec::len).unwrap_or(0),
                 hdr10_static: out["video"]["hdr10_static"].clone(),
                 bit_depth: out["video"]["bit_depth"].as_i64(),
+                layouts: track_layouts(&out["audio_streams"]),
             });
         }
     }

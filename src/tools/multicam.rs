@@ -742,6 +742,15 @@ pub fn main() {
                 .collect::<Vec<Value>>()
         ),
     )];
+    extra.push((
+        "picture_from".into(),
+        json!(
+            rendered
+                .iter()
+                .map(|(_, _, c)| &inputs[*c])
+                .collect::<Vec<_>>()
+        ),
+    ));
     extra.extend(report);
     if energy_mode {
         extra.push(("switch_mode".into(), json!("energy")));

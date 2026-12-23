@@ -14,6 +14,8 @@ pub struct FirstInput {
     pub audio_tracks: usize,
     pub hdr10_static: Value,
     pub bit_depth: Option<i64>,
+    /// "mono, stereo": each audio track's layout, in file order
+    pub layouts: String,
 }
 
 #[derive(Debug)]
@@ -315,17 +317,41 @@ pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
 
 /// What die() prints, without ending the run: its exit code (batch goes on after an item whose
 /// project it may not read).
-pub fn say_failure(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> i32 {
+pub fn say_failure(kind: &str, msg: impl Into<String>, opts: DieOpts) -> i32 {
+    failure(kind, msg.into(), opts, true)
+}
+
+/// The document a --json caller gets for what argparse refuses (exit 2); its usage text and
+/// message stay the only lines on stderr.
+pub fn usage_document(msg: &str, hint: Option<String>) {
+    if !crate::args::argv()
+        .iter()
+        .any(|a| a == "--json" || a == "--json-brief")
+    {
+        return;
+    }
+    st().json = true;
+    let opts = DieOpts {
+        hint,
+        code: Some(2),
+        ..Default::default()
+    };
+    failure("input", msg.replacen("argument ", "", 1), opts, false);
+}
+
+fn failure(kind: &str, msg: String, mut opts: DieOpts, say: bool) -> i32 {
     if opts.hint.is_none() && kind == "input" {
         // an hh:mm:ss:ff flag read past a timecoded source's end (#411)
         opts.hint = st().smpte_hint.clone();
     }
-    let msg = typed_spellings(&msg.into());
+    let msg = typed_spellings(&msg);
     opts.hint = opts.hint.map(|h| typed_spellings(&h));
     let code = opts.code.unwrap_or(1);
-    eprintln!("error: {msg}");
-    if let Some(h) = &opts.hint {
-        eprintln!("hint: {h}");
+    if say {
+        eprintln!("error: {msg}");
+        if let Some(h) = &opts.hint {
+            eprintln!("hint: {h}");
+        }
     }
     let (as_json, commands) = {
         let s = st();

@@ -181,6 +181,8 @@ struct Run {
     last: Value,
     /// the project's one picture/sound source, and what each stage said of the start timecode
     source: Option<String>,
+    /// every clip with a picture of its own: a mix of them says whose subtitles it lost
+    clips: Vec<String>,
     timecode: Vec<&'static str>,
     work: Option<String>,
     delivery: Option<String>,
@@ -222,7 +224,18 @@ impl Run {
     }
 
     /// emit(), with source_carry measured against the project's one source.
-    fn emit(&self, output: &str, extra: Extra) {
+    fn emit(&self, output: &str, mut extra: Extra) {
+        if self.source.is_none() && !st().dry_run {
+            let read: Vec<&String> = self
+                .clips
+                .iter()
+                .filter(|p| Path::new(p).is_file())
+                .collect();
+            for p in &read {
+                probe(p, Role::Output);
+            }
+            extra.push(("picture_from".into(), json!(read)));
+        }
         if let Some(src) = &self.source
             && !st().dry_run
             && Path::new(src).is_file()
@@ -2308,6 +2321,9 @@ fn render(
     let mut pics = Pictures::default();
 
     run.source = project_source(proj, rel);
+    if !truthy(&proj["audiogram"]) {
+        run.clips = items(&proj["clips"]).iter().map(|c| rel(&c["src"])).collect();
+    }
     run.cache.no_hw = a.flag("no_hw");
     if let Some(dir) = val(a, "cache") {
         let d = path_str(&dir);

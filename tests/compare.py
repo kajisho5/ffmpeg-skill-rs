@@ -3288,14 +3288,19 @@ def write_outcome(rc, stdout, stderr, d: Path):
     except ValueError:
         doc = None
     if rc == 2:
-        # argparse's refusal (or a flag the port refuses): no document in either contract
+        # argparse's refusal (or a flag the port refuses): under --json the failure document, its hint
+        # the answer to a mistyped option
         o["json"] = doc is not None
+        if isinstance(doc, dict):
+            o["doc"] = _normalise(doc, d)
         return o, None
     if isinstance(doc, dict):
         doc = _normalise(doc, d)
         if isinstance(doc.get("commands"), list):
             doc["commands"] = [re.sub(r"^\S*ffmpeg ", "ffmpeg ", c) for c in doc["commands"]]
         o["doc"] = doc
+        if isinstance(doc.get("commands"), int):
+            o["order"] = list(doc)[:6]  # --json-brief opens as the full document does
     else:
         o["stdout"] = _normalise(stdout, d)
     # what the tool says on stderr besides the commands it echoes and ffmpeg's progress
@@ -4259,6 +4264,8 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         doc = None
     if proc.returncode == 2:
         o["json"] = doc is not None
+        if isinstance(doc, dict):
+            o["doc"] = _normalise(doc, d)
         o["not_ported"] = "not ported to Rust yet" in proc.stderr
     else:
         if isinstance(doc, dict):
@@ -4351,6 +4358,36 @@ ANALYSIS_CASES["check"] += [
 ANALYSIS_CASES["scenes"] += [
     ("--highlights -1", ["@full.mp4", "--highlights=-1"]),
 ]
+
+
+# after 4.40.44: what argparse refuses answers a --json caller with the failure document, its hint
+# the corrected call
+FIT_CASES += [
+    ("a flag no tool has", ["@sdr.mp4", "--nope"]),
+    ("a mistyped flag, corrected", ["@sdr.mp4", "--aspect", "9:16", "--widht", "200"]),
+    ("another tool's flag", ["@sdr.mp4", "--segment", "1:2"]),
+    ("a flag a help mentions", ["@sdr.mp4", "--letterbox"]),
+    ("a flag with no value", ["@sdr.mp4", "--aspect"]),
+    ("a bad choice", ["@sdr.mp4", "--fit", "padd"]),
+    ("a bad choice by another word", ["@sdr.mp4", "--fit", "blurred"]),
+    ("a number with its unit", ["@sdr.mp4", "--width", "200px"]),
+    ("a bad choice, --json-brief", ["@sdr.mp4", "--fit", "cro", "--json-brief"]),
+]
+TOOL_WRITE_CASES["denoise"] += [("a strength by another word", ["@sdr.mp4", "--strength", "strong"])]
+ANALYSIS_CASES["check"] += [("a mistyped --platform", ["@full.mp4", "--platfrom", "youtube"])]
+
+
+# the losses said of a source: its audio tracks' layouts, the first of several outputs compared with
+# it, a subtitle track that is in no output of several sources, and --json-brief's first keys
+FIT_CASES += [("--json-brief opens with status, wrote", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--json-brief"])]
+LOUDNESS_CASES += [
+    ("--versions of two audio tracks and subtitles", ["@twoaudio.mp4", "--versions", "youtube,podcast"]),
+    ("--versions of HDR10", ["NONDET", "@hdr.mp4", "--versions", "youtube"]),
+]
+GRID_CASES += [("subtitles of an input, lost", ["@subs.mp4", "@sdr.mp4", "-o", "OUT.mp4"])]
+MULTICAM_CASES += [("subtitles of a camera, lost", ["@camA.mp4", "@camB.mp4", "WRITE:s.srt=1\n00:00:00,000 --> 00:00:01,000\nhi\n",
+                                                   "-o", "OUT.mp4", "--auto", "1"])]
+SYNC_CASES += [("--trim-second, subtitles", ["@sdr.mp4", "@subs.mp4", "--trim-second", "-o", "OUT.mp4"])]
 
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):

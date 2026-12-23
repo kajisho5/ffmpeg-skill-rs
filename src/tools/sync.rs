@@ -575,7 +575,15 @@ pub fn main() {
 
     if st().json {
         match &output {
-            Some(o) => emit(o, result),
+            Some(o) => {
+                let seen = if trim_second {
+                    &sources[0]
+                } else {
+                    &reference
+                };
+                result.push(("picture_from".into(), json!([seen])));
+                emit(o, result)
+            }
             None => emit_none(result),
         }
     } else if n_sources == 1 {

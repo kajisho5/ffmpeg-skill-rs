@@ -5,7 +5,7 @@
 //! HDR10 metadata lost, bit depth reduced), and the collector. --json-brief trims it.
 
 use crate::pretty;
-use crate::probe::{MEDIA_EXT, Role, STILL_EXT, output_failed, probe};
+use crate::probe::{MEDIA_EXT, Role, STILL_EXT, output_failed, probe, track_layouts};
 use crate::py::py_float;
 use crate::runner::{ext_of, file_identity, realpath};
 use crate::state::{merge_collector, st, warn};
@@ -62,10 +62,22 @@ fn note_last_warning() {
     }
 }
 
-fn report_dropped_audio_tracks(meta: &Value) {
+/// Two or more inputs of a kind: which one the output should be compared with is the tool's own
+/// choice. A tool that measures the file it wrote probed it as an input too, and that is not a
+/// second source.
+fn several_sources(output: &str, sets: &[&std::collections::HashSet<String>]) -> bool {
+    let own = realpath(output);
+    sets.iter()
+        .any(|set| set.iter().filter(|p| **p != own).count() > 1)
+}
+
+fn report_dropped_audio_tracks(output: &str, meta: &Value) {
     let (first, many) = {
         let s = st();
-        (s.first_input.clone(), s.audio_inputs.len() > 1)
+        (
+            s.first_input.clone(),
+            several_sources(output, &[&s.audio_inputs]),
+        )
     };
     let Some(first) = first else { return };
     if first.audio_tracks < 2 || meta.as_object().is_none_or(|m| m.is_empty()) || many {
@@ -85,7 +97,9 @@ fn report_dropped_audio_tracks(meta: &Value) {
     let n = first.audio_tracks;
     warn(
         &format!(
-            "the source has {n} audio tracks; this output kept {kept} and left {} out (the tools write one audio track; --audio-stream N picks which, where a tool takes it)",
+            "the source has {n} audio tracks ({}); this output kept {kept} ({}) and left {} out (the tools write one audio track: the first, or --audio-stream N where a tool takes it)",
+            first.layouts,
+            track_layouts(&meta["audio_streams"]),
             n - kept
         ),
         "audio_tracks_dropped",
@@ -98,12 +112,12 @@ fn report_dropped_audio_tracks(meta: &Value) {
     note_last_warning();
 }
 
-fn report_dropped_hdr10_metadata(meta: &Value) {
+fn report_dropped_hdr10_metadata(output: &str, meta: &Value) {
     let (src, many) = {
         let s = st();
         (
             s.first_input.as_ref().map(|f| f.hdr10_static.clone()),
-            s.video_inputs.len() > 1,
+            several_sources(output, &[&s.video_inputs]),
         )
     };
     let v = &meta["video"];
@@ -144,6 +158,7 @@ fn report_dropped_hdr10_metadata(meta: &Value) {
 
 fn report_reduced_bit_depth(output: &str, meta: &Value) {
     let mut s = st();
+    let many = several_sources(output, &[&s.video_inputs]);
     let src = s.first_input.as_ref().and_then(|f| f.bit_depth);
     let out = meta["video"]["bit_depth"].as_i64();
     let ext = ext_of(output).to_lowercase();
@@ -154,7 +169,7 @@ fn report_reduced_bit_depth(output: &str, meta: &Value) {
         && src > 8
         && media_ext(output)
         && !STILL_EXT.contains(&ext.as_str())
-        && s.video_inputs.len() <= 1
+        && !many
     {
         s.notes.push(format!(
             "the source picture is {src}-bit and this output is {out}-bit: the encoder writes {out} bits (a ProRes master, --codec prores where the tool offers it, keeps the depth)"
@@ -183,14 +198,56 @@ fn carry_name(i: &str) -> &'static str {
     }
 }
 
+/// The subtitle track a result with several sources lost, which source_carry does not compare:
+/// looked for in `shown`, the inputs whose picture the output shows.
+fn report_lost_subtitles(output: &str, meta: &Value, shown: &[String]) {
+    let ext = ext_of(output).to_lowercase();
+    if !truthy(&meta["video"])
+        || meta["subtitle_streams"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+        || !media_ext(output)
+        || STILL_EXT.contains(&ext.as_str())
+    {
+        return;
+    }
+    let lost: Vec<String> = {
+        let s = st();
+        let mut seen: Vec<&String> = vec![];
+        for p in shown {
+            if !seen.contains(&p) {
+                seen.push(p);
+            }
+        }
+        seen.into_iter()
+            .filter(|p| {
+                s.carry
+                    .get(&realpath(p))
+                    .is_some_and(|c| truthy(&c["subtitles"]))
+            })
+            .cloned()
+            .collect()
+    };
+    if lost.is_empty() {
+        return;
+    }
+    warn(
+        &format!(
+            "the subtitle track of {} is not in this output",
+            lost.join(", ")
+        ),
+        "source_items_dropped",
+        vec![("dropped", json!(["subtitles"])), ("paths", json!(lost))],
+    );
+    note_last_warning();
+}
+
 fn source_carry(output: &str, extra: &[(String, Value)]) -> Option<Value> {
     let (first, src, out, expected, several) = {
         let s = st();
         let first = s.first_input.clone()?;
         let own = realpath(output);
-        let several = [&s.video_inputs, &s.audio_inputs]
-            .iter()
-            .any(|set| set.iter().filter(|p| **p != own).count() > 1);
+        let several = several_sources(output, &[&s.video_inputs, &s.audio_inputs]);
         (
             first.clone(),
             s.carry.get(&realpath(&first.path)).cloned(),
@@ -388,7 +445,12 @@ fn encoder_report(doc: &mut Map<String, Value>) {
 
 fn brief(doc: &Map<String, Value>, meta: &Value) -> Value {
     let mut b = Map::new();
-    b.insert("status".into(), doc["status"].clone());
+    // the full document's first lines in its order: what the file is, then what to do next
+    for k in ["status", "wrote", "hint"] {
+        if let Some(v) = doc.get(k).filter(|v| truthy(v)) {
+            b.insert(k.into(), v.clone());
+        }
+    }
     b.insert("output".into(), doc["output"].clone());
     b.insert("dry_run".into(), doc["dry_run"].clone());
     b.insert(
@@ -498,6 +560,46 @@ const UNVERIFIED: [(&str, &[&str]); 15] = [
     ("multicam", &["lip_sync", "shot_choice"]),
 ];
 
+/// The inputs whose picture the output shows: a tool's `picture_from`, else the first input.
+fn picture_from(extra: &mut Vec<(String, Value)>) -> Vec<String> {
+    let named = extra
+        .iter()
+        .position(|(k, _)| k == "picture_from")
+        .map(|i| extra.remove(i).1);
+    match named.as_ref().and_then(Value::as_array) {
+        Some(a) if !a.is_empty() => a
+            .iter()
+            .filter_map(|p| p.as_str().map(str::to_string))
+            .collect(),
+        _ => st()
+            .first_input
+            .as_ref()
+            .map(|f| vec![f.path.clone()])
+            .unwrap_or_default(),
+    }
+}
+
+/// What the source had and the written file lost, said for every tool.
+fn report_losses(
+    compared: &str,
+    found: &Value,
+    extra: &mut Vec<(String, Value)>,
+    shown: &[String],
+) {
+    report_dropped_audio_tracks(compared, found);
+    report_dropped_hdr10_metadata(compared, found);
+    report_reduced_bit_depth(compared, found);
+    let carry = source_carry(compared, extra);
+    if let Some(carry) = &carry
+        && !extra.iter().any(|(k, _)| k == "source_carry")
+    {
+        extra.push(("source_carry".into(), carry.clone()));
+    }
+    if carry.is_none() && !extra.iter().any(|(k, _)| k == "dropped_non_av_streams") {
+        report_lost_subtitles(compared, found, shown);
+    }
+}
+
 /// emit(output, **extra): the result on stdout, the document under --json. Keys of `extra` emit()
 /// reads itself as Python's does: `expected_duration` (the "ASKED" miss in `wrote`), `hint`
 /// (first), `verification` (the tool's own steps), `expect_streams` (the stream inventory and the
@@ -505,16 +607,10 @@ const UNVERIFIED: [(&str, &[&str]); 15] = [
 pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
     let dry = st().dry_run;
     let mut meta = json!({});
+    let seen_in = picture_from(&mut extra);
     if !dry {
         meta = verify_output(output);
-        report_dropped_audio_tracks(&meta);
-        report_dropped_hdr10_metadata(&meta);
-        report_reduced_bit_depth(output, &meta);
-        if let Some(carry) = source_carry(output, &extra)
-            && !extra.iter().any(|(k, _)| k == "source_carry")
-        {
-            extra.push(("source_carry".into(), carry));
-        }
+        report_losses(output, &meta, &mut extra, &seen_in);
     }
     let (as_json, brief_mode, commands) = {
         let s = st();
@@ -1019,6 +1115,24 @@ fn verified_artifact(path: &str) -> bool {
 /// checks (a failed one attributed "unresolved"), and `verified` is true when every one passed and
 /// every file of `verification_paths` is there with something in it.
 pub fn emit_none_with(mut extra: Vec<(String, Value)>, verification_paths: &[String]) {
+    // a tool that writes a file per target has no single output: its first file is compared with
+    // the source, all are made alike
+    let seen_in = picture_from(&mut extra);
+    let first = extra
+        .iter()
+        .find(|(k, _)| k == "outputs")
+        .and_then(|(_, v)| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find(|p| media_ext(p))
+        .map(str::to_string);
+    if let Some(compared) = first
+        && !st().dry_run
+    {
+        let found = probe(&compared, Role::Output);
+        report_losses(&compared, &found, &mut extra, &seen_in);
+    }
     let (as_json, brief_mode, dry, commands) = {
         let s = st();
         (s.json, s.json_brief, s.dry_run, s.commands.clone())
