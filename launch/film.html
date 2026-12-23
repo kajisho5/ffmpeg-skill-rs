@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#000}canvas{display:block}</style><canvas id="out" width="1080" height="1080"></canvas>
+<script src="node_modules/opentype.js/dist/opentype.min.js"></script>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}</script>
+<script type="module">
+import * as S from './film/stage.js';
+const PARTS = [[0, 16, './film/dark.js'], [16, 24, './film/drop.js'], [24, 32, './film/calm.js'], [32, 40, './film/count.js'], [40, 48, './film/cube.js'], [48, 60, './film/end.js']];
+const only = new URLSearchParams(location.search).get('parts');
+await S.letters(); const data = await (await fetch('tex/talk.json')).json();
+try { const r = await fetch('tex/music.json'); if (r.ok) S.music.data = await r.json(); } catch {}
+const loaded = {};
+const part = async bar => { const p = PARTS.find(p => bar >= p[0] && bar < p[1]) || PARTS.at(-1); if (!loaded[p[2]]) { const m = await import(p[2]); await m.make(data); loaded[p[2]] = m; } return loaded[p[2]]; };
+window.film = async t => { const m = await part(t / S.BAR + 1e-6); await m.draw(t); };
+window.shot = async (t, q = 0.95) => { await film(t); const b = await new Promise(r => S.canvas.toBlob(r, 'image/jpeg', q)); const a = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode(...a.subarray(i, i + 32768)); return btoa(s); };
+window.ready = true;
+</script>

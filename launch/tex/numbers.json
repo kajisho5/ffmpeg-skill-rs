@@ -1,0 +1,85 @@
+[
+ {
+  "title": "What your agent has to read first",
+  "unit": "characters",
+  "from": 32,
+  "cols": [
+   [
+    "4.x",
+    15475,
+    "15,475"
+   ],
+   [
+    "5.0",
+    3533,
+    "3,533"
+   ]
+  ]
+ },
+ {
+  "title": "What it writes for 24 requests",
+  "unit": "tokens",
+  "from": 33.75,
+  "cols": [
+   [
+    "ffmpeg alone",
+    20129.333333333332,
+    "20,129"
+   ],
+   [
+    "4.x",
+    24666.0,
+    "24,666"
+   ],
+   [
+    "5.0",
+    6157.333333333333,
+    "6,157"
+   ]
+  ]
+ },
+ {
+  "title": "How long the 24 take",
+  "unit": "minutes",
+  "from": 35.1,
+  "cols": [
+   [
+    "ffmpeg alone",
+    211.63333333333333,
+    "3:32"
+   ],
+   [
+    "4.x",
+    330.0,
+    "5:30"
+   ],
+   [
+    "5.0",
+    135.5,
+    "2:16"
+   ]
+  ]
+ },
+ {
+  "title": "Gone wrong, in three rounds",
+  "unit": "of 72",
+  "from": 36.45,
+  "cols": [
+   [
+    "ffmpeg alone",
+    2,
+    "2"
+   ],
+   [
+    "4.x",
+    5,
+    "5"
+   ],
+   [
+    "5.0",
+    0,
+    "0"
+   ]
+  ]
+ }
+]
