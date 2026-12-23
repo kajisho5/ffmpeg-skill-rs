@@ -406,7 +406,7 @@ pub fn compare_plan(path: &str, new: &Value) -> Value {
         Err(JsonError::NotPorted(m)) => not_ported("render", m),
     };
     if !old.is_object() || old.get("plan_version").is_some() {
-        die(format!("--compare-project {path}: not a render.py project"));
+        die(format!("--compare-project {path}: not a render project"));
     }
     validate(&old, false, None);
     let base = dirname(&realpath(path));

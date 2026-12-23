@@ -494,7 +494,7 @@ pub fn filter_missing_hint(name: &str) -> String {
         ""
     };
     format!(
-        "this ffmpeg build has no {name} filter: `python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build{more}"
+        "this ffmpeg build has no {name} filter: `ffmpeg-skill doctor` lists what it has and how to get a fuller build{more}"
     )
 }
 

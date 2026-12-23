@@ -139,14 +139,14 @@ fn boomerang_graph(meta: &Value, src_dur: f64, times: Option<i128>) -> String {
     let cycle = 2 * frames - 2;
     if cycle > LOOP_FILTER_MAX_FRAMES {
         die(format!(
-            "--boomerang cycle is {cycle} frames; ffmpeg's loop filter holds at most {LOOP_FILTER_MAX_FRAMES} -- cut the clip shorter first (cut.py)"
+            "--boomerang cycle is {cycle} frames; ffmpeg's loop filter holds at most {LOOP_FILTER_MAX_FRAMES} -- cut the clip shorter first (ffmpeg-skill cut)"
         ));
     }
     let held = held_frames_bytes(v, frames as f64);
     if held > HELD_FRAMES_WARN_BYTES {
         warn(
             &format!(
-                "--boomerang holds about {:.1} GiB of decoded frames in memory ({frames} frames of {}x{}) -- cut the clip shorter first (cut.py) if RAM is tight",
+                "--boomerang holds about {:.1} GiB of decoded frames in memory ({frames} frames of {}x{}) -- cut the clip shorter first (ffmpeg-skill cut) if RAM is tight",
                 held as f64 / (1024f64 * 1024.0 * 1024.0),
                 py_str(&v["width"]),
                 py_str(&v["height"])
@@ -460,7 +460,7 @@ pub fn main() {
             let target = time_arg(&d, "--duration", v["fps"].as_f64());
             if target <= unit {
                 die(format!(
-                    "--duration ({}s) must be longer than one repeat ({unit:.3}s) -- use cut.py to trim instead",
+                    "--duration ({}s) must be longer than one repeat ({unit:.3}s) -- use ffmpeg-skill cut to trim instead",
                     g(target)
                 ));
             }
@@ -497,7 +497,7 @@ pub fn main() {
         ]);
         if truthy(&meta["audio"]) {
             notes.push(
-                "audio dropped: a boomerang plays half its sound backwards -- add a bed with audio.py"
+                "audio dropped: a boomerang plays half its sound backwards -- add a bed with ffmpeg-skill audio"
                     .into(),
             );
         }

@@ -297,7 +297,7 @@ pub fn main() {
     let n_sources = sources.len();
     if a.writes && n_sources > 1 {
         die(format!(
-            "--replace-audio/--trim-second write ONE synced output and need exactly one SOURCE; {n_sources} were given. Run sync.py once per source, or drop the flag and read the offsets JSON."
+            "--replace-audio/--trim-second write ONE synced output and need exactly one SOURCE; {n_sources} were given. Run ffmpeg-skill sync once per source, or drop the flag and read the offsets JSON."
         ));
     }
     let measured: Vec<Measured> = sources

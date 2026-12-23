@@ -37,11 +37,11 @@ pub fn format_of(ext: &str) -> Option<&'static str> {
 const NOT_EXPORTED: [(&str, &str); 11] = [
     (
         "silence",
-        "the silence cut (render.py measures it at render time; the timeline keeps the clips whole)",
+        "the silence cut (ffmpeg-skill render measures it at render time; the timeline keeps the clips whole)",
     ),
     (
         "captions",
-        "captions (burn them with render.py, or import the .srt into the editor)",
+        "captions (burn them with ffmpeg-skill render, or import the .srt into the editor)",
     ),
     (
         "graphics",
@@ -385,7 +385,7 @@ pub fn build<'a>(
         let r = aspect_ratio(&py_text(aspect), "render");
         if r.is_none() {
             return Err(format!(
-                "frame.aspect {}: use W:H with whole numbers, like 16:9 (fit.py refuses it too)",
+                "frame.aspect {}: use W:H with whole numbers, like 16:9 (ffmpeg-skill fit refuses it too)",
                 json_repr(aspect)
             ));
         }
@@ -421,7 +421,7 @@ pub fn build<'a>(
     };
     if !["pad", "crop", "blur"].contains(&fit.as_str()) {
         return Err(format!(
-            "frame.fit {}: use pad, crop or blur (fit.py's --fit)",
+            "frame.fit {}: use pad, crop or blur (fit's --fit)",
             json_repr(&frame["fit"])
         ));
     }
@@ -622,14 +622,14 @@ pub fn build<'a>(
                     && at <= p
                 {
                     return Err(format!(
-                        "chapters[{j}]: the chapter at {}s does not come after the previous one at {}s (metadata.py refuses it too)",
+                        "chapters[{j}]: the chapter at {}s does not come after the previous one at {}s (ffmpeg-skill metadata refuses it too)",
                         g(at),
                         g(p)
                     ));
                 }
                 if at > 1e18 || !gt(total_s, frac_of_f64(at)) {
                     return Err(format!(
-                        "chapters[{j}]: the chapter at {}s starts at or after the end of the timeline ({:.3}s); metadata.py refuses it too",
+                        "chapters[{j}]: the chapter at {}s starts at or after the end of the timeline ({:.3}s); ffmpeg-skill metadata refuses it too",
                         g(at),
                         float(total_s)
                     ));
@@ -1101,7 +1101,7 @@ fn xmeml_overlays(tl: &Timeline) -> Res<(Vec<Layer>, Vec<String>, Vec<String>)> 
             ("image", path_of("image")?)
         } else if truthy(&ov["text"]) {
             not_exported.push(format!(
-                "overlays[{i}]: text overlay (burn it with render.py, or add a title in the editor)"
+                "overlays[{i}]: text overlay (burn it with ffmpeg-skill render, or add a title in the editor)"
             ));
             continue;
         } else if truthy(&ov["video"]) {

@@ -18,6 +18,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from words import now
+
 _AV = "-map 0:v -map 1:a -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 5 -c:a aac -shortest"
 FIXTURES = [
     ("a.mp4", f"-f lavfi -i testsrc2=s=160x90:r=25:d=1 -f lavfi -i sine=f=440:r=48000:d=1 {_AV}"),
@@ -83,7 +85,7 @@ VALIDATION_CASES = [
     ("a step that is empty", V({"steps": [_PROXY, []]}), _IN, _RUN),
     ("a step that is an object", V({"steps": [{"a": 1}]}), _IN, _RUN),
     *[(f"a step running {s!r}", V({"steps": [[s, "{in}", "-o", "{out}"]]}), _IN, _RUN)
-      for s in ("/bin/sh", "../x.py", "proxy", "_contract.py", 3, None, "", "scripts/proxy.py")],
+      for s in ("/bin/sh", "../x.py", "_contract.py", 3, None, "", "scripts/proxy.py")],
     ("the input folder as output_dir", R(_PROXY, output_dir="."), _IN, _RUN),
     ("the input folder by another name", R(_PROXY, output_dir="sub/.."), _IN + ["in/sub/a.mp4"], _RUN),
     ("the input folder through a link", R(_PROXY, output_dir="<d>/link"), _IN + ["link->in"], _RUN),
@@ -514,6 +516,7 @@ def _mask(value, d: Path):
         value = value.replace(str(d), "<d>")
         for pattern, to in _MASKS:
             value = pattern.sub(to, value)
+        value = now(value)
     return value
 
 

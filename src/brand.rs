@@ -140,7 +140,7 @@ fn check_brand_keys(data: &Map<String, Value>, path: &str) {
     }
     if data.contains_key("loudness") {
         note(format!(
-            "brand file {path}: \"loudness\" is read by no tool and was ignored (a target is loudness.py -I, export.py's preset, or a render project's \"loudness\")"
+            "brand file {path}: \"loudness\" is read by no tool and was ignored (a target is ffmpeg-skill loudness -I, export's preset, or a render project's \"loudness\")"
         ));
     }
 }

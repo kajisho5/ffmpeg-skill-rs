@@ -185,7 +185,7 @@ pub fn main() {
     }
     if n == 1 {
         die(
-            "--cols 1 --rows 1 is a single cell; a grid needs at least two (fit.py letterboxes one clip)",
+            "--cols 1 --rows 1 is a single cell; a grid needs at least two (ffmpeg-skill fit letterboxes one clip)",
         );
     }
     if inputs.len() as i128 != n {
@@ -248,7 +248,7 @@ pub fn main() {
             "input",
             "every cell is a still picture, so the grid has no length to take from a clip",
             DieOpts {
-                hint: Some("give at least one video cell, or make a clip of a still first (insert.py STILL --duration T)".into()),
+                hint: Some("give at least one video cell, or make a clip of a still first (ffmpeg-skill insert STILL --duration T)".into()),
                 ..Default::default()
             },
         );
@@ -477,7 +477,7 @@ pub fn main() {
     }
     if metas.iter().any(|m| truthy(&m["video"]["bt2020_or_hdr"])) {
         info(
-            "note: an HDR input is composited into an 8-bit SDR grid (grid.py is a comparison artefact); use color.py --to-sdr first for a graded conversion",
+            "note: an HDR input is composited into an 8-bit SDR grid (ffmpeg-skill grid is a comparison artefact); use ffmpeg-skill color --to-sdr first for a graded conversion",
         );
     }
     cmd.extend(video_args(&Value::Null, crf, &preset));

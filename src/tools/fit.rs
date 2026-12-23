@@ -63,7 +63,7 @@ fn options() -> Vec<Opt> {
             &["--audio-stream"],
             "audio_stream",
             Ty::Int,
-            "which audio stream of the input to keep, 0-based in file order (probe.py lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did",
+            "which audio stream of the input to keep, 0-based in file order (ffmpeg-skill probe lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did",
             Val::Int(0),
         ),
         opt(&["--duration"], "duration", Ty::Str, "", Val::None),
@@ -993,7 +993,7 @@ fn advise_deinterlace(path: &str) {
     let fo = out.stdout.lines().next().unwrap_or("").trim().to_string();
     if ["tt", "bb", "tb", "bt"].contains(&fo.as_str()) {
         note(
-            "Input video is marked interlaced. For progressive editing, run deinterlace.py first.",
+            "Input video is marked interlaced. For progressive editing, run ffmpeg-skill deinterlace first.",
         );
     }
 }
@@ -1076,7 +1076,7 @@ pub fn main() {
         ];
         if let Some((k, _)) = defaults.iter().find(|(_, d)| !d) {
             die(format!(
-                "--rect cuts the box and nothing else; run --{} as a second fit.py step",
+                "--rect cuts the box and nothing else; run --{} as a second ffmpeg-skill fit step",
                 k.replace('_', "-")
             ));
         }
@@ -1192,7 +1192,7 @@ pub fn main() {
         }
         if let Some(c) = clash.first() {
             die(format!(
-                "--crop-path places the window itself and takes no {c}; run {c} as a second fit.py step"
+                "--crop-path places the window itself and takes no {c}; run {c} as a second ffmpeg-skill fit step"
             ));
         }
     }
@@ -1319,7 +1319,7 @@ pub fn main() {
                             "--duration {} would retime the entire clip at {factor:.2}x. Choose how to reach the target.",
                             g(target)
                         ),
-                        Some("pass --method speed to retime, --method trim to keep the start, or select what to keep with cut.py --segments or silence.py".into()),
+                        Some("pass --method speed to retime, --method trim to keep the start, or select what to keep with ffmpeg-skill cut --segments or ffmpeg-skill silence".into()),
                         Value::Object(d),
                     );
                 }
@@ -1575,7 +1575,7 @@ pub fn main() {
             };
             if darken == 0.0 {
                 info(
-                    "--fit blur: HDR source, so the blurred background is not dimmed (an eq on PQ/HLG code values is not the -15% dim it is on SDR); run color.py --to-sdr first for the SDR look",
+                    "--fit blur: HDR source, so the blurred background is not dimmed (an eq on PQ/HLG code values is not the -15% dim it is on SDR); run ffmpeg-skill color --to-sdr first for the SDR look",
                 );
             }
             vf.push(pad_filters(

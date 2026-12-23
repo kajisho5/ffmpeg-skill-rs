@@ -351,7 +351,12 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
     for p in &work.parts {
         let cropped = matches!(p.shown, Shown::Window(None));
         let written = w.title.is_some() || w.captions.is_some();
-        let seen = if (cropped && !w.centre || written) && w.turn == 0 && !p.src.still && p.src.seconds >= 0.5 && !st().dry_run {
+        let seen = if (cropped && !w.centre || written)
+            && w.turn == 0
+            && !p.src.still
+            && p.src.seconds >= 0.5
+            && !st().dry_run
+        {
             facts::seen(&p.src, &p.stretches(), &Cache::about(&p.src.path, true))
         } else {
             Seen::default()
@@ -359,10 +364,19 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
         let mut clip = p.src.clip.clone();
         clip.shown = turned(w, &p.src);
         let nobody = Seen::default();
-        let (window, mut faces) = framed(&clip, &p.pieces, if w.centre { &nobody } else { &seen }, &Edit::default(), frame);
+        let (window, mut faces) = framed(
+            &clip,
+            &p.pieces,
+            if w.centre { &nobody } else { &seen },
+            &Edit::default(),
+            frame,
+        );
         if !cropped {
             // the whole picture is shown: where it lies in the frame, in parts of that
-            let (own, wanted) = (clip.shown.0 as f64 / clip.shown.1 as f64, frame.0 as f64 / frame.1 as f64);
+            let (own, wanted) = (
+                clip.shown.0 as f64 / clip.shown.1 as f64,
+                frame.0 as f64 / frame.1 as f64,
+            );
             let (kx, ky) = match p.shown {
                 Shown::All => (1.0, 1.0),
                 _ if own > wanted => (1.0, wanted / own),
@@ -394,7 +408,11 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
         // from the source's frames to the output's
         let all: u64 = p.pieces.iter().map(|x| x.1 - x.0).sum();
         let k = p.frames as f64 / all.max(1) as f64;
-        out.faces.extend(faces.into_iter().map(|(n, f)| (before + (n as f64 * k) as u64, f)));
+        out.faces.extend(
+            faces
+                .into_iter()
+                .map(|(n, f)| (before + (n as f64 * k) as u64, f)),
+        );
         out.windows.push(cropped.then_some(window));
         before += p.frames;
     }

@@ -6,7 +6,7 @@ use editing::edit::{ranges, time};
 use editing::places::{FRAMES, Place, place};
 use ffskill::args::{Opt, Parsed, Ty, Val, common_plain, opt, parse_many};
 use ffskill::decision::Rate;
-use ffskill::state::{die, die_hint};
+use ffskill::state::{DieOpts, die_with};
 
 /// How a picture goes into a frame of another shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -260,6 +260,17 @@ fn turn(text: &str) -> Option<u32> {
     }
 }
 
+/// A call that is written wrong: nothing was tried, and the exit code says so.
+fn misread(msg: impl Into<String>, hint: impl Into<String>) -> ! {
+    let hint = Some(hint.into()).filter(|h| !h.is_empty());
+    let more = DieOpts {
+        hint,
+        code: Some(2),
+        ..Default::default()
+    };
+    die_with("input", msg, more)
+}
+
 /// An option that is no wish: said with the one that was meant, before anything is done.
 fn unknown(opts: &[Opt]) {
     let names: Vec<&str> = opts.iter().flat_map(|o| o.names.iter().copied()).collect();
@@ -280,7 +291,7 @@ fn unknown(opts: &[Opt]) {
             .collect();
         let near = editing::near::close_match(bare, &longs);
         let meant = near.map_or(String::new(), |n| format!("; did you mean {n}?"));
-        die_hint(
+        misread(
             format!("edit has no {bare}{meant}"),
             "ffmpeg-skill edit --help lists every wish",
         );
@@ -301,7 +312,7 @@ pub fn read() -> Wish {
         if words.last().is_some_and(|w| input(w).exists())
             && !(a.flag("overwrite") && words.len() == 2)
         {
-            die_hint(
+            misread(
                 "which file is to be written?",
                 format!("ffmpeg-skill edit {} -o OUTPUT", words.join(" ")),
             );
@@ -312,7 +323,7 @@ pub fn read() -> Wish {
         WISHES.iter().find(|w| w.1 == k).map_or(k, |w| w.0[0])
     }
     let wrong = |k: &str, v: &str, like: &str| -> ! {
-        die_hint(
+        misread(
             format!("{} {v:?} cannot be read", names(k)),
             format!("{} {like}", names(k)),
         )
@@ -322,7 +333,7 @@ pub fn read() -> Wish {
     let spans = |k: &str| {
         text(k).map_or(vec![], |v| {
             ranges(&v).unwrap_or_else(|x| {
-                die_hint(
+                misread(
                     format!("{} {x}", names(k)),
                     format!("{} 1:00-1:20,2:30-2:45", names(k)),
                 )
@@ -346,7 +357,7 @@ pub fn read() -> Wish {
     if !only.is_empty() {
         match &mut inputs[..] {
             [one] if one.only.is_empty() => one.only = only,
-            _ => die_hint(
+            _ => misread(
                 "--only is for one input",
                 "with several, say it with each: a.mp4@5-12 b.mp4@0-3",
             ),
@@ -495,7 +506,7 @@ pub fn read() -> Wish {
 fn check(w: &Wish, a: &Parsed) {
     let given = |k: &str| a.given.contains(&k);
     if w.inputs.is_empty() {
-        die_hint(
+        misread(
             "there is no input",
             "ffmpeg-skill edit in.mp4 -o out.mp4 --from 2 --to 6",
         );
@@ -504,29 +515,35 @@ fn check(w: &Wish, a: &Parsed) {
     if w.inputs.len() > 1
         && let Some(k) = by_time.iter().find(|k| given(k))
     {
-        die_hint(
+        misread(
             format!("--{k} is for one input, and there are {}", w.inputs.len()),
             "say it with each: a.mp4@5-12 b.mp4@0-3",
         );
     }
     if w.last.is_some() && (w.from.is_some() || w.to.is_some() || w.long.is_some()) {
-        die("--last counts from the end: it does not go with --from, --to or --duration");
+        misread(
+            "--last counts from the end: it does not go with --from, --to or --duration",
+            "",
+        );
     }
     if w.to.is_some() && w.long.is_some() {
-        die("--to and --duration both say where it ends");
+        misread("--to and --duration both say where it ends", "");
     }
     if let (Some(f), Some(t)) = (w.from, w.to)
         && t <= f
     {
-        die(format!("--to {t} is not after --from {f}"));
+        misread(format!("--to {t} is not after --from {f}"), "");
     }
     if w.mute && (w.audio.is_some() || w.music.is_some() || w.lufs.is_some() || w.gain != 0.0) {
-        die("--mute takes the sound away: it does not go with a wish about the sound");
+        misread(
+            "--mute takes the sound away: it does not go with a wish about the sound",
+            "",
+        );
     }
     if let Some(f) = &w.fps
         && !(1.0..=240.0).contains(&f.value)
     {
-        die("--fps is from 1 to 240");
+        misread("--fps is from 1 to 240", "");
     }
 }
 

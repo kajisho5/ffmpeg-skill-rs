@@ -154,7 +154,10 @@ pub fn help(tool: &str, opts: &[Opt], files: &str, required: &[&str]) -> String 
         let known = o.names.iter().find_map(|n| crate::helps::help(tool, n));
         let mut text = filled(known.unwrap_or(o.help), o);
         if let (None, Some(_), Val::Str(d)) = (known, &o.choices, &o.default) {
-            text = format!("{text}{}default: {d}", if text.is_empty() { "" } else { "; " });
+            text = format!(
+                "{text}{}default: {d}",
+                if text.is_empty() { "" } else { "; " }
+            );
         }
         let head = format!("  {}{}", o.names.join(", "), value(o));
         let text = wrapped(&text, 22);
@@ -172,7 +175,10 @@ pub fn help(tool: &str, opts: &[Opt], files: &str, required: &[&str]) -> String 
         .map(|(_, t)| *t)
         .collect();
     if !also.is_empty() {
-        out += &format!("\n{}\n", wrapped(&format!("As everywhere: {}", also.join(", ")), 0));
+        out += &format!(
+            "\n{}\n",
+            wrapped(&format!("As everywhere: {}", also.join(", ")), 0)
+        );
     }
     out
 }
@@ -196,6 +202,10 @@ mod tests {
     #[test]
     fn a_long_text_keeps_its_column() {
         let t = wrapped(&"word ".repeat(40), 22);
-        assert!(t.lines().skip(1).all(|l| l.starts_with(&" ".repeat(22)) && l.len() <= WIDE));
+        assert!(
+            t.lines()
+                .skip(1)
+                .all(|l| l.starts_with(&" ".repeat(22)) && l.len() <= WIDE)
+        );
     }
 }

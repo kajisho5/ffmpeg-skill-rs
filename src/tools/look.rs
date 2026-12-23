@@ -397,7 +397,7 @@ pub fn main() {
         let (dw, dh) = display_size(&meta["video"]);
         if dw != 0 && dh != 0 && (dw as f64 / dh as f64 - fw as f64 / fh as f64).abs() > 0.02 {
             info(&format!(
-                "--safe {s}: this source is {dw}x{dh}, not {s}'s {fw}x{fh} -- the zones are drawn as fractions of the frame you gave, so reframe first (fit.py --aspect) to see what the app really covers"
+                "--safe {s}: this source is {dw}x{dh}, not {s}'s {fw}x{fh} -- the zones are drawn as fractions of the frame you gave, so reframe first (ffmpeg-skill fit --aspect) to see what the app really covers"
             ));
         }
         let mut boxes = vec![];

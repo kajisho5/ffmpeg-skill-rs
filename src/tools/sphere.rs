@@ -42,7 +42,7 @@ fn options() -> Vec<Opt> {
             &["--audio-stream"],
             "audio_stream",
             Ty::Int,
-            "which audio stream of the input to keep, 0-based in file order (probe.py lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track",
+            "which audio stream of the input to keep, 0-based in file order (ffmpeg-skill probe lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track",
             Val::Int(0),
         ),
         choice(

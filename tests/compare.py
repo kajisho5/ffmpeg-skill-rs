@@ -29,6 +29,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from words import now
+
 
 # probe reads only, so both versions read the same files; each is made here by ffmpeg
 PROBE_FIXTURES = [
@@ -3272,6 +3274,7 @@ def _normalise(value, d: Path):
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)
         value = re.sub(r"(ffskill_2pass_|ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         value = re.sub(r"\b[A-Z0-9_]{1,6}~\d+", "<8.3>", value)  # a folder's short name on Windows
+        value = now(value)  # 4.x names a file, cut.py; 5.0 a command
         return _ADDR.sub("@ ADDR]", value)
     return value
 

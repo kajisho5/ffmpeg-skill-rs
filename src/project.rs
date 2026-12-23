@@ -247,7 +247,7 @@ fn check_overlay(ov: &Value, label: &str, rendered: bool) {
         .find(set)
     {
         die(format!(
-            "{label}: {k} keys a colour out of a video layer and needs \"video\" (overlay.py --chromakey needs --video)"
+            "{label}: {k} keys a colour out of a video layer and needs \"video\" (ffmpeg-skill overlay --chromakey needs --video)"
         ));
     }
     if rendered && truthy(&ov["video"]) && truthy(&ov["fade"]) {
@@ -414,7 +414,7 @@ pub fn validate(proj: &Value, timeline: bool, stop_after: Option<&str>) {
     }
     if !timeline && truthy(&proj["audiogram"]) && count > 1 {
         die(format!(
-            "audiogram: an audiogram is drawn from one audio source, and this project has {count} clips (only the first would be in the output); join them first (join.py) and name the joined file as the one clip"
+            "audiogram: an audiogram is drawn from one audio source, and this project has {count} clips (only the first would be in the output); join them first (ffmpeg-skill join) and name the joined file as the one clip"
         ));
     }
     let chapters = &proj["chapters"];

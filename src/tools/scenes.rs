@@ -83,7 +83,7 @@ fn options() -> Vec<Opt> {
             &["--edl"],
             "edl",
             Ty::Str,
-            "write highlight ranges as START-END lines (cut.py --segments format)",
+            "write highlight ranges as START-END lines (ffmpeg-skill cut --segments format)",
             Val::None,
         ),
         opt(&["--beats"], "beats", Ty::Flag, "", Val::Bool(false)),
@@ -135,7 +135,7 @@ fn options() -> Vec<Opt> {
             &["--words"],
             "words",
             Ty::Str,
-            "--find: whisper JSON with word timings, as cut.py --words",
+            "--find: whisper JSON with word timings, as ffmpeg-skill cut --words",
             Val::None,
         ),
         opt(

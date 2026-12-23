@@ -115,7 +115,7 @@ pub fn main() {
         && (meta["duration"].as_f64().unwrap_or(0.0) > 0.5 || truthy(&meta["audio"]))
     {
         die(format!(
-            "{} is a video, not a still image; insert.py animates a still (Ken Burns). For a clip use broll.py (cutaway) or cut.py/join.py",
+            "{} is a video, not a still image; ffmpeg-skill insert animates a still (Ken Burns). For a clip use ffmpeg-skill broll (cutaway) or ffmpeg-skill cut or join",
             a.input
         ));
     }

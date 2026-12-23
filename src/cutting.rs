@@ -1459,7 +1459,7 @@ pub fn join_from_source(
             die_with(
                 "ffmpeg",
                 format!(
-                    "the re-encoded chunks of this join came out with different stream parameters, so they cannot be joined safely; cut at most {JOIN_CHUNK} segments per run and join the results with join.py"
+                    "the re-encoded chunks of this join came out with different stream parameters, so they cannot be joined safely; cut at most {JOIN_CHUNK} segments per run and join the results with ffmpeg-skill join"
                 ),
                 Default::default(),
             );

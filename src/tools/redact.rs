@@ -219,7 +219,7 @@ pub fn main() {
                 .filter(|p| !p.is_empty())
                 .unwrap_or("not 8-bit");
             die(format!(
-                "--mode delogo interpolates 8-bit YUV only (this source is {what}); color.py --to-sdr first"
+                "--mode delogo interpolates 8-bit YUV only (this source is {what}); ffmpeg-skill color --to-sdr first"
             ));
         }
         if x < 1 || y < 1 || x + w >= sw || y + h >= sh {

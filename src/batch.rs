@@ -85,14 +85,14 @@ pub fn check_types(recipe: &Value) {
     let steps = &recipe["steps"];
     if !steps.is_null() && !steps.is_array() {
         die(format!(
-            "recipe \"steps\" must be a list of steps, each [\"script.py\", args...], got {}",
+            "recipe \"steps\" must be a list of steps, each [\"tool\", args...], got {}",
             type_name(steps)
         ));
     }
     for (i, step) in steps.as_array().into_iter().flatten().enumerate() {
         if !step.as_array().is_some_and(|s| !s.is_empty()) {
             die(format!(
-                "recipe step {i} must be a list [\"script.py\", args...], got {} {}",
+                "recipe step {i} must be a list [\"tool\", args...], got {} {}",
                 type_name(step),
                 repr60(step)
             ));
@@ -515,7 +515,14 @@ pub fn recipe_key(recipe: &Value) -> String {
             }
         }
     }
-    sha1_hex(format!("{}\0{content}", dumps_sorted_ascii(recipe)).as_bytes())[..12].to_string()
+    // `cut` and `cut.py` name the same step: one key, and the one 4.x has
+    let mut keyed = recipe.clone();
+    for step in keyed["steps"].as_array_mut().into_iter().flatten() {
+        if let Some(n) = step[0].as_str().filter(|n| !n.ends_with(".py")) {
+            step[0] = json!(format!("{n}.py"));
+        }
+    }
+    sha1_hex(format!("{}\0{content}", dumps_sorted_ascii(&keyed)).as_bytes())[..12].to_string()
 }
 
 fn project_files_key(recipe: &Value, path: &str, text: &str) -> String {

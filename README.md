@@ -1,102 +1,215 @@
-# ffmpeg-skill-rs
+<p align="center">
+  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill. It watches. It listens. It cuts. A wide clip of a man talking becomes an upright one: the pauses are taken out, the frame follows his face, each word lights up as he says it, and four green ticks say what was measured: 1080×1920, 15 s to 7 s, -14.0 LUFS, all 7 checks passed."></a>
+</p>
 
-A Rust port of [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill)'s tools, one tool at a time. `PORTING.md` has the plan and where every tool stands.
+<h1 align="center">Video editing for your AI agent</h1>
 
-The Python version is the reference. `tests/compare.py` runs both versions on the same inputs and
-a tool counts as ported only when every case agrees: whether the call succeeds, the error's kind
-when it fails, and the written file's packets, measured length and notes when it succeeds. CI runs
-it against a fixed ffmpeg-skill release on every pull request: every case on Linux, a sample on macOS
-and Windows.
+<p align="center">
+  You say what should change. One command makes it, in one encode, and checks the file it wrote.<br>
+  <sub>Runs on your machine · needs only FFmpeg · no account, no API key, nothing uploaded</sub>
+</p>
 
-| Tool | Ported | Cases agreeing |
-|---|---|---|
-| `cut` | the stream copy of one `--start`/`--end` span (see the top of `src/tools/cut.rs` for what is not yet) | 21 of 21 |
-| `probe` | everything but `--analyze` and `--keyframes-near` (refused as not ported); stdout compared byte for byte | 35 of 35 |
-| `deinterlace` | everything but `--plan` and `--hw` (refused as not ported); the result or failure document, stderr's wrote/error/hint/warning lines, the decoded output and the files left compared | 87 of 87 |
-| `denoise` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 99 of 99 |
-| `proxy` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 98 of 98 |
-| `reverse` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 90 of 90 |
-| `pad` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 107 of 107 |
-| `straighten` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 98 of 98 |
-| `sphere` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 94 of 94 |
-| `background` | solid and gradient clips; `--transparent` (the alpha line), `--plan` and `--hw` refused as not ported; compared as `deinterlace` | 37 of 37 |
-| `speedramp` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 137 of 137 |
-| `freeze` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 128 of 128 |
-| `redact` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace` | 131 of 131 |
-| `stabilize` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace`, with vid.stab on one OpenMP thread (on several its result depends on their timing, Python against Python too) | 105 of 105 |
-| `insert` | everything but `--plan` and `--hw` (refused as not ported); compared as `deinterlace`, on still fixtures | 72 of 72 |
-| `cropdetect` | everything but `--plan` (refused as not ported); the result document (or the JSON printed without --json), every stderr line and the files left compared | 47 of 47 |
-| `scenes` | everything but `--beats`, `--find`/`--words`/`--nth` and `--plan` (refused as not ported): cuts, highlights and `--edl`, `--shots`, `--audio-peaks`, `--speech`, `--sheet`; compared as `cropdetect`, the sheet and EDL byte for byte | 66 of 66 |
-| `check` | everything but `--levels` and `--plan` (refused as not ported); compared as `cropdetect` | 125 of 125 |
-| `render` | everything but `--plan`, `--hw` and a stage in a mode its own port refuses (see the top of `src/tools/render.rs`), refused before anything is written; the result or failure document, every stderr line and every file left compared, the cache, the exported timelines and the written projects among them | 362 of 362 |
-| `batch` | everything but `--plan`, `--hw` and a step in a mode its own port refuses (see the top of `src/tools/batch.rs`), refused before the first item; what a step may write is bounded to the batch's directories and `FFMPEG_SKILL_ROOTS` as in the reference; compared as `render`, with nothing left outside those directories | 382 of 382 |
+<p align="center">
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/v/ffmpeg-skill?color=101013&labelColor=101013&label=npm" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/dm/ffmpeg-skill?color=101013&labelColor=101013" alt="npm downloads per month"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-101013?labelColor=101013" alt="MIT license"></a>
+  <a href="https://github.com/sponsors/kajisho5"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-101013?labelColor=101013&logo=githubsponsors&logoColor=FFD60A" alt="Sponsor"></a>
+</p>
 
-The re-encoding tools share a core in the library, ported from ffmpeg-skill's `_common`:
-`state` (the run's flags, commands and collector; die/refuse and the failure document), `args`
-(argparse's reading of the command line and apply_common()'s checks: shared flags spelled in full,
---timeout's range, every number inside the range its help states, --quality, --codec prores's
-container), `probe` (probe(), which the `probe` tool prints too), `runner` (ffmpeg and ffprobe found
-and checked, input guards, the output checks before a command runs, the staging of an existing
-output, the even-size retry, --timeout, --progress, run_keeping_subtitles()), `decision` (the encoder
-line: x264 BT.709, the BT.601/RGB matrix conversion, x265 Main10 for HDR with its HDR10 metadata,
---codec hevc/av1/prores; the VFR conform and the timecode an --fps relabels) and `emit` (the result
-document, source_carry and the dropped-track, HDR10 and bit-depth reports, --json-brief, and the
-document of a tool with no single output). The analysis tools add `analysis` (run_analysis(): a
-measurement under --timeout, recorded only when asked; picture_seek() on the file's clock; the
-squared frame of a non-square-pixel picture; mono PCM and its RMS envelope; small grey frames;
-scdet's scene cuts; the dry-run skip of a pending input; the guards of a side file a tool writes
-itself). The small encoding tools (`reverse`, `pad`, `straighten`, `sphere`, `background`) add
-`color` (a `--color` token checked before it reaches a graph, whether a colour has chroma, and
-drawn_chain()/rgb_island(): a drawn colour landing in the BT.709 the output is tagged with), the
-time grammar (parse_time/time_arg, and the SMPTE hint a failure gets when an hh:mm:ss:ff time reads
-past a timecoded source's end),
-the frame and sound helpers (stream_starts, av_trim, av_clip_length, frame_durations, tpad_length,
-silence_filter, cfr_filter, delivered_rate), with_mapped_chapters()/declare_time_map() (chapters
-moved onto the output's clock through an ffmetadata side file written when the command runs),
-the BT.709 conversion folded into a -filter_complex, and typed_spellings() (a failure names an
-option the way the caller typed it). The retiming and region tools (`speedramp`, `freeze`, `redact`,
-`stabilize`, `insert`) add the frame grid (on_frame, grid_at_or_after, the regrid by frame count),
-atempo_chain() led by the samples atempo drops, conform_filter(), cfr_at_input() (the conform as the
-picture is decoded), overlay_format() and boxblur's chroma radius, line_matrix_filter() and the SDR
-line for a still (video_args with `source`), refuse_still(), require_filter(), probed_maps(), a
-private temp directory removed when the run ends, and an append option (`--segment`). Where the
-reference ends in a traceback (a result with no picture, speedramp's empty segment list) the port
-ends the same way: exit 1, no document.
+<p align="center">
+  <a href="https://trendshift.io/repositories/211415"><img src="https://trendshift.io/api/badge/repositories/211415" alt="kajisho5/ffmpeg-skill on Trendshift: GitHub Trending, repository of the day" width="200" height="44"></a>
+  &nbsp;
+  <a href="https://www.star-history.com/kajisho5/ffmpeg-skill"><img src="https://api.star-history.com/badge?repo=kajisho5/ffmpeg-skill&type=rank" alt="Star History: global rank among GitHub repositories" height="44"></a>
+</p>
 
-Refused as not ported (exit 2, "... is not ported to Rust yet"): `--plan`, `--hw`, the variables
-`FFMPEG_SKILL_ENCODE`, `FFMPEG_SKILL_HW`, `FFMPEG_SKILL_MCP_PROGRESS`, `FFMPEG_SKILL_USAGE_LOG`, an
-argument with a control character, an FFmpeg outside 6.x-9.x or a git build (its untested-build
-warning), taking over a stale output lock, and VideoToolbox in place of a libx264 or libx265 the
-build lacks (Apple Silicon). A tool
-stopped by SIGINT or SIGTERM stops its ffmpeg, removes the partial output and ends as the reference
-does (`kind: interrupted`). Every input and output is held to `FFMPEG_SKILL_ROOTS`, and a batch step's
-writes to the batch's directories (`bounds`).
+<p align="center"><b>English</b> · <a href="README.ja.md">日本語</a> · <a href="README.pt-BR.md">Português</a></p>
 
-x265, and x264 fed a 10-bit picture, are not byte-identical between two runs of the Python version
-itself; those cases (`NONDET` in `tests/compare.py`) compare everything but the file sizes, bitrates
-and frame hashes. `python3 tests/compare.py ... --py-twice` runs Python on both sides and shows that
-every other case is reproducible as it stands.
-
-## Why
-
-A first trial (2026-12-18) measured what a port changes on `cut`, with both versions making the
-same 15 ffmpeg/ffprobe calls on a 2.5 s copy of a 1080p clip:
-
-- **Time**: about 0.2 s less per call, Python's own start-up and work; everything else is ffmpeg.
-  `probe`, where the work is one ffprobe call, goes from 0.20 s to 0.07 s (median of 20).
-- **Output**: byte-identical MP4.
-- **Defects**: the port's first version reported a 0.01 s cut as completed and verified (it wrote
-  0.134 s), ran ffmpeg before refusing a `.txt` output, and gave no hint for a misspelt flag. Each
-  was fixed by reading what the Python version already does. The comparison is what finds them.
-
-## Build and compare
-
-```sh
-cargo build --release
-python3 tests/compare.py --py ../ffmpeg-skill --rs target/release
+```bash
+npx ffmpeg-skill setup
 ```
 
-The build is one program, `ffmpeg-skill`: `ffmpeg-skill cut in.mp4 --start 0 --end 2`. It also answers
-to a tool's own name (a link named `cut` is the `cut` tool), which is how the comparison calls it.
+It puts the skill where Claude Code, Cursor and Codex look for it, and gets FFmpeg when it is missing. Then ask your
+agent for what you want.
 
-Needs `ffmpeg` and `ffprobe` on `PATH`, and an ffmpeg-skill checkout for `--py`.
+## You say it, it is done
+
+> Make a Short out of talk.mp4 and call it "Three ways to look at video".
+
+Your agent makes one call:
+
+```bash
+ffmpeg-skill make short talk.mp4 --title "Three ways to look at video"
+```
+
+and reads the answer:
+
+```
+talk_short.mp4
+1080x1920, 20.8 s, all 7 checks passed
+took out 10.0 of 30.7 s
+face in the frame in 103 of 103 looks
+12 captions from whisper small
+title over the first seconds
+loudness -14.0 LUFS
+before and after: talk_short.png
+```
+
+<p><img src="brand/short.png" alt="The picture written beside the clip. Before: a wide shot, 1280×720, 30.7 s, with the part that was kept outlined in yellow. After: two upright moments, 1080×1920, 20.8 s, with the word being said in yellow. Under them a bar of what was kept and what was taken out."></p>
+
+It listened for where nobody talks, kept the speaker in an upright frame, wrote each word as it is said, set the
+loudness the apps play at, and then measured the file. That picture is written beside every clip, so you see at a
+glance what was done.
+
+## Three commands
+
+### `edit`: say what should be different
+
+Any number of wishes in one call, in any order. The picture is encoded once, however many there are.
+
+```bash
+ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
+  --frame 9:16 --captions auto --logo logo.png --lufs -14
+```
+
+<p><img src="brand/wishes.png" alt="One clip and what it becomes: with captions and a logo; upright with a title, captions and a logo; upright on a blurred copy of itself; in black and white; square."></p>
+
+| You want | You add |
+|---|---|
+| a part of it, or without a part | `--from 0:10 --to 0:40` · `--last 5` · `--only 0:05-0:09,1:00-1:04` · `--cut 12-15` |
+| several clips in one | `edit a.mp4 b.mp4@5-12 -o out.mp4` |
+| another shape, following whoever speaks | `--frame 9:16` · `1:1` · `4:5`, or all of it with `--bars` or `--fit blur` |
+| it ready for a place | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
+| words on it | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--logo logo.png` |
+| other sound | `--lufs -14` · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--mute` |
+| no pauses, another speed, fades | `--no-pauses` · `--speed 2` · `--fade 1` |
+| a small file | `--max-mb 10` · `--smaller` · `--size 720p` |
+| something that is not a video | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` |
+
+`ffmpeg-skill edit --help` has all of them.
+
+### `make short`: a talk becomes a clip
+
+Too long for the place? It writes nothing, lists the sentences by number, and your agent picks the ones worth keeping:
+
+```
+$ ffmpeg-skill make short talk.mp4 --max-seconds 8
+1 (1.7 s) Hey, hello there.
+2 (1.6 s) Well, good morning.
+3 (1.5 s) Hope you're having a good day.
+4 (3.2 s) Artificial intelligence is changing how we work with video.
+5 (2.7 s) Today, we'll look at three practical examples.
+6 (5.4 s) The first thing that matters is looking closely at your footage.
+without its pauses this is 20.7 s and may be 8 s: name the sentences to keep
+ffmpeg-skill make short talk.mp4 --keep NUMBERS
+```
+
+Captions come from what is said, in the language it is said in. That needs a speech model on your machine, once:
+`ffmpeg-skill setup speech` (250 MB). Without one you still get the clip, and are told what is missing.
+
+### `review`: do it by hand, or have the last word
+
+```bash
+ffmpeg-skill review talk.mp4
+```
+
+<p><img src="brand/review.jpg" alt="The editor in the browser: the words on the left with one struck out, the upright picture with its caption in the middle, captions, title, pauses, framing and loudness on the right, and the timeline below with the kept stretches outlined in yellow."></p>
+
+It opens in your browser. Strike a word and the picture is cut there; type a title, drag the frame, pick a colour, and
+see it at once. **Make it** writes the file with no agent and no tokens. With `make short --page` the whole editor and a
+small copy of the video are one HTML file: send it to somebody who has nothing installed, and they send you back one line
+to paste to your agent.
+
+## Checked, not assumed
+
+Every file that is written is opened again and measured: its size and shape, its length, its frame rate, whether the
+sound is there and as loud as it should be, whether it stays under the limit you gave. What did not come out right is
+said first, and what cannot be measured is reported as not measured. A file that is already there is replaced only when
+you say `--overwrite`, and your source is never touched.
+
+## What is inside
+
+One program. It brings its own eyes (it finds faces), its own ears (it hears where somebody speaks, and with a speech
+model what they say) and its own letters (text in any script your fonts have). It needs FFmpeg 6.1 or newer and nothing
+else: no Python, no graphics card, no network after `setup`.
+
+<details>
+<summary><b>41 more tools</b>, for when one thing has to be exactly so</summary>
+
+`ffmpeg-skill NAME --help` says what each can do.
+
+<!-- tools: written by tests/readme.py from src/usage.rs -->
+
+| | |
+|---|---|
+| `audio` | Clean up a voice, lay music under it, change level, fades, pan and channels |
+| `background` | A clip of one colour or a gradient, also see-through |
+| `batch` | The same steps for every file in a folder; a second run does only what changed |
+| `broll` | Show another clip for a while, and come back; the first one's timeline stays |
+| `caption` | Captions from SRT, ASS, text or speech, burned in or as a track, styled and animated |
+| `check` | Does a file meet a place's rules, or yours: length, shape, size, loudness |
+| `color` | Exposure, contrast, white balance, curves, LUTs, HDR to SDR, wrong colour tags |
+| `crop` | Keep one rectangle of the picture |
+| `cropdetect` | Find black bars, and the rectangle without them |
+| `cut` | Keep one stretch or several, without encoding where it can; by time, beat or word |
+| `deinterlace` | Make interlaced footage progressive |
+| `denoise` | Less noise and grain in the picture |
+| `export` | A file for delivery: a place's settings, a codec, or a size it may not pass |
+| `fit` | Another size, shape or length: crop, bars, blur, zoom, turn |
+| `freeze` | Hold one frame for some seconds |
+| `graphics` | Titles, name tags, chapters, countdowns and progress bars, drawn and animated |
+| `grid` | Several clips side by side in one picture |
+| `insert` | A still picture as a clip, with a slow zoom or drift |
+| `join` | Clips one after the other, with transitions; sizes, rates and sound are matched |
+| `look` | One picture that shows what is in a video |
+| `loop` | Repeat a clip so many times or to a length, back and forth, or without a seam |
+| `loudness` | Set the loudness in two passes (EBU R128), or only measure it |
+| `metadata` | Chapters, title, artist and other tags; nothing is encoded |
+| `multicam` | Line up several cameras by their sound and cut between them |
+| `overlay` | Lay a logo, a text or another video on the picture; green screen |
+| `pad` | Black and silence before or after a clip |
+| `probe` | What a file is: length, size, rate, codecs, colour, keyframes |
+| `proxy` | A small copy to work with |
+| `redact` | Blur, pixelate or fill in a rectangle |
+| `render` | A whole edit, written down in one project file |
+| `report` | A page about a delivery: before and after, loudness, checks, commands |
+| `reverse` | Play backwards, the sound too |
+| `scenes` | Find cuts, loud moments, speech and beats, and suggest highlights |
+| `sequence` | Numbered pictures become a video |
+| `silence` | Take silences and filler words out, or only list them |
+| `speedramp` | Different speeds along one clip |
+| `sphere` | A flat view out of a 360° video |
+| `stabilize` | Steady a shaky picture |
+| `straighten` | Turn a tilted picture by any angle |
+| `sync` | Line up two recordings by their sound |
+| `verify` | Run the tools on your own footage and see what passes |
+| `waveform` | The sound as a moving picture: wave or spectrum |
+
+<!-- /tools -->
+
+</details>
+
+## Coming from 4.x
+
+| | 4.x | 5.0 |
+|---|---|---|
+| to run it | Python 3.10 and FFmpeg | FFmpeg |
+| a request with five wishes | five tools, or a project file | one `edit`, one encode |
+| what an agent reads first | 15,475 characters | 2,944 characters |
+| the review page | shows a finished file and takes notes | an editor that makes the file |
+| an upright frame | the middle, or a path you give | follows the face |
+| captions from speech | an engine you install | `setup speech` |
+
+The 41 tools are still there under their names: `python3 scripts/cut.py in.mp4 --start 5` is now
+`ffmpeg-skill cut in.mp4 --start 5`. What else changed, option by option: [docs/changes-5.0.md](docs/changes-5.0.md).
+
+## More
+
+- [skill/SKILL.md](skill/SKILL.md): all an agent has to read
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
+- Behind it: Kajiyama, S. (2026). *What Is Verification-Driven Coding? A Discipline for Not Trusting Generation.*
+  Zenodo. [doi.org/10.5281/zenodo.23720216](https://doi.org/10.5281/zenodo.23720216)
+
+If it saves you time, you can help keep it going through [GitHub Sponsors](https://github.com/sponsors/kajisho5).
+
+[MIT](LICENSE). FFmpeg runs as a program of its own and has [its own licence](https://ffmpeg.org/legal.html); builds with
+x264 or x265 are GPL. The people in the pictures do not exist: the clips are AI-generated.

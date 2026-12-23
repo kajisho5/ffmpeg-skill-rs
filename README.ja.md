@@ -1,0 +1,196 @@
+<p align="center">
+  <a href="https://kajisho5.github.io/ffmpeg-skill/?lang=ja"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill。見て、聞いて、切る。横長の動画で話している男性が縦長の動画になる様子。間が詰まり、枠が顔を追い、話した言葉が順に光る。右に測った結果が4つ並ぶ: 1080×1920、15秒が7秒に、-14.0 LUFS、7項目すべて合格。"></a>
+</p>
+
+<h1 align="center">AIエージェントのための動画編集</h1>
+
+<p align="center">
+  どう変えたいかを言うだけ。1つのコマンドが1回の書き出しで仕上げ、できたファイルを自分で確かめます。<br>
+  <sub>手元のパソコンで動く · 必要なのは FFmpeg だけ · 登録も API キーも不要、アップロードもなし</sub>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/v/ffmpeg-skill?color=101013&labelColor=101013&label=npm" alt="npm のバージョン"></a>
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/dm/ffmpeg-skill?color=101013&labelColor=101013" alt="npm の月間ダウンロード数"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-101013?labelColor=101013" alt="MIT ライセンス"></a>
+  <a href="https://github.com/sponsors/kajisho5"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-101013?labelColor=101013&logo=githubsponsors&logoColor=FFD60A" alt="スポンサーになる"></a>
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/211415"><img src="https://trendshift.io/api/badge/repositories/211415" alt="Trendshift の kajisho5/ffmpeg-skill: GitHub Trending の「今日のリポジトリ」" width="200" height="44"></a>
+  &nbsp;
+  <a href="https://www.star-history.com/kajisho5/ffmpeg-skill"><img src="https://api.star-history.com/badge?repo=kajisho5/ffmpeg-skill&type=rank" alt="Star History: GitHub 全体での順位" height="44"></a>
+</p>
+
+<p align="center"><a href="README.md">English</a> · <b>日本語</b> · <a href="README.pt-BR.md">Português</a></p>
+
+```bash
+npx ffmpeg-skill setup
+```
+
+Claude Code、Cursor、Codex がスキルを探す場所に入れ、FFmpeg がなければそれも入れます。あとはエージェントに頼むだけです。
+
+## 言えば、できている
+
+> talk.mp4 をショート動画にして。タイトルは「動画を見る3つの方法」。
+
+エージェントが打つのは1回だけです。
+
+```bash
+ffmpeg-skill make short talk.mp4 --title "動画を見る3つの方法"
+```
+
+返ってくる答えは、これだけです。
+
+```
+talk_short.mp4
+1080x1920, 20.8 s, all 7 checks passed
+took out 10.0 of 30.7 s
+face in the frame in 103 of 103 looks
+12 captions from whisper small
+title over the first seconds
+loudness -14.0 LUFS
+before and after: talk_short.png
+```
+
+<p><img src="brand/short.png" alt="動画と一緒に書き出される1枚。左が使う前: 1280×720、30.7秒の横長の画面で、残した範囲が黄色い枠で囲まれている。右が使った後: 1080×1920、20.8秒の縦長の画面が2つ、話している言葉だけが黄色い。下の帯は、残した部分と取った部分。"></p>
+
+だれも話していないところを見つけて詰め、話している人を縦の枠に収め続け、言葉を話すのに合わせて出し、音量をアプリの基準にそろえ、最後にできたファイルを測ります。上の1枚は毎回一緒に書き出されるので、何をしたのかがひと目で分かります。
+
+## コマンドは3つ
+
+### `edit`: どう変えたいかを言う
+
+注文は1回の呼び出しに、好きな順で、いくつでも書けます。いくつ頼んでも、映像を書き出すのは1回です。
+
+```bash
+ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
+  --frame 9:16 --captions auto --logo logo.png --lufs -14
+```
+
+<p><img src="brand/wishes.png" alt="1本の動画と、その変わり方: 字幕とロゴ付き、題と字幕とロゴ付きの縦長、ぼかした自分自身を背景にした縦長、白黒、正方形。"></p>
+
+| したいこと | 書くこと |
+|---|---|
+| 一部だけにする、一部を抜く | `--from 0:10 --to 0:40` · `--last 5` · `--only 0:05-0:09,1:00-1:04` · `--cut 12-15` |
+| 何本かをつなぐ | `edit a.mp4 b.mp4@5-12 -o out.mp4` |
+| 形を変える（話している人を追う） | `--frame 9:16` · `1:1` · `4:5`。全体を残すなら `--bars` か `--fit blur` |
+| 出す場所に合わせる | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
+| 文字を載せる | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--logo logo.png` |
+| 音を変える | `--lufs -14` · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--mute` |
+| 間を詰める、速さ、フェード | `--no-pauses` · `--speed 2` · `--fade 1` |
+| 小さくする | `--max-mb 10` · `--smaller` · `--size 720p` |
+| 動画以外にする | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` |
+
+全部の一覧は `ffmpeg-skill edit --help` にあります。
+
+### `make short`: 話している動画を、見てもらえる1本に
+
+出す場所の上限より長いときは、何も書き出さずに、話した文を番号付きで返します。エージェントは残す文を選んで、もう一度呼びます。
+
+```
+$ ffmpeg-skill make short talk.mp4 --max-seconds 8
+1 (1.7 s) Hey, hello there.
+2 (1.6 s) Well, good morning.
+3 (1.5 s) Hope you're having a good day.
+4 (3.2 s) Artificial intelligence is changing how we work with video.
+5 (2.7 s) Today, we'll look at three practical examples.
+6 (5.4 s) The first thing that matters is looking closely at your footage.
+without its pauses this is 20.7 s and may be 8 s: name the sentences to keep
+ffmpeg-skill make short talk.mp4 --keep NUMBERS
+```
+
+字幕は、話した言葉から、話した言語のまま作ります。これには音声認識のモデルが要るので、最初に1回だけ `ffmpeg-skill setup speech` を実行してください（250 MB）。なくても動画はでき、何が足りないかを伝えます。
+
+### `review`: 自分の手で直す、最後に決める
+
+```bash
+ffmpeg-skill review talk.mp4
+```
+
+<p><img src="brand/review.jpg" alt="ブラウザの編集画面。左に話した言葉が並び、1つに取り消し線が引かれている。中央に字幕付きの縦長の映像、右に字幕、題、間、枠、音量の設定。下のタイムラインでは、残した部分が黄色い枠で囲まれている。"></p>
+
+ブラウザで開きます。言葉を消すと、そこで映像が切れます。題を打つ、枠を動かす、色を選ぶ。どれもその場で見えます。**書き出す** を押せば、エージェントもトークンも使わずにファイルができます。`make short --page` なら、編集画面と小さな動画が1つの HTML ファイルになります。何も入れていない人に送れば、エージェントに貼るための1行が返ってきます。
+
+## 「たぶんできた」で終わらせない
+
+書き出したファイルは、必ずもう一度開いて測ります。大きさと形、長さ、コマ数、音があるか、音量は合っているか、頼んだ上限に収まっているか。うまくいかなかったことを先に伝え、測れなかったことは「測れなかった」と書きます。すでにあるファイルを置き換えるのは `--overwrite` と書いたときだけで、元の動画には触りません。
+
+## 中身
+
+プログラムは1つです。目（顔を見つける）、耳（話している場所が分かり、モデルがあれば言葉も分かる）、文字（フォントがある文字なら何語でも）を自分で持っています。必要なのは FFmpeg 6.1 以上だけです。Python も、グラフィックカードも要らず、`setup` のあとはネットワークも使いません。
+
+<details>
+<summary><b>ほかに41個の道具</b>（1つのことを、細かく正確に決めたいとき）</summary>
+
+使い方は `ffmpeg-skill 名前 --help` で出ます。
+
+| | |
+|---|---|
+| `audio` | 声の雑音取り、BGM、音量の変化、フェード、左右、チャンネル |
+| `background` | 1色やグラデーションの背景。透明もできる |
+| `batch` | フォルダの全ファイルに同じ手順。2回目は変わった分だけ |
+| `broll` | 別の映像に切り替えて戻る。元の時間はずれない |
+| `caption` | SRT、ASS、文章、話し声から字幕。焼き込み、トラック、動き付き |
+| `check` | 出す場所や自分の条件を満たすか: 長さ、形、大きさ、音量 |
+| `color` | 明るさ、コントラスト、色温度、カーブ、LUT、HDR から SDR |
+| `crop` | 画面の四角い一部だけを残す |
+| `cropdetect` | 黒い帯を見つけ、それを除いた範囲を出す |
+| `cut` | 1か所や何か所かを残す。できるときは再圧縮なし。時刻、拍、言葉で |
+| `deinterlace` | インターレースの映像をなめらかに |
+| `denoise` | 映像のざらつきを減らす |
+| `export` | 納品用のファイル: 出す場所、コーデック、大きさの上限 |
+| `fit` | 大きさ、形、長さを変える: 切り抜き、帯、ぼかし、ズーム、回転 |
+| `freeze` | 1コマを何秒か止める |
+| `graphics` | 題、名前、章、カウントダウン、進み具合の帯を描いて動かす |
+| `grid` | 何本かを1つの画面に並べる |
+| `insert` | 写真を動画に。ゆっくり寄る、流れる |
+| `join` | つなぎ目の効果付きで順につなぐ。大きさ、コマ数、音もそろえる |
+| `look` | 動画に何が映っているかを1枚の絵にする |
+| `loop` | 決めた回数や長さまで繰り返す。往復、継ぎ目なし |
+| `loudness` | 音量を2回通しで合わせる（EBU R128）。測るだけもできる |
+| `metadata` | 章、題名、作者などの情報。再圧縮なし |
+| `multicam` | 何台かのカメラを音で合わせて切り替える |
+| `overlay` | ロゴ、文字、別の動画を重ねる。グリーンバック |
+| `pad` | 前後に黒と無音を足す |
+| `probe` | ファイルの中身: 長さ、大きさ、コーデック、色、キーフレーム |
+| `proxy` | 作業用の小さな写し |
+| `redact` | 四角い範囲をぼかす、モザイク、埋める |
+| `render` | 編集全体を1つのファイルに書いて仕上げる |
+| `report` | 納品の記録ページ: 前後、音量、確認、コマンド |
+| `reverse` | 音も一緒に逆再生 |
+| `scenes` | 場面の変わり目、盛り上がり、話し声、拍を見つける |
+| `sequence` | 番号付きの画像を動画に |
+| `silence` | 無音と「えーと」を取る。一覧だけも出せる |
+| `speedramp` | 1本の中で速さを変える |
+| `sphere` | 360度動画から平らな画面を切り出す |
+| `stabilize` | 手ぶれを抑える |
+| `straighten` | 傾きを好きな角度で直す |
+| `sync` | 2つの録音を音で合わせる |
+| `verify` | 自分の素材で道具を一通り試す |
+| `waveform` | 音を波形やスペクトルの動く絵に |
+
+</details>
+
+## 4.x から来た人へ
+
+| | 4.x | 5.0 |
+|---|---|---|
+| 動かすのに要るもの | Python 3.10 と FFmpeg | FFmpeg |
+| 注文が5つある依頼 | 道具を5つ、またはプロジェクトファイル | `edit` 1回、書き出しも1回 |
+| エージェントが最初に読む量 | 15,475文字 | 2,944文字 |
+| レビューページ | できたファイルを見て、メモを書く | その場で編集して、ファイルまで作る |
+| 縦長の枠 | 真ん中、または自分で渡した位置 | 顔を追う |
+| 話し声からの字幕 | 音声認識を自分で入れる | `setup speech` |
+
+41個の道具は同じ名前のまま残っています。`python3 scripts/cut.py in.mp4 --start 5` は`ffmpeg-skill cut in.mp4 --start 5` になりました。ほかの違いは [docs/changes-5.0.md](docs/changes-5.0.md)（英語）に1つずつ書いてあります。
+
+## もっと知る
+
+- [skill/SKILL.md](skill/SKILL.md): エージェントが読むのはこれだけ
+- [CONTRIBUTING.md](CONTRIBUTING.md) と [SECURITY.md](SECURITY.md)（英語）
+- 元になった考え方: Kajiyama, S. (2026). *What Is Verification-Driven Coding? A Discipline for Not Trusting Generation.*Zenodo. [doi.org/10.5281/zenodo.23720216](https://doi.org/10.5281/zenodo.23720216)
+
+役に立ったら、[GitHub Sponsors](https://github.com/sponsors/kajisho5) で開発を支えられます。
+
+[MIT](LICENSE)。FFmpeg は別のプログラムとして動き、[固有のライセンス](https://ffmpeg.org/legal.html)があります（x264 や x265 を含むものは GPL）。画像の人物は AI が作った映像で、実在しません。

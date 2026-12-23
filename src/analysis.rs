@@ -533,7 +533,7 @@ pub fn input_length(meta: &Value, path: &str) -> f64 {
             format!(
                 "the length of {path} could not be read: neither its container nor its streams state one, and this operation is computed from the input's length"
             ),
-            "remux the file so its container states a length (export.py INPUT --preset copy -o remuxed.mkv), then run this on the remux",
+            "remux the file so its container states a length (ffmpeg-skill export INPUT --preset copy -o remuxed.mkv), then run this on the remux",
         );
     }
     length.unwrap_or(0.0)
@@ -636,7 +636,7 @@ pub fn refuse_still(meta: &Value, path: &str, why: &str) {
     }
     die_hint(
         format!("{path} is a still picture (one image, no length of its own): {why}"),
-        "make a clip of the still first (insert.py STILL --duration SECONDS), then run this on that clip",
+        "make a clip of the still first (ffmpeg-skill insert STILL --duration SECONDS), then run this on that clip",
     );
 }
 

@@ -2,6 +2,7 @@
 """Write src/helps.rs: every option's help text (and its type's stated range) as ffmpeg-skill's own
 parser holds it, for each tool this port has. apply_common() reads the help, not a copy typed into
 the port: the range it takes, a refusal's hint, and whether the help says what an empty value means.
+The words are 5.0's (tests/words.py): `ffmpeg-skill cut`, not `cut.py`.
 
     python3 tests/gen_helps.py --py ../ffmpeg-skill          # rewrite src/helps.rs
     python3 tests/gen_helps.py --py ../ffmpeg-skill --check  # fail if it is out of date
@@ -12,6 +13,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+from words import help_now
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -53,7 +56,7 @@ def generate(py: Path) -> str:
             sys.exit(f"could not read {tool}.py's parser: {proc.stderr[-500:]}")
         for names, text in json.loads(proc.stdout):
             pattern = " | ".join(rust_str(n) for n in names)
-            lines.append(f"        ({rust_str(tool)}, {pattern}) => {rust_str(text)},")
+            lines.append(f"        ({rust_str(tool)}, {pattern}) => {rust_str(help_now(text))},")
     lines += ["        _ => return None,", "    })", "}", ""]
     return "\n".join(lines)
 

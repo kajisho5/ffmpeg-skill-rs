@@ -192,7 +192,7 @@ fn options() -> Vec<Opt> {
         iopt(
             "--audio-stream",
             "audio_stream",
-            "which audio stream of the input to keep, 0-based in file order (probe.py lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did. Only affects modes that re-encode audio (--to-sdr, --lut, --correct, and --retag's re-encode fallback) -- --strip-dovi and a successful --retag stream-copy all streams untouched, so the flag has nothing to select there.",
+            "which audio stream of the input to keep, 0-based in file order (ffmpeg-skill probe lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did. Only affects modes that re-encode audio (--to-sdr, --lut, --correct, and --retag's re-encode fallback) -- --strip-dovi and a successful --retag stream-copy all streams untouched, so the flag has nothing to select there.",
             0,
         ),
         choice(&["--preset"], "preset", &X264_PRESETS, "medium"),
@@ -706,7 +706,7 @@ pub fn main() {
     }
     if legalize.is_some() && !matches!(codec.as_deref(), None | Some("h264")) {
         die(format!(
-            "--legalize clamps the 8-bit 4:2:0 picture the H.264 line encodes; --codec {} converts it again after the clamp (another depth or chroma format), which can move samples back out of range. Leave --codec unset, or run check.py --levels on that encode",
+            "--legalize clamps the 8-bit 4:2:0 picture the H.264 line encodes; --codec {} converts it again after the clamp (another depth or chroma format), which can move samples back out of range. Leave --codec unset, or run ffmpeg-skill check --levels on that encode",
             codec.as_deref().unwrap_or("")
         ));
     }
@@ -715,7 +715,7 @@ pub fn main() {
             "input",
             "--legalize clamps the 8-bit 4:2:0 picture the H.264 line encodes; --keep-alpha grades at 4:4:4 and its --alpha-codec converts the picture again after the clamp (10-bit, RGB or yuva420p), which can move samples back out of range",
             DieOpts {
-                hint: Some("legalize the opaque delivery (--drop-alpha, or no alpha flag), or run check.py --levels on the alpha master".into()),
+                hint: Some("legalize the opaque delivery (--drop-alpha, or no alpha flag), or run ffmpeg-skill check --levels on the alpha master".into()),
                 ..Default::default()
             },
         );

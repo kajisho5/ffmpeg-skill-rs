@@ -799,7 +799,7 @@ fn loudness_unmeasured(
         "ffmpeg's loudnorm output did not parse"
     };
     let msg = format!(
-        "the written file's loudness could not be measured{} ({why}), so {platform}'s {} LUFS / {} dBTP was not verified; run check.py on the file",
+        "the written file's loudness could not be measured{} ({why}), so {platform}'s {} LUFS / {} dBTP was not verified; run ffmpeg-skill check on the file",
         if normalized { " after --normalize" } else { "" },
         g(sp.0),
         g(sp.2)
@@ -2235,7 +2235,7 @@ pub fn main() {
             format!(
                 "{flag} applies to the platform presets ({PLATFORM_PRESETS}); --preset {preset_name} has no loudness spec to meet"
             ),
-            format!("drop {flag}, or run loudness.py with your own target"),
+            format!("drop {flag}, or run ffmpeg-skill loudness with your own target"),
         );
     }
     let normalize = platform.is_some() && !no_normalize;
@@ -2314,7 +2314,7 @@ pub fn main() {
             "wide-gamut SDR, not HDR"
         };
         notes.push(format!(
-            "source is {kind} ({}). This preset outputs SDR BT.709 tags without converting it; run color.py --to-sdr first for correct colours.",
+            "source is {kind} ({}). This preset outputs SDR BT.709 tags without converting it; run ffmpeg-skill color --to-sdr first for correct colours.",
             py_str(&v["hdr_format"])
         ));
         warn(
@@ -2346,10 +2346,7 @@ pub fn main() {
                     }
                 ),
                 DieOpts {
-                    hint: Some(
-                        "python3 scripts/_contract.py doctor lists the encoders this build has"
-                            .into(),
-                    ),
+                    hint: Some("ffmpeg-skill doctor lists the encoders this build has".into()),
                     reason: Some("encoder_missing".into()),
                     details: Some(json!({"name": encoder})),
                     ..Default::default()
@@ -2367,7 +2364,7 @@ pub fn main() {
                     py_str(&v["width"]),
                     py_str(&v["height"])
                 ),
-                "crop or pad it first (fit.py --rect, pad.py)",
+                "crop or pad it first (ffmpeg-skill fit --rect, ffmpeg-skill pad)",
             );
         }
         let pix = v["pix_fmt"].as_str().unwrap_or("");
@@ -2420,7 +2417,7 @@ pub fn main() {
                 repr(&output)
             ),
             Some(
-                "name a video file for this preset, or extract the sound with cut.py or audio.py"
+                "name a video file for this preset, or extract the sound with ffmpeg-skill cut or ffmpeg-skill audio"
                     .into(),
             ),
             json!({"output": output, "extension": format!(".{out_ext}"),
@@ -2861,7 +2858,7 @@ pub fn main() {
                     l["silent"] = json!(true);
                 }
                 notes.push(format!(
-                    "output audio is silent (integrated loudness -inf, {platform} expects {} LUFS); check the source's audio or give the export a real track (audio.py --replace)",
+                    "output audio is silent (integrated loudness -inf, {platform} expects {} LUFS); check the source's audio or give the export a real track (ffmpeg-skill audio --replace)",
                     g(sp.0)
                 ));
                 warn(
@@ -2944,7 +2941,7 @@ pub fn main() {
                     };
                     die_with(
                         &kind,
-                        format!("--normalize: loudness.py failed: {why} ({kept})"),
+                        format!("--normalize: loudness failed: {why} ({kept})"),
                         DieOpts {
                             hint: err["hint"].as_str().map(String::from),
                             code: Some(code as i32),
@@ -2989,7 +2986,7 @@ pub fn main() {
                         .unwrap_or("the encoder overshoots the ceiling")
                         .to_string();
                     notes.push(format!(
-                        "loudness is still {l2:.1} LUFS / {t2:+.1} dBTP after loudness.py (target {} LUFS / {} dBTP): {why}",
+                        "loudness is still {l2:.1} LUFS / {t2:+.1} dBTP after ffmpeg-skill loudness (target {} LUFS / {} dBTP): {why}",
                         g(sp.0),
                         g(sp.2)
                     ));
@@ -3006,7 +3003,7 @@ pub fn main() {
                 }
             } else if !ok {
                 notes.push(format!(
-                    "loudness {lufs:.1} LUFS / {tp:+.1} dBTP is outside {platform}'s {} LUFS / {} dBTP; run loudness.py -I {} --tp {} on this file, or export with --normalize",
+                    "loudness {lufs:.1} LUFS / {tp:+.1} dBTP is outside {platform}'s {} LUFS / {} dBTP; run ffmpeg-skill loudness -I {} --tp {} on this file, or export with --normalize",
                     g(sp.0),
                     g(sp.2),
                     g(sp.0),
@@ -3054,7 +3051,7 @@ pub fn main() {
     {
         let sp = spec(platform);
         notes.push(format!(
-            "[dry-run] --normalize: loudness.py -I {} --tp {} would run on the written file if it misses {platform}'s spec",
+            "[dry-run] --normalize: ffmpeg-skill loudness -I {} --tp {} would run on the written file if it misses {platform}'s spec",
             g(sp.0),
             g(sp.2)
         ));

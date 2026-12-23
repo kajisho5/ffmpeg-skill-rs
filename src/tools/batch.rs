@@ -280,7 +280,7 @@ impl Batch {
         if let Some(o) = owned {
             env.push((OWNED_ENV, o.to_string()));
         }
-        let name = script.trim_end_matches(".py");
+        let name = script.as_str();
         let (code, stdout, stderr) =
             run_tool_within(name, &args, &env, child_limit_of(self.budget()));
         if self.jobs == 1 && stopping() {
@@ -449,7 +449,7 @@ impl Batch {
         let path = py_text(&self.recipe["project"]);
         let unreadable = |msg: String| {
             Fail::Item(
-                json!({"step": null, "tool": "render.py", "kind": "input", "reason": "recipe_project_unreadable", "message": msg}),
+                json!({"step": null, "tool": "render", "kind": "input", "reason": "recipe_project_unreadable", "message": msg}),
             )
         };
         if let Some((reason, msg, details)) = outside_refusal(&path, false) {
@@ -538,11 +538,11 @@ impl Batch {
             let pj = self.item_project(src, &out, work)?;
             let cfg = owned(0);
             self.watch_final(src, &out);
-            let (ok, doc) = self.run_step(&["render.py".into(), pj], cfg.as_deref())?;
+            let (ok, doc) = self.run_step(&["render".into(), pj], cfg.as_deref())?;
             if ok {
                 lock(&self.watched).remove(src);
             } else {
-                failure = Some(step_error(0, "render.py", &doc));
+                failure = Some(step_error(0, "render", &doc));
             }
             docs.push(("render".into(), doc));
         } else {
@@ -643,7 +643,7 @@ impl Batch {
             cuts = docs
                 .iter()
                 .zip(steps)
-                .filter(|((_, d), s)| s[0] == "cut.py" && d.get("reencoded").is_some())
+                .filter(|((_, d), s)| s[0] == "cut" && d.get("reencoded").is_some())
                 .map(|((_, d), _)| d)
                 .collect();
             // a cut that failed says nothing about how it was made
@@ -1406,10 +1406,10 @@ fn cut_summary(results: &[Row]) -> (Value, Value) {
                 stored.len() - c
             ));
         }
-        info(&format!("cut.py: {}{why}", parts.join("; ")));
+        info(&format!("cut: {}{why}", parts.join("; ")));
     } else {
         info(&format!(
-            "cut.py: {copied}/{} call(s) stayed fully lossless stream-copy ({}), {} re-encoded a range or its --segments join{why}",
+            "cut: {copied}/{} call(s) stayed fully lossless stream-copy ({}), {} re-encoded a range or its --segments join{why}",
             all.len(),
             percent(copied, all.len()),
             all.len() - copied
@@ -1430,19 +1430,21 @@ pub fn main() {
     if !Path::new(&folder).is_dir() {
         die(format!("not a folder: {folder}"));
     }
-    let recipe = read(&a.str("recipe").unwrap_or_default());
+    let mut recipe = read(&a.str("recipe").unwrap_or_default());
     if !has_project(&recipe) {
         if steps(&recipe).is_empty() {
             die("recipe needs steps or project");
         }
-        for step in steps(&recipe) {
-            let known = step[0]
-                .as_str()
-                .and_then(|n| n.strip_suffix(".py"))
-                .is_some_and(|n| n == "render" || TOOLS.contains(&n));
-            if !known {
+        for i in 0..steps(&recipe).len() {
+            let step = &recipe["steps"][i];
+            // a recipe written for 4.x says cut.py
+            let name = step[0].as_str().map(|n| n.trim_end_matches(".py"));
+            let known = name.filter(|n| *n == "render" || TOOLS.contains(n));
+            if let Some(n) = known.map(String::from) {
+                recipe["steps"][i][0] = json!(n);
+            } else {
                 die(format!(
-                    "recipe step names a script that isn't one of this skill's own tools: {} (must be a bare filename like 'silence.py', found in scripts/)",
+                    "recipe step names no tool of ffmpeg-skill: {} (a tool's name, like 'silence')",
                     crate::fitting::json_repr(&step[0])
                 ));
             }

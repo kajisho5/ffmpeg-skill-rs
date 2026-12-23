@@ -315,7 +315,7 @@ pub fn similarity(
                 a.0, a.1, b.0, b.1
             )),
             "the same frame size",
-            "compare against a reference at the delivery size (fit.py or export.py it first)",
+            "compare against a reference at the delivery size (ffmpeg-skill fit or ffmpeg-skill export it first)",
             "SSIM and PSNR compare pixels, so the two frames must be the same size",
         );
     }
@@ -326,7 +326,7 @@ pub fn similarity(
             "WARN",
             json!("could not measure"),
             &want,
-            "look.py --compare at a few times",
+            "ffmpeg-skill look --compare at a few times",
             "the comparison pass failed",
         );
     };
@@ -353,7 +353,7 @@ pub fn similarity(
         )),
         &want,
         &if low {
-            format!("look.py --compare {reference} --at {seek}")
+            format!("ffmpeg-skill look --compare {reference} --at {seek}")
         } else {
             String::new()
         },
@@ -525,7 +525,7 @@ pub fn picture_scope(
     } else {
         "a change only where declared"
     };
-    let look = format!("look.py --compare {} --at ", ask.reference);
+    let look = format!("ffmpeg-skill look --compare {} --at ", ask.reference);
     let reference = probe(&ask.reference, Role::Input);
     let (v, rv) = (&meta["video"], &reference["video"]);
     let mut stop = |why: String, fix: &str| -> Option<Value> {
@@ -576,7 +576,7 @@ pub fn picture_scope(
     let (Some(nout), Some(mut nref)) = counts else {
         return stop(
             "a frame count could not be read".into(),
-            "remux the file that has no readable frame count (export.py --preset copy)",
+            "remux the file that has no readable frame count (ffmpeg-skill export --preset copy)",
         );
     };
     let cut = !ask.removed.is_empty();
@@ -585,7 +585,7 @@ pub fn picture_scope(
         if ref_pts.is_empty() {
             return stop(
                 "the reference's frame times could not be read".into(),
-                "remux the reference (export.py --preset copy) and check it again",
+                "remux the reference (ffmpeg-skill export --preset copy) and check it again",
             );
         }
         let gone = |t: f64| ask.removed.iter().any(|(s, e)| *s <= t && t < *e);
@@ -616,7 +616,7 @@ pub fn picture_scope(
     if pts.len() < n {
         return stop(
             "the frame times could not be read".into(),
-            "remux the file (export.py --preset copy) and check it again",
+            "remux the file (ffmpeg-skill export --preset copy) and check it again",
         );
     }
     let zero = start(meta);
@@ -1022,7 +1022,7 @@ pub fn sound_scope(
             NAME,
             "the comparison pass failed",
             want,
-            &format!("check that both files decode: probe.py {path}"),
+            &format!("check that both files decode: ffmpeg-skill probe {path}"),
         );
         return None;
     };

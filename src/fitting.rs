@@ -191,7 +191,7 @@ pub fn pad_filters(
             if part < 0.5 {
                 warn(
                     &format!(
-                        "the picture fills {} of the {out_w}x{out_h} frame and the rest is bars: the source is {d0}x{d1}, another shape. --fit crop fills the frame; a frame of the source's shape keeps all of it (export.py: reels, shorts and tiktok are 9:16, youtube and facebook 16:9)",
+                        "the picture fills {} of the {out_w}x{out_h} frame and the rest is bars: the source is {d0}x{d1}, another shape. --fit crop fills the frame; a frame of the source's shape keeps all of it (export: reels, shorts and tiktok are 9:16, youtube and facebook 16:9)",
                         percent0(part)
                     ),
                     "picture_small_in_frame",

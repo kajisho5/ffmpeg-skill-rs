@@ -397,7 +397,7 @@ pub fn run_check(
     let tail: Vec<char> = stderr.trim().chars().collect();
     let tail: String = tail[tail.len().saturating_sub(300)..].iter().collect();
     let msg = format!(
-        "check.py printed no JSON document{}",
+        "ffmpeg-skill check printed no JSON document{}",
         tail.lines()
             .last()
             .map(|l| format!(": {l}"))
@@ -430,7 +430,7 @@ pub fn check_not_run(check: &Value) -> Option<String> {
     Some(if truthy(said) {
         py_text(said)
     } else {
-        "check.py reported status failed with no rows".into()
+        "ffmpeg-skill check reported status failed with no rows".into()
     })
 }
 

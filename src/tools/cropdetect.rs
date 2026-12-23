@@ -377,7 +377,7 @@ pub fn main() {
             ));
         } else {
             info(&format!(
-                "detected crop={w}:{h}:{x}:{y} (source {sw}x{sh}, confidence {:.0}%) -- fit.py {} --rect {w}:{h}:{x}:{y}",
+                "detected crop={w}:{h}:{x}:{y} (source {sw}x{sh}, confidence {:.0}%) -- ffmpeg-skill fit {} --rect {w}:{h}:{x}:{y}",
                 confidence * 100.0,
                 a.input
             ));

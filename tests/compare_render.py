@@ -20,6 +20,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from words import now
+
 _X = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p"
 RENDER_FIXTURES = [
     ("a.mp4", f"-f lavfi -i testsrc2=s=160x90:r=10:d=2 -f lavfi -i sine=d=2 {_X} -c:a aac -shortest"),
@@ -544,6 +546,9 @@ def _mask(value, d: Path):
         value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
         for pattern, to in _MASKS:
             value = pattern.sub(to, value)
+        value = now(value)
+        if "invalid choice" in value:  # cut off at 300 characters, "export.py" and all
+            value = value[:240]
     return value
 
 

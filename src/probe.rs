@@ -564,7 +564,10 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
                 "input",
                 "input_is_directory",
                 format!("input is a directory, not a file: {path}"),
-                Some("pass one media file; verify.py and batch.py take a folder".into()),
+                Some(
+                    "pass one media file; ffmpeg-skill verify and ffmpeg-skill batch take a folder"
+                        .into(),
+                ),
                 json!({"path": path}),
             );
         }

@@ -129,9 +129,7 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
     let (cw, ch) = ((cw / 2.0) as u32 * 2, (cw / shape / 2.0) as u32 * 2);
     let right = WIDE as f32 - EDGE - shown as f32 * cw as f32 - gap * (shown - 1) as f32;
     let (before, first, second) = std::thread::scope(|t| {
-        let a = t.spawn(|| {
-            still(s.result, s.moments[0], cw, ch).and_then(|p| rounded(p, 16.0))
-        });
+        let a = t.spawn(|| still(s.result, s.moments[0], cw, ch).and_then(|p| rounded(p, 16.0)));
         let b = (shown == 2).then(|| {
             t.spawn(|| still(s.result, s.moments[1], cw, ch).and_then(|p| rounded(p, 16.0)))
         });

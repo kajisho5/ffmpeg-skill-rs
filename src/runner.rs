@@ -285,6 +285,7 @@ pub fn stream_child(
     if signals::pending() != 0 {
         interrupted(&[]);
     }
+    let cmd = guard_input_names(cmd.to_vec());
     let mut child = match Command::new(&cmd[0])
         .args(&cmd[1..])
         .stdin(Stdio::null())
@@ -335,7 +336,7 @@ pub fn stream_child(
     let status = child.wait().unwrap();
     let _ = reader.join();
     if signals::pending() != 0 && !signals::reports() {
-        interrupted(cmd);
+        interrupted(&cmd);
     }
     let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
     (!late).then(|| Output {
@@ -889,6 +890,16 @@ pub fn guard_input_names(cmd: Vec<String>) -> Vec<String> {
     guard_input_protocols(guard_input_formats(cmd))
 }
 
+/// ffmpeg to be started by the caller itself, its inputs guarded like everybody's.
+pub fn ffmpeg_command(args: &[&str]) -> Command {
+    let mut cmd = vec![require_tool("ffmpeg")];
+    cmd.extend(args.iter().map(|a| a.to_string()));
+    let cmd = guard_input_names(cmd);
+    let mut c = Command::new(&cmd[0]);
+    c.args(&cmd[1..]);
+    c
+}
+
 /// A probe or analysis command (not ffmpeg's write): guarded and run, never recorded or echoed.
 pub fn run_quiet(cmd: Vec<String>) -> Output {
     refuse_url_media(&cmd);
@@ -1383,13 +1394,13 @@ fn container_rule(ext: &str) -> Option<ContainerRule> {
             webm_v,
             webm_a,
             "WebM, which holds only VP8/VP9/AV1 video and Opus/Vorbis sound",
-            "name a .mp4, .mov or .mkv output (Matroska holds what WebM refuses); a transparent VP9 WebM is --keep-alpha --alpha-codec vp9 or export.py --preset vp9-alpha",
+            "name a .mp4, .mov or .mkv output (Matroska holds what WebM refuses); a transparent VP9 WebM is --keep-alpha --alpha-codec vp9 or ffmpeg-skill export --preset vp9-alpha",
         ),
         ".mxf" => (
             mxf_v,
             mxf_a,
             "MXF, which holds MPEG-2/DNxHD video and PCM sound (the tools' B-frame H.264 is stored without its reorder, so a read-back loses a frame)",
-            "name a .mov (--codec prores) or .mkv output; cut.py without --accurate keeps an MXF's own streams",
+            "name a .mov (--codec prores) or .mkv output; ffmpeg-skill cut without --accurate keeps an MXF's own streams",
         ),
         ".avi" => (
             avi_v,
@@ -1573,7 +1584,7 @@ fn check_picture_into_audio_extension(cmd: &[String]) {
             repr(output),
             encoders[0]
         ),
-        Some("name a video file (.mp4, .mov, .mkv); for the sound alone, cut.py or audio.py with an audio extension extracts it".into()),
+        Some("name a video file (.mp4, .mov, .mkv); for the sound alone, ffmpeg-skill cut or ffmpeg-skill audio with an audio extension extracts it".into()),
         json!({"output": output, "extension": ext, "encoders": uniq}),
     );
 }
@@ -1863,8 +1874,7 @@ fn remember_output(cmd: &[String]) {
 
 /// ffmpeg's own words for a failure a caller can act on: (reason, hint, details).
 pub fn classify_ffmpeg_failure(stderr: &str) -> Option<(String, String, Value)> {
-    let doctor =
-        "`python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build";
+    let doctor = "`ffmpeg-skill doctor` lists what it has and how to get a fuller build";
     if stderr.contains("No space left on device") {
         return Some(("disk_full".into(), "the disk the output is written to is full: free space there (or write elsewhere with -o) and run again".into(), json!({})));
     }
@@ -1920,7 +1930,7 @@ pub fn classify_ffmpeg_failure(stderr: &str) -> Option<(String, String, Value)> 
         return Some(("input_incomplete".into(), "the input is incomplete: copy it again from its source; if the recording itself was cut off but has its index, `export --preset copy --repair` writes the part that is there so it can be edited; a missing index cannot be rebuilt".into(), json!({})));
     }
     if stderr.contains("Invalid data found when processing input") {
-        return Some(("input_unreadable".into(), "ffmpeg cannot read the input as media: check that it plays and finished copying; `check.py --content` names damaged spans in a file that does".into(), json!({})));
+        return Some(("input_unreadable".into(), "ffmpeg cannot read the input as media: check that it plays and finished copying; `ffmpeg-skill check --content` names damaged spans in a file that does".into(), json!({})));
     }
     None
 }
@@ -2354,7 +2364,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
             tried = retry;
         } else if proc.stderr.contains("not divisible by 2") {
             die(
-                "the source has odd dimensions (width or height not divisible by 2) and this tool's filter graph cannot pad them itself; make them even first, e.g. fit.py --width/--height, then retry",
+                "the source has odd dimensions (width or height not divisible by 2) and this tool's filter graph cannot pad them itself; make them even first, e.g. ffmpeg-skill fit --width/--height, then retry",
             );
         }
     }
@@ -3056,7 +3066,7 @@ pub fn run_tool_within(
         return (code, stdout, stderr);
     };
     let msg = format!(
-        "{name}.py did not finish within {} s (4x the per-ffmpeg --timeout plus 60 s) and was {}",
+        "{name} did not finish within {} s (4x the per-ffmpeg --timeout plus 60 s) and was {}",
         crate::py::g(limit.unwrap_or(0.0)),
         if clean { "stopped" } else { "killed" }
     );
@@ -3089,16 +3099,7 @@ fn run_sibling_env(
     let mut cmd = sibling_tool(name);
     cmd.extend(args.iter().cloned());
     let (out, stopped) = capture_child(&cmd, limit, false, env, true);
-    let prefix = format!("{name}: error: ");
-    let err: String = out
-        .stderr
-        .split_inclusive('\n')
-        .map(|l| match l.strip_prefix(&prefix) {
-            Some(rest) => format!("{name}.py: error: {rest}"),
-            None => l.to_string(),
-        })
-        .collect();
-    (out.code as i32, out.stdout, err, stopped)
+    (out.code as i32, out.stdout, out.stderr, stopped)
 }
 
 /// refuse_unwritten_output(output): an output named with an audio extension this skill reads but

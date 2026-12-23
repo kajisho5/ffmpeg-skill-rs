@@ -71,7 +71,7 @@ pub fn main() {
     if held > HELD_FRAMES_WARN_BYTES {
         warn(
             &format!(
-                "reverse holds about {:.1} GiB of decoded frames in memory ({vdur:.0}s of {}x{}) -- cut the part to reverse first (cut.py) if RAM is tight",
+                "reverse holds about {:.1} GiB of decoded frames in memory ({vdur:.0}s of {}x{}) -- cut the part to reverse first (ffmpeg-skill cut) if RAM is tight",
                 held as f64 / (1024f64 * 1024.0 * 1024.0),
                 py_str(&v["width"]),
                 py_str(&v["height"])

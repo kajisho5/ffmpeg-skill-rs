@@ -291,7 +291,7 @@ fn frame_timing(path: &str, v: &Value, origin: f64, row: &mut Row) {
             "WARN",
             json!("could not measure"),
             want,
-            "remux the file (export.py --preset copy) and check it again",
+            "remux the file (ffmpeg-skill export --preset copy) and check it again",
             "the frame times could not be read, so a dropped or doubled frame would not be seen",
         );
     }
@@ -354,7 +354,7 @@ fn frame_timing(path: &str, v: &Value, origin: f64, row: &mut Row) {
         if odd.is_empty() {
             ""
         } else {
-            "look.py at those times: frames lost at capture or at a join (re-export with export.py writes every frame on the grid); a phone lowers its rate in low light on purpose"
+            "ffmpeg-skill look at those times: frames lost at capture or at a join (re-export with ffmpeg-skill export writes every frame on the grid); a phone lowers its rate in low light on purpose"
         },
         "two frames at one time play as one, and in a gap the player holds the last frame",
     );
@@ -408,7 +408,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                     "WARN",
                     json!("could not measure"),
                     "a share of the running time",
-                    "remux the file (export.py --preset copy) so the container states its length, then check again",
+                    "remux the file (ffmpeg-skill export --preset copy) so the container states its length, then check again",
                     "the file does not state its length, so this share of it could not be worked out",
                 );
             }
@@ -431,7 +431,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             grade(share, 0.10, 0.95),
             json!(format!("{:.0}% black{}", share * 100.0, at(&black, origin))),
             "<= 10% black",
-            "look.py --at a time in the black spans listed; trim them with cut.py or re-export from the master",
+            "ffmpeg-skill look --at a time in the black spans listed; trim them with ffmpeg-skill cut or re-export from the master",
             "an all-black or mostly black picture is usually a failed render or a missing clip",
         );
         let longest = frozen
@@ -445,7 +445,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             grade(longest, limit, 0.95 * end),
             json!(format!("longest {longest:.1}s{}", at(&frozen, origin))),
             &format!("<= {limit:.1}s frozen"),
-            "look.py --at a time in the frozen spans listed: a still title card is fine, a stuck decode is not",
+            "ffmpeg-skill look --at a time in the frozen spans listed: a still title card is fine, a stuck decode is not",
             "a picture that never changes is usually a stuck frame, not the edit",
         );
     }
@@ -457,7 +457,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                 "WARN",
                 json!("could not measure"),
                 &want,
-                "look.py the first frame",
+                "ffmpeg-skill look the first frame",
                 "the first frame did not decode, so whether it is flat is unknown",
             ),
             Some((mean, spread)) => {
@@ -468,7 +468,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                     json!(format!("luma {mean:.0}, spread {spread:.1}")),
                     &want,
                     if flat {
-                        "a fade from black is a choice; where autoplay or the preview shows the first frame, start on a picture (cut.py --start a few frames in, or move a title card to frame 0)"
+                        "a fade from black is a choice; where autoplay or the preview shows the first frame, start on a picture (ffmpeg-skill cut --start a few frames in, or move a title card to frame 0)"
                     } else {
                         ""
                     },
@@ -483,7 +483,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                 "WARN",
                 json!("could not measure"),
                 want,
-                "look.py the video: no frame decoded, so nothing was compared",
+                "ffmpeg-skill look the video: no frame decoded, so nothing was compared",
                 "the video did not decode, so whether it has flashes is unknown",
             ),
             Some(f) => {
@@ -505,7 +505,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                     if f.is_empty() {
                         ""
                     } else {
-                        "look.py at those times: a stray frame at a cut or join is an edit error (re-cut with cut.py --accurate, or join.py again); a camera flash or a strobe in the footage is fine"
+                        "ffmpeg-skill look at those times: a stray frame at a cut or join is an edit error (re-cut with ffmpeg-skill cut --accurate, or ffmpeg-skill join again); a camera flash or a strobe in the footage is fine"
                     },
                     "one frame that matches neither neighbour is usually a frame left over at a cut, or a decode glitch",
                 );
@@ -524,7 +524,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                 at(&silence, origin)
             )),
             &format!("<= 50% below {} dBFS", g(SILENT_DBFS)),
-            "silence.py to cut the gaps, or audio.py --replace when the track is empty",
+            "ffmpeg-skill silence to cut the gaps, or ffmpeg-skill audio --replace when the track is empty",
             "most of the running time has no audible sound",
         );
     }
@@ -546,7 +546,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             if gaps.is_empty() {
                 ""
             } else {
-                "listen at those times: a gap at a cut or join is lost audio (re-cut with cut.py --accurate, or join.py again); a noise gate makes these on purpose"
+                "listen at those times: a gap at a cut or join is lost audio (re-cut with ffmpeg-skill cut --accurate, or ffmpeg-skill join again); a noise gate makes these on purpose"
             },
             "a short stretch of digital silence in the middle of the sound is usually lost audio at a join or a glitched decode",
         );

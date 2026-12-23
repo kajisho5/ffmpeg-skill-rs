@@ -338,7 +338,7 @@ pub fn main() {
     let ignored_dry_run = st().dry_run;
     if ignored_dry_run {
         st().dry_run = false;
-        info("--dry-run is ignored by verify.py: its steps run and write their outputs");
+        info("--dry-run is ignored by verify: its steps run and write their outputs");
     }
     let seconds = a.float("seconds").unwrap_or(6.0);
     let timeout = a.float("timeout").unwrap_or(600.0);
@@ -481,14 +481,14 @@ pub fn main() {
         let fast_arg = "--fast";
         plan.push((
             "cut copy".into(),
-            v(&["cut.py", f, "--start", "0", "--end", &end, "-o", &cut]),
+            v(&["cut", f, "--start", "0", "--end", &end, "-o", &cut]),
         ));
         const QUICK: &str = "--quick runs probe, copy cut, fit, caption and export only";
         if has_v {
             plan.push((
                 "cut accurate".into(),
                 v(&[
-                    "cut.py",
+                    "cut",
                     f,
                     "--start",
                     "0",
@@ -503,7 +503,7 @@ pub fn main() {
             plan.push((
                 "fit 9:16".into(),
                 v(&[
-                    "fit.py",
+                    "fit",
                     &cut,
                     "--aspect",
                     "9:16",
@@ -518,7 +518,7 @@ pub fn main() {
             plan.push((
                 "caption".into(),
                 v(&[
-                    "caption.py",
+                    "caption",
                     &cut,
                     "--text",
                     &c,
@@ -535,7 +535,7 @@ pub fn main() {
                 plan.push((
                     "overlay text".into(),
                     v(&[
-                        "overlay.py",
+                        "overlay",
                         &cut,
                         "--text",
                         "verify",
@@ -548,13 +548,13 @@ pub fn main() {
                 ));
                 plan.push((
                     "look sheet".into(),
-                    v(&["look.py", &cut, "-o", &format!("{stem}_sheet.png")]),
+                    v(&["look", &cut, "-o", &format!("{stem}_sheet.png")]),
                 ));
                 if hdr {
                     plan.push((
                         "color to-sdr".into(),
                         v(&[
-                            "color.py",
+                            "color",
                             &format!("{stem}_acc.mp4"),
                             "--to-sdr",
                             "-o",
@@ -567,7 +567,7 @@ pub fn main() {
                         v(&["__check_hdr__", &format!("{stem}_acc.mp4")]),
                     ));
                 }
-                plan.push(("probe analyze".into(), v(&["probe.py", &cut, "--analyze"])));
+                plan.push(("probe analyze".into(), v(&["probe", &cut, "--analyze"])));
             } else {
                 for n in [
                     "overlay text",
@@ -587,7 +587,7 @@ pub fn main() {
             plan.push((
                 "export x".into(),
                 v(&[
-                    "export.py",
+                    "export",
                     &cut,
                     "--preset",
                     "x",
@@ -613,19 +613,13 @@ pub fn main() {
         if has_a && !quick {
             plan.push((
                 "loudness measure".into(),
-                v(&["loudness.py", f, "--measure-only"]),
+                v(&["loudness", f, "--measure-only"]),
             ));
-            plan.push(("silence list".into(), v(&["silence.py", &cut, "--list"])));
+            plan.push(("silence list".into(), v(&["silence", &cut, "--list"])));
             if meta["audio"]["channels"].as_i64().unwrap_or(0) > 2 {
                 plan.push((
                     "audio downmix".into(),
-                    v(&[
-                        "audio.py",
-                        &cut,
-                        "--downmix",
-                        "-o",
-                        &format!("{stem}_st.mp4"),
-                    ]),
+                    v(&["audio", &cut, "--downmix", "-o", &format!("{stem}_st.mp4")]),
                 ));
             } else {
                 skip(
@@ -665,7 +659,7 @@ pub fn main() {
             if let Some(i) = argv.iter().position(|x| x == "-o") {
                 let out = argv[i + 1].clone();
                 written.push((name.clone(), out.clone()));
-                if argv[0] == "caption.py" {
+                if argv[0] == "caption" {
                     for ext in [".srt", ".ass"] {
                         written.push((name.clone(), path_with_suffix(&out, ext)));
                     }
@@ -850,7 +844,7 @@ pub fn main() {
     if ignored_dry_run {
         extra.push((
             "notes".into(),
-            json!(["--dry-run is ignored by verify.py: its steps ran and wrote their outputs"]),
+            json!(["--dry-run is ignored by verify: its steps ran and wrote their outputs"]),
         ));
     }
     if failed > 0 {

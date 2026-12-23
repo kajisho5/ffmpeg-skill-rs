@@ -389,10 +389,10 @@ fn read_list(path: &str) -> Vec<String> {
             die_with(
                 "input",
                 format!(
-                    "--list {path}: `{line}` is an ffmpeg concat directive, which join.py does not apply: the list is read for its `file` lines only"
+                    "--list {path}: `{line}` is an ffmpeg concat directive, which ffmpeg-skill join does not apply: the list is read for its `file` lines only"
                 ),
                 DieOpts {
-                    hint: Some("trim a clip with cut.py first and list the cut file (inpoint/outpoint/duration), or remove the line".into()),
+                    hint: Some("trim a clip with ffmpeg-skill cut first and list the cut file (inpoint/outpoint/duration), or remove the line".into()),
                     ..Default::default()
                 },
             );
@@ -2082,7 +2082,7 @@ fn join_copy(c: &Call, metas: &[Value], book: &mut Book) {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                "drop --copy, or re-cut those clips with cut.py --accurate",
+                "drop --copy, or re-cut those clips with ffmpeg-skill cut --accurate",
                 json!({"clips": hidden.iter().map(|p| json!({"path": p, "differs": {"edit_list": true}})).collect::<Vec<_>>()}),
             );
         }

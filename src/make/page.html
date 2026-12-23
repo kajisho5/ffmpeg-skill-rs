@@ -1016,6 +1016,14 @@ $('place').setAttribute('aria-label', say('Where it goes', '出す場所'));
 document.querySelector('.tabs').append(...[['said', say('Words', '言葉')], ['look', say('Look', '見た目')]].map(([t, n]) => el('button', {role: 'tab', 'aria-selected': String(t === 'said'), onclick: e => { document.body.dataset.tab = t; for (const b of e.target.parentNode.children) b.setAttribute('aria-selected', String(b === e.target)); }}, n)));
 new ResizeObserver(() => { fit(); draw(); timeline(); }).observe($('room'));
 
+/* ---------- closing the tab ends the program, unless another tab is still open ---------- */
+if (DATA.live) {
+  const tabs = new BroadcastChannel(location.pathname), still = () => { if (!ended) ask('here', edit).catch(() => {}); };
+  tabs.onmessage = () => setTimeout(still, 800);
+  addEventListener('pagehide', () => { if (ended) return; tabs.postMessage(1); navigator.sendBeacon('bye', JSON.stringify(edit)); });
+  addEventListener('pageshow', e => { if (e.persisted) still(); });
+}
+
 /* ---------- begin ---------- */
 function film() {
   const t = $('film').textContent.trim(); if (!t) return '';

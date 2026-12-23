@@ -91,6 +91,8 @@ project, the version in a saved plan, and a list of ranges read from a file by `
 | captions drawn by the browser, near what they will be | the very pictures the clip will have, when the program serves the page |
 | the page needs its video beside it | `--page` writes one file with the planner, the letters and a small copy of the video in it: it works from a phone, and can be sent to somebody who has nothing installed |
 
+Closing the tab ends the program, and what was changed is printed as the call that makes it.
+
 What an edit names it names by time, not by number: a word belongs to the stretch its middle lies in
 and is never cut in two. So an edit made in the page holds when only a part of the source is listened
 to again, or with another speech model.

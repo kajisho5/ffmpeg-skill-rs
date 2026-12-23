@@ -518,7 +518,7 @@ fn told(w: &Wish, work: &Work, checks: &[Condition]) {
     }
     eprintln!("{}", facts.join(", "));
     if !work.did.is_empty() {
-        eprintln!("{}", work.did.join("; "));
+        eprintln!("{}", work.did.join("\n"));
     }
     for c in odd {
         eprintln!("! {}: {} (wanted {})", c.name, c.got, c.want);

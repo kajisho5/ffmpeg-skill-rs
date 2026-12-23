@@ -601,7 +601,7 @@ pub fn main() {
             if max_dur.is_some() { "FAIL" } else { "WARN" },
             json!("could not measure"),
             &max_dur.map(|m| format!("<= {}s", g(m))).unwrap_or("any".into()),
-            "remux the file (export.py --preset copy) so the container states its length, then check again",
+            "remux the file (ffmpeg-skill export --preset copy) so the container states its length, then check again",
             "the file does not state its length, so whether it is within the limit is unknown",
         );
     } else if let Some(m) = max_dur {
@@ -610,7 +610,7 @@ pub fn main() {
             if dur <= m { "PASS" } else { "FAIL" },
             json!(format!("{dur:.2}s")),
             &format!("<= {}s", g(m)),
-            "choose what to keep with cut.py, or explicitly retime with fit.py --duration N --method speed",
+            "choose what to keep with ffmpeg-skill cut, or explicitly retime with ffmpeg-skill fit --duration N --method speed",
             "",
         );
     } else {
@@ -647,7 +647,7 @@ pub fn main() {
                 if list.contains(&asp) { "PASS" } else { "FAIL" },
                 json!(asp),
                 &list.join("/"),
-                &format!("fit.py --aspect {} --fit pad (keeps everything, adds bars) or crop (fills the frame, loses the edges: check the subject with look.py)", list[0]),
+                &format!("ffmpeg-skill fit --aspect {} --fit pad (keeps everything, adds bars) or crop (fills the frame, loses the edges: check the subject with ffmpeg-skill look)", list[0]),
                 "",
             ),
             None => r.row("aspect", "PASS", json!(asp), "any", "", ""),
@@ -675,12 +675,12 @@ pub fn main() {
                     "WARN",
                     json!("could not measure"),
                     &format!("<= {fm}"),
-                    "re-encode at a fixed rate (fit.py --fps N)",
+                    "re-encode at a fixed rate (ffmpeg-skill fit --fps N)",
                     "the stream states no frame rate, so whether it is within the limit is unknown",
                 );
             } else {
                 r.row("fps", if fps <= fm as f64 + 0.01 { "PASS" } else { "FAIL" }, json!(g(fps)), &format!("<= {fm}"),
-                      "fit.py --fps 30 (drops half the frames of 60 fps motion; fine for talking heads, visible on sports/gaming)", "");
+                      "ffmpeg-skill fit --fps 30 (drops half the frames of 60 fps motion; fine for talking heads, visible on sports/gaming)", "");
             }
         }
         let vfr = truthy(&v["variable_frame_rate_suspected"]);
@@ -689,7 +689,7 @@ pub fn main() {
             if vfr { "WARN" } else { "PASS" },
             json!(if vfr { "variable" } else { "constant" }),
             "constant",
-            "fit.py --fps N (any re-encode conforms it)",
+            "ffmpeg-skill fit --fps N (any re-encode conforms it)",
             "",
         );
         if let Some(codecs) = spec.codecs.as_ref().filter(|c| !c.is_empty()) {
@@ -699,7 +699,10 @@ pub fn main() {
                 if ok { "PASS" } else { "FAIL" },
                 v["codec"].clone(),
                 &codecs.join("/"),
-                &format!("export.py --preset {}", spec.preset.unwrap_or("youtube")),
+                &format!(
+                    "ffmpeg-skill export --preset {}",
+                    spec.preset.unwrap_or("youtube")
+                ),
                 "the platform's player may refuse to decode this codec at all, not just look worse",
             );
         }
@@ -710,13 +713,13 @@ pub fn main() {
                 if pf == "yuv420p" { "PASS" } else { "FAIL" },
                 json!(pf),
                 "yuv420p (8-bit 4:2:0)",
-                "export.py preset re-encodes to yuv420p",
+                "export preset re-encodes to yuv420p",
                 "QuickTime and iOS commonly reject video that isn't 8-bit 4:2:0",
             );
         }
         let hdr = truthy(&v["bt2020_or_hdr"]);
         if spec.sdr_only && hdr {
-            r.row("colour", "FAIL", v["hdr_format"].clone(), "SDR BT.709", "color.py --to-sdr",
+            r.row("colour", "FAIL", v["hdr_format"].clone(), "SDR BT.709", "ffmpeg-skill color --to-sdr",
                   "a platform or player without HDR support will show this washed-out, too dark, or with wrong colours -- not a rendering glitch, a colour space mismatch");
         } else {
             let (p0, t0) = (&v["color_primaries"], &v["color_transfer"]);
@@ -752,11 +755,11 @@ pub fn main() {
                 r.row("colour", "PASS", json!(value), expect, "", "");
             } else if matrix == "smpte170m" || matrix == "bt470bg" {
                 r.row("colour", "WARN", json!(shown), expect,
-                      "export.py (any re-encode here converts the BT.601 matrix to BT.709); color.py --retag bt709 only relabels it: right only if the pixels really are BT.709",
+                      "ffmpeg-skill export (any re-encode here converts the BT.601 matrix to BT.709); ffmpeg-skill color --retag bt709 only relabels it: right only if the pixels really are BT.709",
                       "a player that honours the BT.601 tag and one that ignores it on HD video (decoding it as BT.709) show different colours");
             } else {
                 r.row("colour", "WARN", json!(shown), expect,
-                      "color.py --retag bt709 when the picture really is 709; color.py --to-sdr when it is HDR", "");
+                      "ffmpeg-skill color --retag bt709 when the picture really is 709; ffmpeg-skill color --to-sdr when it is HDR", "");
             }
         }
     } else if !["podcast", "custom"].contains(&platform.as_str()) {
@@ -782,7 +785,7 @@ pub fn main() {
                 if size <= mb { "PASS" } else { "FAIL" },
                 json!(format!("{:.1} MB", size as f64 / 1024.0 / 1024.0)),
                 &expect,
-                "export.py --crf 24 or lower resolution",
+                "ffmpeg-skill export --crf 24 or lower resolution",
                 "",
             );
         }
@@ -805,14 +808,14 @@ pub fn main() {
         if platform == "podcast" {
             let ch = au["channels"].as_i64().unwrap_or(0);
             r.row("channels", if ch == 1 || ch == 2 { "PASS" } else { "WARN" }, json!(format!("{ch}ch")), "1 (mono) or 2 (stereo)",
-                  "audio.py --downmix (5.1/7.1 to stereo with the ITU-R BS.775 weights) or audio.py --mono",
+                  "ffmpeg-skill audio --downmix (5.1/7.1 to stereo with the ITU-R BS.775 weights) or ffmpeg-skill audio --mono",
                   "podcast players downmix 5.1 unpredictably");
         }
     }
     if platform == "podcast" {
         let n = meta["chapters"].as_array().map(Vec::len).unwrap_or(0);
         r.row("chapters", if n > 0 { "PASS" } else { "WARN" }, json!(if n > 0 { n.to_string() } else { "none".into() }), ">= 1 chapter marker",
-              "metadata.py episode.m4a --chapters chapters.txt (`TIME TITLE` per line; streams copied)",
+              "ffmpeg-skill metadata episode.m4a --chapters chapters.txt (`TIME TITLE` per line; streams copied)",
               "chapter markers are optional, but a podcast app shows them as the episode's seekable table of contents");
     }
     let subs: Vec<Value> = meta["subtitle_stream_details"]
@@ -821,7 +824,7 @@ pub fn main() {
         .unwrap_or_default();
     if subs.is_empty() {
         r.row("subtitles", "WARN", json!("none"), ">= 1 language-tagged subtitle track",
-              "caption.py video.mp4 --mode mux --srt subs.srt:en -o video_subs.mkv (streams are copied)",
+              "ffmpeg-skill caption video.mp4 --mode mux --srt subs.srt:en -o video_subs.mkv (streams are copied)",
               "subtitles are optional, but they are the cheapest accessibility win a delivery has");
     } else {
         let untagged: Vec<String> = subs
@@ -842,7 +845,7 @@ pub fn main() {
         let bad = !untagged.is_empty();
         r.row("subtitles", if bad { "WARN" } else { "PASS" }, json!(format!("{} ({})", subs.len(), listed.join(", "))),
               "every track tagged with its language",
-              if bad { "caption.py video.mp4 --mode mux --srt subs.srt:en -o video_subs.mkv, or re-mux with `--srt file:lang` per track" } else { "" },
+              if bad { "ffmpeg-skill caption video.mp4 --mode mux --srt subs.srt:en -o video_subs.mkv, or re-mux with `--srt file:lang` per track" } else { "" },
               &if bad { format!("stream(s) {} carry no language tag: a player lists them by number and the viewer has to guess", untagged.join(", ")) } else { String::new() });
     }
 
@@ -861,8 +864,9 @@ pub fn main() {
                 row["value"].as_str().unwrap_or("")
             ));
             row["expected"] = json!(format!("present, peak above {} dBFS", g(SILENT_PEAK_DBFS)));
-            row["fix"] =
-                json!("audio.py --replace with the real track, or re-export from the master");
+            row["fix"] = json!(
+                "ffmpeg-skill audio --replace with the real track, or re-export from the master"
+            );
             row["reason"] =
                 json!("the audio track exists but carries no sound: viewers hear nothing");
         };
@@ -876,7 +880,7 @@ pub fn main() {
                 "WARN",
                 json!(sr),
                 "44100 or 48000",
-                "loudness.py --sample-rate 48000",
+                "ffmpeg-skill loudness --sample-rate 48000",
                 "",
             );
         }
@@ -892,7 +896,7 @@ pub fn main() {
                 },
                 json!(format!("{m:.1} dBTP")),
                 &format!("<= {} dBTP (+{} dB tolerance)", g(tp), g(TP_TOLERANCE_DB)),
-                &format!("loudness.py --tp {}", g(tp)),
+                &format!("ffmpeg-skill loudness --tp {}", g(tp)),
                 "",
             );
         };
@@ -907,7 +911,7 @@ pub fn main() {
             match lm {
                 Some((_, m)) if tp_only => tp_row(&mut r, m),
                 None if tp_only => r.row("true peak", "WARN", json!("could not measure"), &format!("<= {} dBTP", g(tp)),
-                                         "re-run check.py, or verify true peak manually",
+                                         "re-run ffmpeg-skill check, or verify true peak manually",
                                          "ffmpeg's loudness measurement didn't produce a readable result -- this was not actually checked"),
                 Some((l, m)) if l == f64::NEG_INFINITY && m > SILENT_PEAK_DBFS
                     && own_length(&au).or(dur_read).is_some_and(|x| 0.0 < x && x < 0.4) => {
@@ -922,17 +926,17 @@ pub fn main() {
                     let diff = (l - target).abs();
                     r.row("loudness", if diff <= spec.lufs_tol { "PASS" } else { "FAIL" }, json!(format!("{l:.1} LUFS")),
                           &format!("{} ± {} LUFS", g(target), g(spec.lufs_tol)),
-                          &format!("loudness.py -I {} for speech or music; leave ambience/near-silence (<= -40 LUFS) alone and say so", g(target)),
+                          &format!("ffmpeg-skill loudness -I {} for speech or music; leave ambience/near-silence (<= -40 LUFS) alone and say so", g(target)),
                           "the platform will auto-normalise it to its own target anyway, which can pump or duck the mix in ways you did not choose");
                     tp_row(&mut r, m);
                 }
                 None => {
                     let target = spec.lufs.unwrap();
                     r.row("loudness", "WARN", json!("could not measure"), &format!("{} ± {} LUFS", g(target), g(spec.lufs_tol)),
-                          "re-run check.py, or verify loudness manually",
+                          "re-run ffmpeg-skill check, or verify loudness manually",
                           "ffmpeg's loudness measurement didn't produce a readable result -- this was not actually checked");
                     r.row("true peak", "WARN", json!("could not measure"), &format!("<= {} dBTP", g(tp)),
-                          "re-run check.py, or verify true peak manually", "");
+                          "re-run ffmpeg-skill check, or verify true peak manually", "");
                 }
             }
         }
@@ -949,7 +953,7 @@ pub fn main() {
             "FAIL",
             json!("none"),
             "audio stream",
-            "audio.py --replace",
+            "ffmpeg-skill audio --replace",
             "",
         );
     } else {
@@ -958,7 +962,7 @@ pub fn main() {
             "WARN",
             json!("none"),
             "audio stream",
-            "audio.py --replace (silent uploads are often rejected)",
+            "ffmpeg-skill audio --replace (silent uploads are often rejected)",
             "",
         );
     }

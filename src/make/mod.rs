@@ -70,9 +70,23 @@ pub(crate) fn going_on(what: &str) {
 pub(crate) fn verdict(all: usize, odd: usize) -> String {
     match (all, odd) {
         (1, 0) => "checked".into(),
+        (2, 0) => "both checks passed".into(),
         (n, 0) => format!("all {n} checks passed"),
         (n, k) => format!("{k} of {n} checks did not pass"),
     }
+}
+
+/// The edit --edit gives: a file, or the JSON itself, which is short enough to stand in the call.
+pub(crate) fn edit_in(given: &str) -> editing::edit::Edit {
+    let read = if given.trim_start().starts_with('{') {
+        Ok(given.to_string())
+    } else {
+        ffskill::bounds::refuse_input_outside(given);
+        std::fs::read_to_string(given).map_err(|e| e.to_string())
+    };
+    read.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+        .and_then(|v| editing::edit::Edit::from_json(&v))
+        .unwrap_or_else(|e| ffskill::state::die(format!("--edit {given}: {e}")))
 }
 
 /// `talk_short.mp4` for `talk.mov`.

@@ -146,7 +146,7 @@ pub fn analyze_levels(path: &str) -> Value {
         "saturation_avg": round_to(sat, 1),
         "looks_like_log": looks_log,
         "note": if looks_log {
-            "flat, low-contrast, desaturated picture tagged as SDR: probably a Log profile (S-Log/V-Log/C-Log). Apply the camera's conversion LUT with color.py --lut"
+            "flat, low-contrast, desaturated picture tagged as SDR: probably a Log profile (S-Log/V-Log/C-Log). Apply the camera's conversion LUT with ffmpeg-skill color --lut"
         } else {
             "contrast and saturation look like normal display-referred SDR"
         },

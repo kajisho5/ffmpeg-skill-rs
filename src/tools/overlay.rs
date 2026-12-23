@@ -62,7 +62,7 @@ fn options() -> Vec<Opt> {
             &["--audio-stream"],
             "audio_stream",
             Ty::Int,
-            "which audio stream of the input to keep, 0-based in file order (probe.py lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did",
+            "which audio stream of the input to keep, 0-based in file order (ffmpeg-skill probe lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did",
             Val::Int(0),
         ),
         opt(&["--image"], "image", Ty::Str, "", Val::None),
@@ -516,7 +516,7 @@ fn refuse_not_a_still(path: &str, meta: &Value, flag: &str, instead: &str) {
     }
     if fmt == "gif" {
         die(format!(
-            "{flag} {path} is a GIF, and {flag} reads a still image through the image demuxers, which do not open GIF: convert it to PNG first (`look.py FILE --at 0 -o still.png` writes its first frame)"
+            "{flag} {path} is a GIF, and {flag} reads a still image through the image demuxers, which do not open GIF: convert it to PNG first (`ffmpeg-skill look FILE --at 0 -o still.png` writes its first frame)"
         ));
     }
     let kind = fmt
@@ -982,7 +982,7 @@ pub fn main() {
             img,
             &image_meta,
             "--image",
-            "--video composites a moving layer; `look.py FILE --at T` writes one frame of it as a PNG",
+            "--video composites a moving layer; `ffmpeg-skill look FILE --at T` writes one frame of it as a PNG",
         );
         let iv = &image_meta["video"];
         let mut chain: Vec<String> = vec!["format=rgba".into()];
@@ -1081,7 +1081,7 @@ pub fn main() {
         if pip_audio > 0 {
             warn(
                 &format!(
-                    "--video {vid} has sound, and the output carries only the main input's: put the layer's in afterwards with audio.py OUT --replace LAYER (or --music LAYER to mix it)"
+                    "--video {vid} has sound, and the output carries only the main input's: put the layer's in afterwards with ffmpeg-skill audio OUT --replace LAYER (or --music LAYER to mix it)"
                 ),
                 "audio_tracks_dropped",
                 vec![

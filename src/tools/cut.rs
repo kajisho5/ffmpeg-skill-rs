@@ -809,7 +809,7 @@ pub fn main() {
     refuse_still(
         &meta,
         &input,
-        "cut.py keeps a stretch of a clip's time, and a still has none",
+        "ffmpeg-skill cut keeps a stretch of a clip's time, and a still has none",
     );
     let total = meta["duration"].as_f64().unwrap_or(0.0);
     if a.flag("smart") && accurate {
@@ -904,7 +904,7 @@ pub fn main() {
         }
         if s("snap").as_deref() == Some("beats") {
             die(
-                "--remove drops exactly the ranges given: --snap beats would move the kept edges, possibly into them; snap the ranges first (scenes.py --beats) or cut with --segments --snap beats",
+                "--remove drops exactly the ranges given: --snap beats would move the kept edges, possibly into them; snap the ranges first (ffmpeg-skill scenes --beats) or cut with --segments --snap beats",
             );
         }
         if total == 0.0 {

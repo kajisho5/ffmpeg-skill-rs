@@ -328,7 +328,7 @@ fn options() -> Vec<Opt> {
         f(
             &["--tempo"],
             "tempo",
-            "change the tempo of the main track keeping its pitch (atempo; 2 = twice as fast, half as long), 0.1..10; outside 0.5..2.0 it is a chain of atempo stages. Refused on the input's own sound while its picture is stream-copied (use fit.py --method speed)",
+            "change the tempo of the main track keeping its pitch (atempo; 2 = twice as fast, half as long), 0.1..10; outside 0.5..2.0 it is a chain of atempo stages. Refused on the input's own sound while its picture is stream-copied (use ffmpeg-skill fit --method speed)",
             None,
         ),
         opt(
@@ -1515,7 +1515,7 @@ fn check_track_flags(a: &A, output: &str) {
             Some(if labels_only {
                 "run the sound flags first (-o stem.wav), then label the result's own sound with --track-name / --track-lang".into()
             } else {
-                "run audio.py on each stem first (-o stem.wav), then add the results with --track"
+                "run ffmpeg-skill audio on each stem first (-o stem.wav), then add the results with --track"
                     .into()
             }),
             json!({"flags": clash}),
@@ -1915,7 +1915,7 @@ pub fn main() {
                     "--gain-envelope-target {target} rides the --{target} bed, and no --{target} was given"
                 )
             },
-            Some("drop --tempo (run audio.py twice: --tempo first, then the envelope), or add the bed".into()),
+            Some("drop --tempo (run ffmpeg-skill audio twice: --tempo first, then the envelope), or add the bed".into()),
             json!({"target": target, "tempo": a.f("tempo")}),
         );
     }
@@ -2148,7 +2148,7 @@ pub fn main() {
     let tempo = a.f("tempo");
     if tempo.is_some() && keep_video && replace.is_none() {
         die(
-            "--tempo changes the length of the input's own sound, and its picture is stream-copied, so the two would drift apart; write an audio output (-o NAME.wav), or retime both with fit.py --method speed",
+            "--tempo changes the length of the input's own sound, and its picture is stream-copied, so the two would drift apart; write an audio output (-o NAME.wav), or retime both with ffmpeg-skill fit --method speed",
         );
     }
     let length_samples = a.i("length_samples");

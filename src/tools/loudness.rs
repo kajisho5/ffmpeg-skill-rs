@@ -566,7 +566,7 @@ fn versions(args: &Args, meta: &Value, plan: &[(String, f64, f64)]) {
         }
         if silent(&stats) {
             die(
-                "input audio is silent; loudness normalisation is meaningless (use audio.py --replace to add a track)",
+                "input audio is silent; loudness normalisation is meaningless (use ffmpeg-skill audio --replace to add a track)",
             );
         }
         let doc = normalize(args, meta, &stats, *lufs, *tp, &out);
@@ -743,7 +743,7 @@ pub fn main() {
             return;
         }
         die(
-            "input audio is silent; loudness normalisation is meaningless (use audio.py --replace to add a track)",
+            "input audio is silent; loudness normalisation is meaningless (use ffmpeg-skill audio --replace to add a track)",
         );
     }
     info(&format!(

@@ -322,7 +322,7 @@ fn check(path: &str, platform: &str) -> (Option<Value>, Why) {
         );
         let msg = why_get(&why, "message").map(py_str).unwrap_or_default();
         info(&format!(
-            "check.py could not run: {}",
+            "ffmpeg-skill check could not run: {}",
             chars_upto(&msg, 200)
         ));
         return (None, why);
@@ -509,7 +509,7 @@ fn pack_report(pack: &str, title: Option<String>, output: Option<String>, as_jso
     let input_err = |msg: String| -> ! { die_with("input", msg, DieOpts::default()) };
     if !header.is_empty() && header != PACK_HEADER {
         input_err(format!(
-            "{pack}: its table's columns are {}, not the pack table's ({}) that render.py --template all writes",
+            "{pack}: its table's columns are {}, not the pack table's ({}) that ffmpeg-skill render --template all writes",
             header.join(" | "),
             PACK_HEADER.join(" | ")
         ));
@@ -536,7 +536,7 @@ fn pack_report(pack: &str, title: Option<String>, output: Option<String>, as_jso
     }
     if rows.is_empty() {
         input_err(format!(
-            "{pack}: no pack table found (expected the Markdown table render.py --template all writes)"
+            "{pack}: no pack table found (expected the Markdown table ffmpeg-skill render --template all writes)"
         ));
     }
     let title = title

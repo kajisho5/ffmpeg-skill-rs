@@ -330,8 +330,18 @@ pub fn graph(w: &Wish, work: &Work, dir: &str) -> Graph {
         let mut title = Title::laid_out(t.trim(), language, f, room, &mut letters);
         title.frames = f.at(3.0).min(f.frames);
         let tall = title.height() as f64 / f.height as f64;
-        let (high, low) = (edges.top + tall / 2.0 + 0.01, 1.0 - edges.bottom - tall / 2.0 - 0.01);
-        title.at = free(&[high, low], (high, low), tall, &work.faces, (0, title.frames), taken);
+        let (high, low) = (
+            edges.top + tall / 2.0 + 0.01,
+            1.0 - edges.bottom - tall / 2.0 - 0.01,
+        );
+        title.at = free(
+            &[high, low],
+            (high, low),
+            tall,
+            &work.faces,
+            (0, title.frames),
+            taken,
+        );
         let out = format!("{dir}/title.mov");
         let (_, h) = drawn::title_film(&title, f, &mut letters, &out);
         let i = g.input(&["-i".into(), out]);

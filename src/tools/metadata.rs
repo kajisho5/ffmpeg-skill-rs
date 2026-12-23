@@ -88,14 +88,14 @@ fn options() -> Vec<Opt> {
             &["--min-silence", "--silence-min"],
             "silence_min",
             Ty::Float,
-            "a pause must last this long to propose a chapter (default 1.5 -- deliberately longer than silence.py's 0.6: a chapter break is a long pause)",
+            "a pause must last this long to propose a chapter (default 1.5 -- deliberately longer than silence's 0.6: a chapter break is a long pause)",
             Val::Float(1.5),
         ),
         opt(
             &["--scene-threshold"],
             "scene_threshold",
             Ty::Float,
-            "minimum scdet score for a scene cut with --auto-chapters (default 8, as scenes.py)",
+            "minimum scdet score for a scene cut with --auto-chapters (default 8, as ffmpeg-skill scenes)",
             Val::Float(8.0),
         ),
         opt(&["--chapters-out"], "chapters_out", Ty::Str, "", Val::None),
@@ -367,12 +367,12 @@ fn refuse_uncopyable_streams(streams: &[Stream], src: &str, output: &str) {
     die_with(
         "input",
         format!(
-            "{output}: a .{ext} file does not hold {} of {src} as a copy, and metadata.py copies every stream as it is; nothing was written",
+            "{output}: a .{ext} file does not hold {} of {src} as a copy, and ffmpeg-skill metadata copies every stream as it is; nothing was written",
             refused.join(", ")
         ),
         DieOpts {
             hint: Some(format!(
-                "write a {src_ext} file (the default output keeps the source's container), or change the container first with export.py --preset copy, which converts a text subtitle track and says which streams it left out"
+                "write a {src_ext} file (the default output keeps the source's container), or change the container first with ffmpeg-skill export --preset copy, which converts a text subtitle track and says which streams it left out"
             )),
             ..Default::default()
         },
@@ -788,7 +788,9 @@ pub fn main() {
         .filter(|o| !o.is_empty())
         .unwrap_or_else(video_out_default);
     if abspath(&output) == abspath(&input) {
-        die("output must differ from the input (metadata.py never rewrites a file in place)");
+        die(
+            "output must differ from the input (ffmpeg-skill metadata never rewrites a file in place)",
+        );
     }
     if let Some(c) = &chapters_file {
         refuse_output_is_input(
@@ -847,11 +849,11 @@ pub fn main() {
             "input",
             "output_extension_audio_only",
             format!(
-                "output {}: {out_ext} holds sound only, and metadata.py copies every stream of {input}, its picture ({}) included",
+                "output {}: {out_ext} holds sound only, and ffmpeg-skill metadata copies every stream of {input}, its picture ({}) included",
                 repr(&output),
                 py_str(&meta["video"]["codec"])
             ),
-            Some("name a video file of the source's container; for the sound alone, cut.py or audio.py with an audio extension extracts it".into()),
+            Some("name a video file of the source's container; for the sound alone, ffmpeg-skill cut or ffmpeg-skill audio with an audio extension extracts it".into()),
             json!({"output": output, "extension": out_ext, "encoders": []}),
         );
     }

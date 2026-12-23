@@ -1,0 +1,43 @@
+<!-- short -->
+<p align="center">
+  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill. Ele vê, ouve e corta. Um vídeo largo de um homem falando vira um vídeo vertical: as pausas saem, o quadro segue o rosto e cada palavra acende quando é dita."></a>
+</p>
+
+<h1 align="center">Edição de vídeo para o seu agente de IA</h1>
+
+<p align="center">
+  Você diz o que deve mudar. Um comando faz tudo em uma única codificação e confere o arquivo que gerou.<br>
+  <sub>Roda na sua máquina · só precisa do FFmpeg · sem conta, sem chave de API, nada é enviado</sub>
+</p>
+
+<p align="center"><a href="README.md">English</a> · <a href="README.ja.md">日本語</a> · <b>Português</b></p>
+
+```bash
+npx ffmpeg-skill setup
+```
+
+O comando coloca a skill onde o Claude Code, o Cursor e o Codex a procuram e instala o FFmpeg se ele faltar. Depois, é só
+pedir ao seu agente:
+
+> Faça um Short do talk.mp4 com o título "Três jeitos de olhar um vídeo".
+
+O agente faz uma chamada só:
+
+```bash
+ffmpeg-skill make short talk.mp4 --title "Três jeitos de olhar um vídeo"
+```
+
+<p><img src="brand/short.png" alt="A imagem gravada junto com o vídeo. Antes: plano aberto, 1280×720, 30,7 s, com a parte mantida em destaque. Depois: dois momentos verticais, 1080×1920, 20,8 s, com a palavra dita em amarelo."></p>
+
+## Três comandos
+
+- **`edit`**: diga o que deve ser diferente, com quantos pedidos quiser.
+  `ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 --frame 9:16 --captions auto --lufs -14`
+- **`make short`**: uma fala vira um clipe vertical, sem pausas, com o rosto no quadro e legendas palavra por palavra.
+- **`review`**: edite à mão no navegador: risque uma palavra e o vídeo é cortado ali.
+
+Para legendas a partir da fala, baixe uma vez o modelo de voz: `ffmpeg-skill setup speech` (250 MB).
+
+A documentação completa está em [inglês](README.md). Achou um erro nesta tradução? Correções são bem-vindas.
+
+[MIT](LICENSE)

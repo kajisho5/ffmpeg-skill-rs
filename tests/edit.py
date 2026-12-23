@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""`edit`, run as people run it.
+
+    python3 tests/edit.py --program target/release/ffmpeg-skill [--part ordinary,awkward,guessed,local] [--only NAME]
+
+ordinary  the benchmark's 24 everyday requests, one `edit` call each, graded by the benchmark's own
+          checkers (benchmarks/tasks.py), which measure the file and do not read what was said.
+awkward   clips that trip editors (a late picture, no sound, turned by its metadata, HDR, odd sizes, a
+          varying rate, ...), each with fifteen kinds of wish: every run passes its own checks, or ends
+          with the answer listed in HONEST.
+guessed   calls as somebody writes them who has not read the help: they work, or say what to write.
+local     every file handed to FFmpeg is opened as a local file, and FFMPEG_SKILL_ROOTS holds.
+Everything it reads is made here with FFmpeg's own test sources.
+"""
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "benchmarks"))
+import tasks  # noqa: E402
+
+ORDINARY = {
+    "cut": "ramp.mp4 -o out.mp4 --from 0:02 --to 0:06",
+    "resize": "clip.mp4 -o out.mp4 --size 1280x720",
+    "vertical": "clip.mp4 -o out.mp4 --frame 9:16",
+    "mute": "clip.mp4 -o out.mp4 --mute",
+    "fade": "clip.mp4 -o out.mp4 --fade 1",
+    "join": "a.mp4 b.mp4 -o out.mp4",
+    "captions": "flat.mp4 -o out.mp4 --captions subs.srt",
+    "loudness": "quiet.mp4 -o out.mp4 --lufs -14",
+    "reel": "long.mp4 -o out.mp4 --for reels --first 15",
+    "silence": "talk.mp4 -o out.mp4 --no-pauses",
+    "speed": "clip.mp4 -o out.mp4 --speed 2",
+    "rotate": "halves.mp4 -o out.mp4 --rotate 90",
+    "extract_audio": "clip.mp4 -o out.mp3",
+    "gif": "clip.mp4 -o out.gif --first 3",
+    "thumbnail": "ramp.mp4 -o out.jpg --at 4",
+    "last5": "ramp.mp4 -o out.mp4 --last 5",
+    "square": "clip.mp4 -o out.mp4 --frame 1:1",
+    "louder": "clip.mp4 -o out.mp4 --gain 6",
+    "grayscale": "clip.mp4 -o out.mp4 --grayscale",
+    "replace_audio": "clip.mp4 -o out.mp4 --audio music.wav",
+    "webm": "clip.mp4 -o out.webm",
+    "fps24": "clip.mp4 -o out.mp4 --fps 24",
+    "letterbox": "tall.mp4 -o out.mp4 --size 1920x1080 --bars",
+    "size_limit": "big.mp4 -o out.mp4 --max-mb 2",
+}
+
+_V, _A = ["-f", "lavfi", "-i"], ["-f", "lavfi", "-i"]
+_X = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]
+
+
+def _src(size="640x360", rate="25", d=3, tone="sine=f=440:d={d}:sample_rate=48000"):
+    return _V + [f"testsrc2=s={size}:r={rate}:d={d}"] + _A + [tone.format(d=d)]
+
+
+# name -> ffmpeg's arguments; "@x" is a clip made before
+AWKWARD = {
+    "plain": _src() + _X,
+    "late_picture": ["-i", "@plain", "-itsoffset", "0.7", "-i", "@plain", "-map", "1:v", "-map", "0:a", "-c", "copy"],
+    "late_sound": ["-i", "@plain", "-itsoffset", "0.7", "-i", "@plain", "-map", "0:v", "-map", "1:a", "-c", "copy"],
+    "short_sound": ["-i", "@plain", "-map", "0:v", "-map", "0:a", "-c:v", "copy", "-c:a", "aac", "-af", "atrim=0:1.5"],
+    "no_sound": ["-i", "@plain", "-an", "-c:v", "copy"],
+    "silent": _src(tone="anullsrc=r=48000:cl=stereo:d={d}") + _X,
+    "surround": _src(tone="sine=f=300:d={d}:sample_rate=48000,pan=5.1|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0") + _X,
+    "two_tracks": ["-i", "@plain", "-map", "0:v", "-map", "0:a", "-map", "0:a", "-c", "copy"],
+    "odd_size": _src("321x241") + ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv444p", "-c:a", "aac"],
+    "tall": _src("360x640") + _X,
+    "wide_pixels": _src("360x288") + ["-vf", "setsar=16/11"] + _X,
+    "turned": ["-display_rotation", "90", "-i", "@plain", "-c", "copy"],
+    "sixty": _src(rate="60") + _X,
+    "ntsc": _src(rate="30000/1001") + _X,
+    "varying_rate": _src(rate="50") + ["-vf", "select='lt(t,1)+not(mod(n,3))'", "-fps_mode", "vfr"] + _X,
+    "hdr": _src() + ["-vf", "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+                     "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+                     "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc", "-tag:v", "hvc1", "-c:a", "aac"],
+    "far_clock": ["-i", "@plain", "-c", "copy", "-output_ts_offset", "90", "-f", "mpegts"],
+    "uhd": _src("3840x2160", d=1.6) + _X,
+}
+_EXT = {"far_clock": "ts"}
+
+WISHES = {
+    "part": ("mp4", "--from 0.5 --to 1.4"), "tall": ("mp4", "--frame 9:16"), "size": ("mp4", "--size 320x180"),
+    "fast": ("mp4", "--speed 1.5 --fade 0.3"), "words": ("mp4", "--captions s.srt --title Hello --logo logo.png"),
+    "turn": ("mp4", "--rotate 90 --grayscale"), "webm": ("webm", "--first 1"), "gif": ("gif", "--first 1 --width 200"),
+    "jpg": ("jpg", "--at 1"), "mute": ("mp4", "--mute"), "loud": ("mp4", "--lufs -14"), "small": ("mp4", "--max-mb 0.3"),
+    "mp3": ("mp3", ""), "fps": ("mp4", "--fps 30"), "join": ("mp4", "@plain"),
+}
+# what cannot be done, and the words it is refused or reported with
+HONEST = {
+    ("no_sound", "mp3"): "no sound", ("silent", "loud"): "silent|not measured",
+}
+
+# a guessed call -> its exit code, and what the answer has to say
+GUESSED = [
+    ("edit plain.mp4 --foo 3 -o g1.mp4", 2, "--foo"),
+    ("edit plain.mp4 --grayscal -o g2.mp4", 0, "g2.mp4"),
+    ("trim plain.mp4 --start 1 --end 2 -o g3.mp4", 0, "g3.mp4"),
+    ("thumbnail plain.mp4 --at 1", 0, r"\.jpg"),
+    ("gif plain.mp4 --first 1", 0, r"\.gif"),
+    ("mute plain.mp4 -o g4.mp4", 0, "g4.mp4"),
+    ("compress plain.mp4 -o g5.mp4", 0, "g5.mp4"),
+    ("vertical plain.mp4 -o g6.mp4", 0, "202x360"),
+    ("frobnicate plain.mp4", 2, "no tool"),
+    ("edit plain.mp4 --mute", 0, "plain_edit"),
+    ("edit missing.mp4 -o g7.mp4", 1, "not found"),
+    ("edit plain.mp4 -o plain.mp4 --overwrite", 1, "same file"),
+    ("edit plain.mp4 -o g3.mp4 --mute", 1, "--overwrite"),
+    ("", 2, "ffmpeg-skill edit"),
+    ("tools", 0, "audio"),
+]
+
+
+def ff(*args, cwd=None):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *args], cwd=cwd, check=True)
+
+
+def make(folder: Path):
+    """The awkward clips, and what is laid on them."""
+    at = {}
+    for name, args in AWKWARD.items():
+        at[name] = folder / f"{name}.{_EXT.get(name, 'mp4')}"
+        ff(*[str(at[a[1:]]) if a.startswith("@") else a for a in args], str(at[name]))
+    (folder / "s.srt").write_text("1\n00:00:00,200 --> 00:00:01,200\nHELLO WORLD\n", encoding="utf-8")
+    ff("-f", "lavfi", "-i", "color=red:s=60x40", "-frames:v", "1", str(folder / "logo.png"))
+    return at
+
+
+class Run:
+    def __init__(self, args, work: Path):
+        self.program, self.work, self.only, self.jobs = str(Path(args.program).resolve()), work, args.only, args.jobs
+        self.env = dict(os.environ, FFMPEG_SKILL_CACHE=str(work / "cache"))
+
+    def call(self, words, cwd, env=None):
+        try:
+            r = subprocess.run([self.program, *words], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                               env=env or self.env, timeout=20 if words[:1] == ["review"] else 300)
+        except subprocess.TimeoutExpired:
+            return -1, "still running"
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    def wanted(self, *names):
+        return not self.only or any(o in names for o in self.only)
+
+    def ordinary(self):
+        def one(t):
+            d = self.work / "ordinary" / t["id"]
+            d.mkdir(parents=True)
+            tasks.make_fixtures(t["inputs"], d)
+            code, said = self.call(["edit", *shlex.split(ORDINARY[t["id"]])], d)
+            ok, why = tasks.grade(t, d) if code == 0 else (False, f"exit {code}")
+            return t["id"], ok, f"{why}\n{said}"
+        return self.each(one, [t for t in tasks.TASKS if self.wanted(t["id"])])
+
+    def awkward(self):
+        d = self.work / "awkward"
+        d.mkdir()
+        at = make(d)
+
+        def one(job):
+            clip, wish = job
+            ext, words = WISHES[wish]
+            more = [str(at[w[1:]]) if w.startswith("@") else w for w in words.split()]
+            code, said = self.call(["edit", str(at[clip]), *more, "-o", f"out_{clip}_{wish}.{ext}", "--json"], d)
+            fair = HONEST.get(job)
+            if fair:
+                return f"{clip} {wish}", bool(re.search(fair, said)), said
+            passed = False
+            for line in said.splitlines():
+                if line.startswith("{"):
+                    passed = json.loads(line).get("passed") is True
+            return f"{clip} {wish}", code == 0 and passed, said
+        return self.each(one, [(c, w) for c in AWKWARD for w in WISHES if self.wanted(c, w, f"{c} {w}")])
+
+    def guessed(self):
+        d = self.work / "guessed"
+        d.mkdir()
+        ff(*AWKWARD["plain"], str(d / "plain.mp4"))
+        out = []
+        for call, code, says in GUESSED:  # in order: one reads what another wrote
+            got, said = self.call(call.split(), d)
+            out.append((call or "(nothing)", got == code and re.search(says, said) is not None, f"exit {got}\n{said}"))
+        return out
+
+    def local(self):
+        """FFmpeg and ffprobe are stood in for by scripts that write down how they are called."""
+        if os.name == "nt":
+            return []
+        d = self.work / "local"
+        (d / "in").mkdir(parents=True)
+        (d / "away").mkdir()
+        (d / "bin").mkdir()
+        ff(*AWKWARD["plain"], str(d / "in" / "a.mp4"))
+        shutil.copy(d / "in" / "a.mp4", d / "away" / "b.mp4")
+        ff("-f", "lavfi", "-i", "sine=d=2", str(d / "away" / "m.wav"))
+        ff("-f", "lavfi", "-i", "color=red:s=60x40", "-frames:v", "1", str(d / "away" / "l.png"))
+        (d / "away" / "s.srt").write_text("1\n00:00:00,200 --> 00:00:01,200\nHI\n", encoding="utf-8")
+        log = d / "log"
+        for tool in ("ffmpeg", "ffprobe"):
+            real = shutil.which(tool)
+            (d / "bin" / tool).write_text(f'#!/bin/sh\n{{ printf "{tool}"; printf "\\001%s" "$@"; printf "\\002"; }} >> "{log}"\n'
+                                          f'exec "{real}" "$@"\n')
+            (d / "bin" / tool).chmod(0o755)
+        env = dict(self.env, PATH=f"{d / 'bin'}{os.pathsep}{os.environ['PATH']}")
+        out = []
+        for words in ("edit in/a.mp4 away/b.mp4 -o in/x1.mp4 --captions away/s.srt --logo away/l.png --music away/m.wav --frame 9:16 --lufs -14",
+                      "edit in/a.mp4 -o in/x2.gif --first 1", "edit in/a.mp4 -o in/x3.mp4 --max-mb 0.05 --audio away/m.wav",
+                      "make short in/a.mp4 -o in/x4.mp4 --captions off --page", "look in/a.mp4 -o in/x5.png"):
+            log.write_text("")
+            code, said = self.call(words.split(), d, env)
+            free, n = [], 0
+            for call in log.read_text(encoding="utf-8", errors="replace").split("\x02")[:-1]:
+                a = call.split("\x01")
+                ins = [i for i, x in enumerate(a) if x == "-i"]
+                if a[0] == "ffprobe" and not ins and len(a) > 2:
+                    ins = [len(a) - 1]
+                since = 0
+                for i in ins:
+                    n += 1
+                    if "-protocol_whitelist" not in a[since:i]:
+                        free.append(" ".join(a)[:160])
+                    since = i
+            out.append((words.split(" -o")[0], code == 0 and n > 1 and not free, f"exit {code}, {n} inputs\n" + "\n".join(free) + said))
+        env = dict(self.env, FFMPEG_SKILL_ROOTS=str(d / "in"), TMPDIR=str(d / "tmp"))
+        (d / "tmp").mkdir()
+        (d / "away" / "e.json").write_text("{}")
+        for words in ("edit away/b.mp4 -o in/y.mp4", "edit in/a.mp4 -o away/y.mp4", "edit in/a.mp4 away/b.mp4 -o in/y.mp4",
+                      "edit in/a.mp4 -o in/y.mp4 --captions away/s.srt", "edit in/a.mp4 -o in/y.mp4 --logo away/l.png",
+                      "edit in/a.mp4 -o in/y.mp4 --music away/m.wav", "edit in/a.mp4 -o in/y.mp4 --audio away/m.wav",
+                      "make short away/b.mp4 -o in/y.mp4", "make short in/a.mp4 -o away/y.mp4",
+                      "make short in/a.mp4 -o in/y.mp4 --captions away/s.srt", "make short in/a.mp4 -o in/y.mp4 --edit away/e.json",
+                      "review away/b.mp4 --no-open", "review in/a.mp4 --no-open --edit away/e.json"):
+            code, said = self.call(words.split(), d, env)
+            out.append((words, code != 0 and "FFMPEG_SKILL_ROOTS" in said and not (d / "in" / "y.mp4").exists(), f"exit {code}\n{said}"))
+        return out
+
+    def each(self, one, jobs):
+        with ThreadPoolExecutor(self.jobs) as pool:
+            return list(pool.map(one, jobs))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--program", default=str(ROOT / "target" / "release" / "ffmpeg-skill"))
+    ap.add_argument("--part", default="ordinary,awkward,guessed,local")
+    ap.add_argument("--only", action="append", help="one request, clip or wish, by name")
+    ap.add_argument("--jobs", type=int, default=2)
+    ap.add_argument("--keep", help="work in this folder, and leave it")
+    args = ap.parse_args()
+    work = Path(args.keep or tempfile.mkdtemp(prefix="edit-"))
+    work.mkdir(parents=True, exist_ok=True)
+    wrong = 0
+    try:
+        for part in args.part.split(","):
+            rows = getattr(Run(args, work), part)()
+            for name, ok, more in rows:
+                if not ok:
+                    wrong += 1
+                    print(f"WRONG {part}: {name}\n      " + more.strip().replace("\n", "\n      ")[:1200], flush=True)
+            print(f"{part}: {sum(ok for _, ok, _ in rows)} of {len(rows)} right", flush=True)
+    finally:
+        if not args.keep:
+            shutil.rmtree(work, ignore_errors=True)
+    return bool(wrong)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

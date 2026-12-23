@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""The READMEs say what the program says.
+
+    python3 tests/readme.py            # write the table of tools into README.md from src/usage.rs
+    python3 tests/readme.py --check    # and fail when a README names an option, a tool or a file that is not there
+        [--program target/debug/ffmpeg-skill]
+"""
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+READMES = [p for p in (ROOT / "README.md", ROOT / "README.ja.md", ROOT / "README.pt-BR.md") if p.exists()]
+BEGIN, END = "<!-- tools: written by tests/readme.py from src/usage.rs -->", "<!-- /tools -->"
+
+
+def about():
+    text = (ROOT / "src" / "usage.rs").read_text(encoding="utf-8")
+    rows = re.findall(r'^    \("([a-z ]+)", "((?:[^"\\]|\\.)*)"\),$', text.split("pub const ABOUT")[1].split("];")[0], re.M)
+    tools = re.findall(r'^    \("([a-z]+)", [a-z_#]+::main\),$', (ROOT / "src" / "tools" / "mod.rs").read_text(encoding="utf-8"), re.M)
+    said = dict(rows)
+    return [(t, said[t]) for t in tools]
+
+
+def table():
+    return "\n".join(["| | |", "|---|---|"] + [f"| `{n}` | {a} |" for n, a in about()])
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--program", default=str(ROOT / "target" / "debug" / "ffmpeg-skill"))
+    args = ap.parse_args()
+    path = ROOT / "README.md"
+    text = path.read_text(encoding="utf-8")
+    head, rest = text.split(BEGIN)
+    new = f"{head}{BEGIN}\n\n{table()}\n\n{END}{rest.split(END)[1]}"
+    if not args.check:
+        path.write_text(new, encoding="utf-8")
+        return 0
+    wrong = []
+    if new != text:
+        wrong.append("README.md: the table of tools is out of date: run python3 tests/readme.py")
+    names = [n for n, _ in about()]
+    known = {}
+
+    def options(command):
+        """The options a command's --help names."""
+        if command not in known:
+            r = subprocess.run([args.program, *command.split(), "--help"], capture_output=True, text=True)
+            known[command] = set(re.findall(r"(?<![\w-])--?[a-z][a-z-]*", r.stdout)) if r.returncode == 0 else None
+        return known[command]
+
+    for p in READMES:
+        t = p.read_text(encoding="utf-8")
+        wrong += [f"{p.name}: does not name the tool {n}" for n in names if len(READMES) and f"`{n}`" not in t and "<!-- short -->" not in t]
+        for link in re.findall(r'(?:src|href)="([^"#]+)"|\]\(([^)#]+)\)', t):
+            link = link[0] or link[1]
+            if not re.match(r"[a-z]+:", link) and not (ROOT / link).exists():
+                wrong.append(f"{p.name}: {link} is not there")
+        # every call in a block or in a line of code
+        for block in re.findall(r"```[a-z]*\n(.*?)```", t, re.S) + re.findall(r"`([^`\n]+)`", t):
+            for line in block.replace("\\\n", " ").splitlines():
+                m = re.match(r"\$? ?ffmpeg-skill (make short|[a-z]+)\b(.*)", line)
+                if not m or m[1] in ("setup", "doctor", "tools") or "NAME" in line:
+                    continue
+                have = options(m[1])
+                if have is None:
+                    wrong.append(f"{p.name}: `{line}`: there is no {m[1]}")
+                    continue
+                if m[2].strip() == "--help":
+                    continue
+                for o in re.findall(r"(?<=\s)--[a-z][a-z-]*", re.sub(r'"[^"]*"', "", m[2])):
+                    if o not in have:
+                        wrong.append(f"{p.name}: `{line}`: {m[1]} has no {o}")
+        # the wishes of edit, named by themselves in the table
+        for cell in re.findall(r"^\| .* \| (`.*) \|$", t, re.M):
+            for o in re.findall(r"(?<![\w-])--[a-z][a-z-]*", cell):
+                if o not in options("edit"):
+                    wrong.append(f"{p.name}: edit has no {o} (in: {cell[:60]})")
+    print("\n".join(wrong) or f"{len(READMES)} READMEs agree with the program")
+    return bool(wrong)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

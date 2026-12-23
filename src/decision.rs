@@ -419,7 +419,7 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
                 let what = s(v, "hdr_format").unwrap_or("BT.2020");
                 die_hint(
                     format!("--codec h264 cannot carry HDR ({what}): 8-bit H.264 is SDR only"),
-                    "run color.py --to-sdr first, or use --codec hevc / av1 / prores, which keep the source's HDR",
+                    "run ffmpeg-skill color --to-sdr first, or use --codec hevc / av1 / prores, which keep the source's HDR",
                 );
             }
             if keep {

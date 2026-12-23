@@ -158,17 +158,7 @@ fn options() -> Vec<Opt> {
 fn wanted(a: &Parsed) -> Edit {
     let text = |k: &str| a.str(k).filter(|v| !v.is_empty());
     let mut e = match text("edit") {
-        Some(f) => {
-            // an edit is so short that it can stand in the call itself
-            let read = if f.trim_start().starts_with('{') {
-                Ok(f.clone())
-            } else {
-                std::fs::read_to_string(&f).map_err(|e| e.to_string())
-            };
-            read.and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()))
-                .and_then(|v| Edit::from_json(&v))
-                .unwrap_or_else(|e| die(format!("--edit {f}: {e}")))
-        }
+        Some(f) => super::edit_in(&f),
         None => Edit::default(),
     };
     let given = |k: &str| a.given.contains(&k);
@@ -671,7 +661,7 @@ impl Told<'_> {
             f.height,
             self.plan.seconds()
         );
-        eprintln!("{}", self.did.join("; "));
+        eprintln!("{}", self.did.join("\n"));
         for c in odd {
             eprintln!("! {}: {} (wanted {})", c.name, c.got, c.want);
         }

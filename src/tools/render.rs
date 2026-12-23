@@ -365,7 +365,7 @@ impl Run {
         stage: Option<&str>,
         env: &[(&str, String)],
     ) -> String {
-        let script = format!("{name}.py");
+        let script = name;
         if let Some(p) = &self.preset
             && X264_STAGES.contains(&name)
             && (!self.preset_clips_only || stage == Some("clips"))
@@ -406,7 +406,7 @@ impl Run {
                 let files: Vec<String> = key_args.iter().filter(|a| there(a)).cloned().collect();
                 let key = self
                     .cache
-                    .key(stage, &script, &key_args, &inputs, dest, &files);
+                    .key(stage, script, &key_args, &inputs, dest, &files);
                 self.last = json!({});
                 let owned = self.earlier_own(dest);
                 if let Some(meta) = self.cache.lookup(stage, &key, dest, owned) {
@@ -471,7 +471,7 @@ impl Run {
         }
         let doc = doc_of(&stdout);
         if code != 0 {
-            self.stage_failed(name, &script, &doc, &stderr);
+            self.stage_failed(name, script, &doc, &stderr);
         }
         self.last = if doc.is_object() {
             doc.clone()
@@ -501,7 +501,7 @@ impl Run {
             // the key does not describe
             let now = self
                 .cache
-                .key(stage, &script, &key_args, &inputs, dest, &files);
+                .key(stage, script, &key_args, &inputs, dest, &files);
             if now != key {
                 record_skip(
                     &format!(
@@ -880,7 +880,7 @@ fn stage_recipe(
     let mut cmd = argv;
     cmd.extend(child_args());
     info(&format!(
-        "→ {name}.py {} (planned for the one-pass render)",
+        "→ {name} {} (planned for the one-pass render)",
         cmd.join(" ")
     ));
     cmd.push("--json".into());
@@ -1501,13 +1501,13 @@ fn export_timeline(proj: &Value, rel: &dyn Fn(&Value) -> String, dest: &str, pro
     if fit.is_object() {
         if truthy(&fit["aspect"]) && aspect_ratio(&py_text(&fit["aspect"]), TOOL).is_none() {
             die(format!(
-                "--export-timeline: fit.aspect {}: use W:H with whole numbers, like 16:9 (fit.py refuses it too)",
+                "--export-timeline: fit.aspect {}: use W:H with whole numbers, like 16:9 (ffmpeg-skill fit refuses it too)",
                 json_repr(&fit["aspect"])
             ));
         }
         if !fit["fit"].is_null() && !["pad", "crop", "blur"].iter().any(|m| fit["fit"] == *m) {
             die(format!(
-                "--export-timeline: fit.fit {}: use pad, crop or blur (fit.py's --fit)",
+                "--export-timeline: fit.fit {}: use pad, crop or blur (fit's --fit)",
                 json_repr(&fit["fit"])
             ));
         }
@@ -1779,7 +1779,7 @@ fn render_pack(names: &[String], a: &Parsed) {
             rows.len(),
             timeline::one_line(&basename(input))
         ),
-        "Rendered by ffmpeg-skill; `report.py --pack` turns this table into an HTML report.".into(),
+        "Rendered by ffmpeg-skill; `ffmpeg-skill report --pack` turns this table into an HTML report.".into(),
     ]);
     if !dry {
         if !Path::new(&outdir).is_dir() {
@@ -1941,7 +1941,7 @@ pub fn main() {
         guard_side(&path, &[], &[]);
         write_sidecar(&path, &(crate::pretty(&starter()) + "\n"));
         info(&format!(
-            "wrote {path}; edit clips/src and run: render.py {path}"
+            "wrote {path}; edit clips/src and run: ffmpeg-skill render {path}"
         ));
         return emit_document(
             &path,
@@ -1965,7 +1965,9 @@ pub fn main() {
         inputs.extend(input_files(&proj, &|p| under(&at, p)));
         guard_side(&path, &inputs, &[]);
         write_sidecar(&path, &(crate::pretty(&proj) + "\n"));
-        info(&format!("wrote {path}; edit it and run: render.py {path}"));
+        info(&format!(
+            "wrote {path}; edit it and run: ffmpeg-skill render {path}"
+        ));
         return emit_document(
             &path,
             vec![
@@ -2018,7 +2020,7 @@ fn load_project(a: &Parsed) -> (Value, String) {
         }
         if proj.get("plan_version").is_some() {
             if val(a, "compare_project").is_some() {
-                die("--compare-project compares two render.py projects; a plan runs one tool");
+                die("--compare-project compares two render projects; a plan runs one tool");
             }
             if a.flag("preview") {
                 die("--preview renders a project; a saved plan runs its own commands as written");
@@ -2902,7 +2904,7 @@ fn render(
                         repr(&output),
                         py_text(&video["codec"])
                     ),
-                    Some("name a video file of the source's container, or extract the sound with cut.py or audio.py".into()),
+                    Some("name a video file of the source's container, or extract the sound with ffmpeg-skill cut or ffmpeg-skill audio".into()),
                     json!({"output": output, "extension": ext, "encoders": []}),
                 );
             }
@@ -3063,7 +3065,7 @@ fn render(
             run.check_stopped(
                 &doc["error"],
                 &doc,
-                "check.py --compare failed",
+                "ffmpeg-skill check --compare failed",
                 &output,
                 &done,
             );
@@ -3105,7 +3107,7 @@ fn render(
                 "the check against {} failed: {}",
                 py_text(&compared["reference"]),
                 if said.is_empty() {
-                    "check.py graded no change_scope row".into()
+                    "ffmpeg-skill check graded no change_scope row".into()
                 } else {
                     said.join("; ")
                 }
@@ -3166,12 +3168,12 @@ impl Run {
             return;
         }
         let mut why = py_text(&err["message"]);
-        if what == "check.py failed" {
+        if what == "check failed" {
             why = why.replace("; nothing was written", "");
         }
         let code = doc["exit_code"]
             .as_i64()
-            .filter(|c| *c != 0 && what == "check.py failed")
+            .filter(|c| *c != 0 && what == "check failed")
             .or(err["exit_code"].as_i64().filter(|c| *c != 0))
             .unwrap_or(1);
         die_with(
@@ -3180,7 +3182,7 @@ impl Run {
             DieOpts {
                 code: Some(code as i32),
                 extra: vec![
-                    ("stage".into(), json!("check.py")),
+                    ("stage".into(), json!("check")),
                     ("output".into(), json!(output)),
                     ("stages".into(), json!(done)),
                 ],
@@ -3213,14 +3215,14 @@ impl Run {
         }
         let err = &check["error"];
         if truthy(err) || check["status"] == "failed" {
-            self.check_stopped(err, check, "check.py failed", output, done);
+            self.check_stopped(err, check, "check failed", output, done);
             let said = if err.is_object() {
                 &err["message"]
             } else {
                 err
             };
             info(&format!(
-                "check: could not run check.py — {}",
+                "check: could not run ffmpeg-skill check — {}",
                 py_text(said)
             ));
             return true;

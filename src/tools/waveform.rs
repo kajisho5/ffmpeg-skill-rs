@@ -359,9 +359,9 @@ pub fn main() {
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     for (dest, flag) in [
-        ("title", "--title (graphics.py's sticker stage)"),
-        ("srt", "--srt (caption.py's stage)"),
-        ("text", "--text (caption.py's stage)"),
+        ("title", "--title (graphics's sticker stage)"),
+        ("srt", "--srt (caption's stage)"),
+        ("text", "--text (caption's stage)"),
         ("brand", "--brand"),
     ] {
         if a.str(dest).is_some() {
@@ -442,7 +442,7 @@ pub fn main() {
         if !pending && !(fmt == "image2" || fmt.ends_with("_pipe")) {
             if fmt == "gif" {
                 die(format!(
-                    "--image {img} is a GIF, and --image reads a still image through the image demuxers, which do not open GIF: convert it to PNG first (`look.py FILE --at 0 -o still.png` writes its first frame)"
+                    "--image {img} is a GIF, and --image reads a still image through the image demuxers, which do not open GIF: convert it to PNG first (`ffmpeg-skill look FILE --at 0 -o still.png` writes its first frame)"
                 ));
             }
             let length = plate_meta["duration"]
@@ -456,7 +456,7 @@ pub fn main() {
                     "--image {img} is not a still image: it is a {} file{length}, and --image is read as one picture",
                     if kind.is_empty() { "media" } else { kind }
                 ),
-                "`look.py FILE --at T` writes one frame of a video as a PNG",
+                "`ffmpeg-skill look FILE --at T` writes one frame of a video as a PNG",
             );
         }
         if background != "black" {
@@ -590,7 +590,7 @@ pub fn main() {
             "input",
             "output_extension_audio_only",
             format!(
-                "{output}: waveform.py writes a video, and {out_ext} holds sound only; name a video file (.mp4, .mov, .mkv)"
+                "{output}: ffmpeg-skill waveform writes a video, and {out_ext} holds sound only; name a video file (.mp4, .mov, .mkv)"
             ),
             None,
             json!({"output": output, "extension": out_ext, "encoders": []}),

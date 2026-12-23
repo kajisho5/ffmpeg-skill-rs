@@ -301,7 +301,8 @@ impl Cache {
             .into_iter()
             .filter(|a| a != "--dry-run")
             .collect();
-        let mut payload = json!({"stage": stage, "tool": script, "args": args, "inputs": hashed,
+        // the tool as 4.x writes it in a key, so the comparison with it can share a cache
+        let mut payload = json!({"stage": stage, "tool": format!("{script}.py"), "args": args, "inputs": hashed,
             "child": child, "codec": null, "ext": crate::py::path_suffix(dest),
             "hw": [false, self.no_hw], "ffmpeg": self.ffmpeg,
             "skill": SKILL_VERSION, "contract": CONTRACT_VERSION});

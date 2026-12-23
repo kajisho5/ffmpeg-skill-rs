@@ -18,7 +18,7 @@ use senses::letters::Letters;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAGE: &str = include_str!("page.html");
 
@@ -175,9 +175,7 @@ fn film(src: &Source) -> String {
         "+faststart",
         &out,
     ];
-    let ran = std::process::Command::new(ffskill::runner::require_tool("ffmpeg"))
-        .args(args)
-        .output();
+    let ran = ffskill::runner::ffmpeg_command(&args).output();
     let text = match ran {
         Ok(o) if o.status.success() => std::fs::read(&out).map(|b| base64(&b)).unwrap_or_default(),
         _ => String::new(),
@@ -259,6 +257,8 @@ struct Session {
     copies: Mutex<Vec<Copy>>,
     work: String,
     made: Mutex<Vec<String>>,
+    /// Since when no page is open: a closed tab says so, and one that is only loaded again is back at once.
+    alone: Mutex<Option<Instant>>,
 }
 
 impl Session {
@@ -537,18 +537,8 @@ impl Session {
         let me = Arc::clone(self);
         std::thread::spawn(move || {
             let out = format!("{}/copy{i}.{kind}", me.work);
-            let mut c = std::process::Command::new(ffskill::runner::require_tool("ffmpeg"));
-            c.args([
-                "-v", "error", "-nostdin", "-y", "-i", &of, "-map", "0:V:0", "-map", "0:a:0?",
-            ]);
-            c.args([
-                "-vf",
-                "scale=w='min(iw,960)':h=-2:flags=fast_bilinear,format=yuv420p",
-                "-g",
-                "24",
-            ]);
-            if kind == "webm" {
-                c.args([
+            let film: &[&str] = if kind == "webm" {
+                &[
                     "-c:v",
                     "libvpx",
                     "-deadline",
@@ -561,9 +551,9 @@ impl Session {
                     "libopus",
                     "-ac",
                     "2",
-                ]);
+                ]
             } else {
-                c.args([
+                &[
                     "-c:v",
                     "libx264",
                     "-preset",
@@ -576,10 +566,17 @@ impl Session {
                     "128k",
                     "-ac",
                     "2",
-                ]);
-                c.args(["-movflags", "+faststart"]);
-            }
-            let made = match c.arg(&out).output() {
+                    "-movflags",
+                    "+faststart",
+                ]
+            };
+            let small = "scale=w='min(iw,960)':h=-2:flags=fast_bilinear,format=yuv420p";
+            let args = [
+                "-v", "error", "-nostdin", "-y", "-i", &of, "-map", "0:V:0", "-map", "0:a:0?",
+                "-vf", small, "-g", "24",
+            ];
+            let args = [&args[..], film, &[&out]].concat();
+            let made = match ffskill::runner::ffmpeg_command(&args).output() {
                 Ok(o) if o.status.success() => Ok(out),
                 Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
                 Err(e) => Err(e.to_string()),
@@ -603,7 +600,14 @@ impl Session {
                 json!({"status": "completed", "output": made, "edit": edit})
             ),
             (_, Some(m)) => println!("{m}"),
-            _ => eprintln!("nothing was made"),
+            _ => {
+                eprintln!("nothing was made");
+                if edit.as_object().is_some_and(|e| !e.is_empty()) {
+                    let q = ffskill::py::shell_quote;
+                    let (file, edit) = (q(&self.src.path), q(&edit.to_string()));
+                    eprintln!("what was changed: ffmpeg-skill make short {file} --edit {edit}");
+                }
+            }
         }
         ffskill::state::remove_temp_dirs();
         std::process::exit(0);
@@ -626,6 +630,7 @@ impl Session {
             Answer::Json(r.unwrap_or_else(|e| json!({"error": e})).to_string())
         };
         let made = || held(&self.made).last().cloned();
+        *held(&self.alone) = (asked.path == "/bye").then(Instant::now);
         match (asked.method.as_str(), asked.path.as_str()) {
             ("GET", "/") => Answer::Page(html(&json!({"live": true}), "")),
             ("GET", "/state") => Answer::Json(self.state().to_string()),
@@ -652,6 +657,7 @@ impl Session {
             ("POST", "/make") => or_error(self.make(&asked.body)),
             ("POST", "/save") => or_error(self.save(&asked.body)),
             ("POST", "/copy") => or_error(self.copy(&asked.body)),
+            ("POST", "/bye" | "/here") => Answer::Json("{}".into()),
             ("POST", "/done") => {
                 let me = Arc::clone(self);
                 std::thread::spawn(move || {
@@ -762,11 +768,7 @@ pub fn main() {
         }
     };
     if let Some(f) = text("edit") {
-        let read = std::fs::read(&f).map_err(|e| e.to_string());
-        e = read
-            .and_then(|t| serde_json::from_slice::<Value>(&t).map_err(|e| e.to_string()))
-            .and_then(|v| Edit::from_json(&v))
-            .unwrap_or_else(|e| die(format!("--edit {f}: {e}")));
+        e = super::edit_in(&f);
     }
     let src = Source::open(&input);
     let port = a.int("port").unwrap_or(0).clamp(0, 65535) as u16;
@@ -797,6 +799,7 @@ pub fn main() {
         copies: Mutex::new(vec![]),
         work: ffskill::runner::make_temp_dir("review-"),
         made: Mutex::new(vec![]),
+        alone: Mutex::new(None),
     });
     let address = server.address();
     let opened = !a.flag("no_open") && show(&address);
@@ -808,7 +811,7 @@ pub fn main() {
     } else {
         println!("{address}");
         eprintln!(
-            "the review page is {} (only this machine can reach it); Ctrl-C ends it",
+            "the review page is {} (only this machine can reach it); closing it ends this",
             if opened {
                 "open in your browser"
             } else {
@@ -822,7 +825,8 @@ pub fn main() {
     signals::install();
     let me = Arc::clone(&session);
     std::thread::spawn(move || {
-        while signals::pending() == 0 {
+        let closed = || held(&me.alone).is_some_and(|t| t.elapsed() > Duration::from_secs(4));
+        while signals::pending() == 0 && !closed() {
             std::thread::sleep(Duration::from_millis(150));
         }
         me.end();

@@ -18,7 +18,7 @@ fn overview() -> String {
          ffmpeg-skill look in.mp4\n    \
          one picture that shows what is in a video\n\n\
          `ffmpeg-skill edit --help` lists what edit can change. For one thing in every detail there is a\n\
-         tool, each with its own --help:\n",
+         tool, each with its own --help; `ffmpeg-skill tools` says what each is for:\n",
     );
     let width = TOOLS.iter().map(|(n, _)| n.len()).max().unwrap_or(0) + 2;
     for row in TOOLS.chunks(76 / width) {
@@ -28,7 +28,28 @@ fn overview() -> String {
     out.trim_end().to_string()
 }
 
+/// `ffmpeg-skill tools`: every tool, and what it is for.
+fn tools() {
+    for (name, _) in TOOLS {
+        println!("{name:14}{}", ffskill::usage::about(name));
+    }
+}
+
+/// Whoever reads the answer may have read enough (`| head -1`): that ends the program, quietly.
+fn end_with_the_reader() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        let said = why.payload_as_str().unwrap_or("");
+        if said.starts_with("failed printing to std") {
+            let gone = ["(os error 32)", "(os error 109)", "(os error 232)"];
+            exit(i32::from(!gone.iter().any(|c| said.contains(c))));
+        }
+        usual(why);
+    }));
+}
+
 fn main() {
+    end_with_the_reader();
     let mut words = vec![];
     for (i, w) in std::env::args_os().enumerate() {
         match w.into_string() {
@@ -65,12 +86,17 @@ fn main() {
         println!("{}", overview());
         return;
     }
+    if matches!(name.as_str(), "-V" | "--version" | "version") {
+        println!("ffmpeg-skill {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let own = |n: &str| match n {
         "edit" => Some(edit::main as fn()),
         "make" => Some(make::main as fn()),
         "review" => Some(make::page::main as fn()),
         "setup" => Some(setup::setup as fn()),
         "doctor" => Some(setup::doctor as fn()),
+        "tools" => Some(tools as fn()),
         _ => None,
     };
     // `ffmpeg-skill trim in.mp4 ...`: a wish said as a verb
@@ -87,7 +113,7 @@ fn main() {
             &TOOLS
                 .iter()
                 .map(|(n, _)| *n)
-                .chain(["edit", "make", "review", "setup", "doctor"])
+                .chain(["edit", "make", "review", "setup", "doctor", "tools"])
                 .collect::<Vec<_>>(),
         );
         eprintln!(

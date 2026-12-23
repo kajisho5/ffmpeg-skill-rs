@@ -168,7 +168,7 @@ fn options() -> Vec<Opt> {
             &["--audio-stream"],
             "audio_stream",
             Ty::Int,
-            "which audio stream of the input to keep, 0-based in file order (probe.py lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did",
+            "which audio stream of the input to keep, 0-based in file order (ffmpeg-skill probe lists them under audio_streams) -- matters on a multi-track input (dubbed languages, M&E stems); default 0, the first track, same as leaving it unset always did",
             Val::Int(0),
         ),
         opt(&["--srt"], "srt", Ty::Append, "", Val::None),
@@ -726,7 +726,7 @@ fn refuse_not_a_cue_file(path: &str, lines: &[&str]) {
     let input = |m: String| -> ! { die_with("input", m, DieOpts::default()) };
     if head.to_uppercase().starts_with("WEBVTT") {
         input(format!(
-            "--text: {path} is a WebVTT subtitle file (it starts with {}); pass it as --srt, which reads WebVTT (render.py: --srt, not --cues). {cue_shape}",
+            "--text: {path} is a WebVTT subtitle file (it starts with {}); pass it as --srt, which reads WebVTT (render: --srt, not --cues). {cue_shape}",
             repr(&head20)
         ));
     }
@@ -735,7 +735,7 @@ fn refuse_not_a_cue_file(path: &str, lines: &[&str]) {
         || head.starts_with("Dialogue:")
     {
         input(format!(
-            "--text: {path} is an ASS/SSA subtitle file (it starts with {}); pass it as --ass, which burns it with the styles inside it (in a render.py project, the captions stage's \"ass\" key). {cue_shape}",
+            "--text: {path} is an ASS/SSA subtitle file (it starts with {}); pass it as --ass, which burns it with the styles inside it (in a render project, the captions stage's \"ass\" key). {cue_shape}",
             repr(&head20)
         ));
     }
@@ -748,7 +748,7 @@ fn refuse_not_a_cue_file(path: &str, lines: &[&str]) {
         };
         if is_doc {
             input(format!(
-                "--text: {path} is a JSON document, not a cue file. {cue_shape}. A whisper JSON is a transcript: caption.py --transcribe writes the cues from the audio"
+                "--text: {path} is a JSON document, not a cue file. {cue_shape}. A whisper JSON is a transcript: ffmpeg-skill caption --transcribe writes the cues from the audio"
             ));
         }
     }
@@ -771,13 +771,13 @@ fn parse_text_cues(
         let n = n + 1;
         if timing_line(raw, true) && !timing_line(raw, false) {
             input(format!(
-                "--text: {path} is a subtitle file, not a cue file (line {n} is a timing line with no text: '{}'); pass it as --srt (render.py: --srt, not --cues)",
+                "--text: {path} is a subtitle file, not a cue file (line {n} is a timing line with no text: '{}'); pass it as --srt (render: --srt, not --cues)",
                 pystrip(raw)
             ));
         }
         if timing_line(raw, false) {
             input(format!(
-                "--text: {path} is an SRT file (line {n} is a timing line with no text: '{}'); pass it as --srt (render.py: --srt, not --cues)",
+                "--text: {path} is an SRT file (line {n} is a timing line with no text: '{}'); pass it as --srt (render: --srt, not --cues)",
                 pystrip(raw)
             ));
         }
@@ -2167,7 +2167,10 @@ pub fn main() {
         None if has_brand => match bcap.get("position") {
             None => "bottom".into(),
             Some(Value::String(p)) if POSITIONS.contains(&p.as_str()) => p.clone(),
-            Some(_) => not_ported(TOOL, "a brand caption position caption.py does not know"),
+            Some(_) => not_ported(
+                TOOL,
+                "a brand caption position ffmpeg-skill caption does not know",
+            ),
         },
         None => "bottom".into(),
     };
@@ -2510,7 +2513,7 @@ pub fn main() {
     if !srt_tracks.is_empty() && !mux && srt_tracks.len() > 1 {
         die_with(
             "input",
-            "burning renders pixels; only one language can be in the picture -- burn one and mux the rest (caption.py OUT --mode mux --srt en.srt:en --srt ja.srt:ja)",
+            "burning renders pixels; only one language can be in the picture -- burn one and mux the rest (ffmpeg-skill caption OUT --mode mux --srt en.srt:en --srt ja.srt:ja)",
             DieOpts::default(),
         );
     }
@@ -2865,7 +2868,7 @@ pub fn main() {
                         bad.join(" and ")
                     ),
                     DieOpts {
-                        hint: Some("write .mkv (any codec) or .mp4 instead, or re-encode first with export.py".into()),
+                        hint: Some("write .mkv (any codec) or .mp4 instead, or re-encode first with ffmpeg-skill export".into()),
                         ..Default::default()
                     },
                 );
