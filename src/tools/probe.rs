@@ -92,6 +92,7 @@ fn parse_args() -> Args {
 /// probe.py's probe(): the shared probe, a pending input's stub published as "not measured".
 fn probe(path: &str) -> Value {
     let mut r = crate::probe::probe(path, crate::probe::Role::Input);
+    crate::probe::advise_if_interlaced(path, &r);
     if r["dry_run"] == true {
         for key in [
             "duration",

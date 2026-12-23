@@ -191,6 +191,8 @@ WRITE_FIXTURES = [
     ("alpha.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -f lavfi -i sine=d=1 -vf \"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='min(255,X+N*10)'\" "
                   "-c:v qtrle -pix_fmt argb -c:a pcm_s16le -shortest"),
     ("alphavp9.webm", "-i alpha.mov -c:v libvpx-vp9 -pix_fmt yuva420p -deadline realtime -cpu-used 8 -an"),
+    ("ntsc.mp4", "-f lavfi -i testsrc2=s=160x120:r=30000/1001:d=1 -f lavfi -i sine=d=1 -c:v libx264 -preset veryfast "
+                 "-pix_fmt yuv420p -c:a aac -shortest"),
     ("long.mp4", "-f lavfi -i testsrc2=s=64x36:r=5:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                  "-c:a aac -shortest"),
     ("stereo.wav", "-f lavfi -i sine=f=440:d=2 -f lavfi -i sine=f=660:d=2 -filter_complex amerge=inputs=2 -c:a pcm_s16le"),
@@ -4388,6 +4390,37 @@ GRID_CASES += [("subtitles of an input, lost", ["@subs.mp4", "@sdr.mp4", "-o", "
 MULTICAM_CASES += [("subtitles of a camera, lost", ["@camA.mp4", "@camB.mp4", "WRITE:s.srt=1\n00:00:00,000 --> 00:00:01,000\nhi\n",
                                                    "-o", "OUT.mp4", "--auto", "1"])]
 SYNC_CASES += [("--trim-second, subtitles", ["@sdr.mp4", "@subs.mp4", "--trim-second", "-o", "OUT.mp4"])]
+
+
+# an odd frame in a -filter_complex and for x265, an interlaced source encoded as it is, the output
+# names now probed, a clamped CRF on the HDR default line, and the source's own rate kept exact
+TOOL_WRITE_CASES["freeze"] += [("an odd frame in a filter graph", ["@odd.mkv", "-o", "OUT.mp4", "--at", "0.4", "--duration", "0.4"])]
+OVERLAY_CASES += [("an odd frame under an image", ["@odd.mkv", "@rgba.png", "--image", "rgba.png", "-o", "OUT.mp4"])]
+LOOP_CASES += [("an odd frame crossfaded", ["@odda.mkv", "-o", "OUT.mp4", "--crossfade", "0.2", "--times", "2"])]
+CUT_CASES += [("an odd frame, several ranges", ["@odda.mkv", "-o", "OUT.mp4", "--segments", "0-0.3,0.5-0.8", "--accurate"])]
+TOOL_WRITE_CASES["denoise"] += [
+    ("an odd frame with --codec hevc", ["@odd.mkv", "-o", "OUT.mp4", "--codec", "hevc", "NONDET"]),
+    ("an odd frame with --codec av1", ["@odd.mkv", "-o", "OUT.mp4", "--codec", "av1", "NONDET"]),
+    ("an interlaced source", ["@interlaced.mp4", "-o", "OUT.mp4"]),
+    ("an interlaced source, a dry run", ["@interlaced.mp4", "-o", "OUT.mp4", "--dry-run"]),
+    ("an HDR source at --quality 50", ["@hdr.mp4", "-o", "OUT.mp4", "--quality", "50", "NONDET"]),
+    ("-o .flv", ["@sdr.mp4", "-o", "OUT.flv"]),
+    ("-o .mpg", ["@sdr.mp4", "-o", "OUT.mpg"]),
+]
+TOOL_WRITE_CASES["speedramp"] += [("a 30000/1001 source", ["@ntsc.mp4", "-o", "OUT.mp4", "--segment", "0-1:0.5"]),
+                                  ("a last segment short of the end", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:2"])]
+TOOL_WRITE_CASES["deinterlace"] += [("--mode field on 30000/1001", ["@ntsc.mp4", "-o", "OUT.mp4", "--mode", "field"])]
+FIT_CASES += [("--smooth blend on 30000/1001", ["@ntsc.mp4", "-o", "OUT.mp4", "--duration", "2", "--smooth", "blend"]),
+              ("--smooth interpolate to 30000/1001", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "3", "--smooth",
+                                                      "interpolate", "--fps", "30000/1001"])]
+MULTICAM_CASES += [("--fps 30000/1001", ["@camA.mp4", "@camB.mp4", "-o", "OUT.mp4", "--auto", "2", "--fps", "30000/1001"])]
+GRAPHICS_CASES += [("a layer on a 30000/1001 source", ["@ntsc.mp4", "-o", "OUT.mp4", "--template", "title", "--text", "Hi"])]
+WAVEFORM_CASES += [
+    ("--fps 30000/1001", ["@tone.wav", "-o", "OUT.mp4", "--fps", "30000/1001", "--width", "320", "--height", "180"]),
+    ("--at with --platform", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--platform", "tiktok"]),
+    ("--at with --style and --on-silent", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--style", "spectrum", "--on-silent", "fail"]),
+    ("--at with --fps and --opacity", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--fps", "30", "--opacity", "0.5"]),
+]
 
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):

@@ -1767,7 +1767,11 @@ pub fn main() {
             "the source has {} audio tracks ({}); this cut kept {out_audio_n} ({}) and left {dropped_audio} out (cut writes one audio track, the first, on a stream copy as on a re-encode)",
             src_audio.len(),
             crate::probe::track_layouts(&meta["audio_streams"]),
-            crate::probe::track_layouts(if st().dry_run { &first_audio } else { &result["audio_streams"] })
+            crate::probe::track_layouts(if st().dry_run {
+                &first_audio
+            } else {
+                &result["audio_streams"]
+            })
         );
         warn(
             &msg,

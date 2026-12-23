@@ -8,6 +8,7 @@
 //! runner::refuse_env.
 
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
+use crate::decision::source_rate;
 use crate::decision::{
     X264_PRESETS, aac_args, cfr_args, default_output, fmt_secs, video_args, with_cfr,
 };
@@ -88,11 +89,7 @@ pub fn main() {
         if a.flag("only_interlaced") { 1 } else { 0 }
     );
     let rate_args: Vec<String> = if mode == "field" {
-        let src_fps = meta["video"]["fps"]
-            .as_f64()
-            .filter(|f| *f != 0.0)
-            .unwrap_or(30.0);
-        let r = g(src_fps * 2.0);
+        let r = source_rate(&meta, 2).text;
         vf += &format!(",fps={r}");
         vec!["-fps_mode".into(), "cfr".into(), "-r".into(), r]
     } else {

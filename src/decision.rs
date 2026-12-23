@@ -327,27 +327,6 @@ fn x265_hdr_params(v: &Value) -> String {
     }
 }
 
-fn x265_hdr_default(v: &Value, crf: i64, preset: &str) -> Vec<String> {
-    refuse_vt_in_place_of("libx265");
-    let mut a: Vec<String> = vec![
-        "-c:v".into(),
-        "libx265".into(),
-        "-preset".into(),
-        preset.into(),
-        "-crf".into(),
-        (crf + 2).min(51).to_string(),
-        "-pix_fmt".into(),
-        "yuv420p10le".into(),
-        "-tag:v".into(),
-        "hvc1".into(),
-        "-x265-params".into(),
-        x265_hdr_params(v),
-    ];
-    a.extend(hdr_tag_args(v));
-    a.extend(["-movflags".into(), "+faststart".into()]);
-    a
-}
-
 fn clamped_crf(encoder: &str, value: i64, top: i64, requested: i64) -> i64 {
     if value <= top {
         return value;
@@ -613,7 +592,7 @@ pub fn video_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     } else if !truthy(&v["bt2020_or_hdr"]) {
         x264_raw(crf, preset)
     } else {
-        x265_hdr_default(v, crf, preset)
+        encoder_args("hevc", crf, preset, meta)
     };
     line.extend(fix);
     line
@@ -1045,6 +1024,40 @@ pub fn rate_text(fps: Option<&Rate>, default: f64) -> String {
         Some(r) => r.text.clone(),
         None => g(default),
     }
+}
+
+/// The source's own rate (`times` it) with its exact text: probe()'s `fps` is 29.97 for 30000/1001,
+/// which a filter and -r read back as 2997/100. A variable-rate source has an average only.
+pub fn source_rate(meta: &Value, times: i128) -> Rate {
+    let v = video(meta);
+    let fps = v["fps"].as_f64().filter(|f| *f != 0.0).unwrap_or(30.0);
+    let keys: &[&str] = if truthy(&v["variable_frame_rate_suspected"]) {
+        &[]
+    } else {
+        &["r_frame_rate", "avg_frame_rate"]
+    };
+    for key in keys {
+        let Some((n, d)) = v[*key].as_str().and_then(|t| t.split_once('/')) else {
+            continue;
+        };
+        let (Ok(n), Ok(d)) = (n.parse::<i128>(), d.parse::<i128>()) else {
+            continue;
+        };
+        if d == 0 || (n as f64 / d as f64 - fps).abs() >= 0.001 {
+            continue;
+        }
+        let gg = gcd(n * times, d).max(1);
+        let (n, d) = (n * times / gg, d / gg);
+        let text = if d == 1 {
+            n.to_string()
+        } else {
+            format!("{n}/{d}")
+        };
+        if let Ok(rate) = fps_value(&text) {
+            return rate;
+        }
+    }
+    fps_value(&g(fps * times as f64)).expect("a source's rate")
 }
 
 /// Why parse_time() could not read a time: a SMPTE time with no rate, or anything else.
@@ -1966,7 +1979,7 @@ pub fn video_args_mixed(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     if !truthy(&v["bt2020_or_hdr"]) {
         x264_raw(crf, preset)
     } else {
-        x265_hdr_default(v, crf, preset)
+        encoder_args("hevc", crf, preset, meta)
     }
 }
 

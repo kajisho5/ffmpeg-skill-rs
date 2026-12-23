@@ -576,11 +576,7 @@ pub fn main() {
     if st().json {
         match &output {
             Some(o) => {
-                let seen = if trim_second {
-                    &sources[0]
-                } else {
-                    &reference
-                };
+                let seen = if trim_second { &sources[0] } else { &reference };
                 result.push(("picture_from".into(), json!([seen])));
                 emit(o, result)
             }

@@ -135,10 +135,9 @@ pub fn teach(
         let taken = !tools.is_empty() || shared_naming(flag);
         let one: Vec<&String> = near.iter().chain(said.iter()).collect();
         let near_refs: Vec<&str> = near.iter().map(String::as_str).collect();
-        let answer = (one.len() == 1
-            && !taken
-            && !close_matches(flag, &near_refs, 1, 0.85).is_empty())
-        .then(|| one[0].clone());
+        let answer =
+            (one.len() == 1 && !taken && !close_matches(flag, &near_refs, 1, 0.85).is_empty())
+                .then(|| one[0].clone());
         fix.push((flag.to_string(), answer));
     }
     if let Some((value, list)) = message

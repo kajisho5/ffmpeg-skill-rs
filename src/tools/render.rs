@@ -2322,7 +2322,10 @@ fn render(
 
     run.source = project_source(proj, rel);
     if !truthy(&proj["audiogram"]) {
-        run.clips = items(&proj["clips"]).iter().map(|c| rel(&c["src"])).collect();
+        run.clips = items(&proj["clips"])
+            .iter()
+            .map(|c| rel(&c["src"]))
+            .collect();
     }
     run.cache.no_hw = a.flag("no_hw");
     if let Some(dir) = val(a, "cache") {

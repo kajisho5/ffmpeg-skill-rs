@@ -19,6 +19,7 @@ use crate::args::{
     Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread, usage_error,
 };
 use crate::color::validate_color;
+use crate::decision::source_rate;
 use crate::decision::{
     X264_PRESETS, aac_args, atempo_chain, cfr_args, default_output, delivered_rate,
     escape_filter_path, exact_rate, fmt_secs, frame_durations, frame_rate, grid_at_or_after,
@@ -34,8 +35,8 @@ use crate::fitting::{
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr, round_int};
 use crate::runner::{
-    absent_word, ffmpeg_base, ffprobe_quiet, refuse_env, refuse_output_is_input, require_tool,
-    run_ffmpeg, run_keeping_subtitles_relabel, run_quiet, with_mapped_chapters,
+    absent_word, ffmpeg_base, refuse_env, refuse_output_is_input, require_tool, run_ffmpeg,
+    run_keeping_subtitles_relabel, run_quiet, with_mapped_chapters,
 };
 use crate::state::{die, info, not_ported, note, refuse, st, warn};
 use crate::{py_float, round_to};
@@ -975,29 +976,6 @@ fn crop_path_commands(points: &[(f64, i64, i64, bool)], interp: &str) -> String 
     lines.join("\n") + "\n"
 }
 
-/// probe(..., advise_deinterlace=True)'s note: the first picture marked interlaced.
-fn advise_deinterlace(path: &str) {
-    let Some(out) = ffprobe_quiet(&[
-        "-v",
-        "error",
-        "-select_streams",
-        "V:0",
-        "-show_entries",
-        "stream=field_order",
-        "-of",
-        "csv=p=0",
-        path,
-    ]) else {
-        return;
-    };
-    let fo = out.stdout.lines().next().unwrap_or("").trim().to_string();
-    if ["tt", "bb", "tb", "bt"].contains(&fo.as_str()) {
-        note(
-            "Input video is marked interlaced. For progressive editing, run ffmpeg-skill deinterlace first.",
-        );
-    }
-}
-
 pub fn main() {
     refuse_env(TOOL);
     let opts = options();
@@ -1198,9 +1176,6 @@ pub fn main() {
     }
 
     let meta = probe(&input, Role::Input);
-    if truthy(&meta["video"]) && !truthy(&meta["dry_run"]) {
-        advise_deinterlace(&input);
-    }
     if !truthy(&meta["video"]) {
         die("input has no video stream");
     }
@@ -1341,15 +1316,13 @@ pub fn main() {
                 if factor < 1.0 && smooth == "interpolate" {
                     let r = fps
                         .as_ref()
-                        .map(|r| r.value)
-                        .filter(|r| *r != 0.0)
-                        .unwrap_or(src_fps);
+                        .filter(|r| r.value != 0.0)
+                        .map_or_else(|| source_rate(&meta, 1).text, |r| r.text.clone());
                     vf.push(format!(
-                        "minterpolate=fps={}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1",
-                        g(r)
+                        "minterpolate=fps={r}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
                     ));
                 } else if factor < 1.0 && smooth == "blend" {
-                    vf.push(format!("fps={}", g(src_fps)));
+                    vf.push(format!("fps={}", source_rate(&meta, 1).text));
                     vf.push("tblend=all_mode=average".into());
                 } else if fps.is_none() {
                     let fr = frame_rate(&meta);

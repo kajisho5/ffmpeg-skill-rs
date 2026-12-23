@@ -23,6 +23,7 @@ use crate::args::{
 use crate::brand::{brand_caption_style, color_hex, load_brand, py_int};
 use crate::captions::{ass_color, ass_escape, splitext_root};
 use crate::color::{drawn_chain_full, draws_chroma, rgb_chain_to_bt709};
+use crate::decision::source_rate;
 use crate::decision::{
     X264_PRESETS, cfr_args, cfr_at_input, default_output, escape_filter_path, fmt_secs,
     overlay_format, time_arg, truthy, video_args, windowed_overlay_x, with_cfr,
@@ -596,7 +597,6 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         ));
     }
     let _ = margin;
-    let fps = v["fps"].as_f64().filter(|f| *f != 0.0);
     let fps_arg = v["fps"].as_f64();
     let start_s = a.str("start").filter(|s| !s.is_empty());
     let end_s = a.str("end").filter(|s| !s.is_empty());
@@ -634,7 +634,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         window_expr_checked(Some(s), Some(e), &meta, false)
     );
     let base = w.min(h) as f64 * scale;
-    let rate = g(fps.unwrap_or(30.0));
+    let rate = source_rate(&meta, 1).text;
     let mut filters: Vec<String> = vec![];
     let mut boxes: Vec<Boxed> = vec![];
     let mut layers: Vec<(String, String)> = vec![];

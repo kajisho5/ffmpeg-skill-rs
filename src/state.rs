@@ -45,6 +45,9 @@ pub struct State {
     pub audio_inputs: HashSet<String>,
     /// real path -> what probe() read off it besides picture and sound (emit's source_carry)
     pub carry: HashMap<String, Value>,
+    /// (real path, what is said of it) for each input marked interlaced, until a command that
+    /// encodes its picture says it
+    pub interlaced_inputs: Vec<(String, String)>,
     /// (real path, inode, size, mtime_ns) -> ffprobe's JSON for it
     pub probe_reads: HashMap<(String, u64, u64, i128), String>,
     pub duration_hint: Option<f64>,
@@ -114,6 +117,7 @@ impl Default for State {
             video_inputs: HashSet::new(),
             audio_inputs: HashSet::new(),
             carry: HashMap::new(),
+            interlaced_inputs: vec![],
             probe_reads: HashMap::new(),
             duration_hint: None,
             expected_timecode: None,

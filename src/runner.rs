@@ -18,7 +18,7 @@ pub use crate::os::{
 };
 use crate::py::{cmdline, g, repr, round_int};
 use crate::state::{
-    DieOpts, PROBE_TIMEOUT, die, die_with, info, not_ported, record_fallback, refuse, st,
+    DieOpts, PROBE_TIMEOUT, die, die_with, info, not_ported, note, record_fallback, refuse, st,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -1299,8 +1299,7 @@ fn an_input_has(cmd: &[String], kind: &str) -> bool {
         .to_vec();
         args.extend(input_format_args(&path));
         args.push(file_arg(&path));
-        let exe = which("ffprobe").unwrap_or_else(|| "ffprobe".into());
-        let mut full = vec![exe];
+        let mut full = vec![require_tool("ffprobe")];
         full.extend(args);
         let full = guard_input_protocols(full);
         let limit = probe_limit();
@@ -1978,16 +1977,68 @@ pub fn fail(cmd: &[String], returncode: i64, stderr: &str, diagnostic: Option<St
     die_with("ffmpeg", format!("command {head}: {what}\n{tail}"), opts)
 }
 
-/// The odd-size retry: the same command with an even scale at the end of its -vf.
+const EVEN: &str = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+
+/// An odd-sized frame refused for a 4:2:0 line, in x264's, x265's and SVT-AV1's words.
+fn odd_frame(stderr: &str) -> bool {
+    [
+        "not divisible by 2",
+        "integer multiple of the specified chroma subsampling",
+        "must be even for YUV_420",
+    ]
+    .iter()
+    .any(|w| stderr.contains(w))
+}
+
+/// Each `[K:v]` (`[K:V]`, `[K:v:0]`) of `graph` for a K in `inputs`: where it starts and ends.
+fn picture_reads(graph: &str, inputs: &[usize]) -> Vec<(usize, usize)> {
+    graph
+        .match_indices('[')
+        .filter_map(|(at, _)| {
+            let rest = &graph[at + 1..];
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let k = &rest[..digits];
+            if !inputs.iter().any(|i| i.to_string() == k) {
+                return None;
+            }
+            let tail = rest[digits..]
+                .strip_prefix(":v")
+                .or_else(|| rest[digits..].strip_prefix(":V"))?;
+            let tail = tail.strip_prefix(":0").unwrap_or(tail);
+            let after = tail.strip_prefix(']')?;
+            Some((at, graph.len() - after.len()))
+        })
+        .collect()
+}
+
+/// The odd-size retry: the same command with an even scale at the end of its -vf; in a
+/// -filter_complex, on each read of the first input's picture, the source the tools' graphs keep the
+/// size of, through every input that opens that file (a cut opens it once per range).
 fn odd_dimension_retry(cmd: &[String], stderr: &str) -> Option<Vec<String>> {
-    const EVEN: &str = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
-    if !stderr.contains("not divisible by 2") || cmd.iter().any(|a| a.contains(EVEN)) {
-        return None;
-    }
-    if cmd.contains(&"-filter_complex".to_string()) {
+    if !odd_frame(stderr) || cmd.iter().any(|a| a.contains(EVEN)) {
         return None;
     }
     let mut new = cmd.to_vec();
+    if let Some(i) = new.iter().position(|a| a == "-filter_complex") {
+        let paths = inputs_of(cmd);
+        let same: Vec<usize> = (0..paths.len()).filter(|k| paths[*k] == paths[0]).collect();
+        let graph = new[i + 1].clone();
+        let reads = picture_reads(&graph, &same);
+        if reads.is_empty() {
+            return None;
+        }
+        let mut even = String::new();
+        let mut rest = String::new();
+        let mut done = 0;
+        for (k, (from, to)) in reads.iter().enumerate() {
+            even.push_str(&format!("{}{EVEN}[even{k}];", &graph[*from..*to]));
+            rest.push_str(&format!("{}[even{k}]", &graph[done..*from]));
+            done = *to;
+        }
+        rest.push_str(&graph[done..]);
+        new[i + 1] = even + &rest;
+        return Some(new);
+    }
     if let Some(i) = new.iter().position(|a| a == "-vf") {
         new[i + 1] = format!("{},{EVEN}", new[i + 1]);
         return Some(new);
@@ -2298,6 +2349,91 @@ fn record_media_write(cmd: &[String], output: &str) {
     }
 }
 
+/// The filters that take a picture's two fields apart.
+const DEINTERLACERS: [&str; 6] = ["yadif", "bwdif", "w3fdif", "estdif", "nnedi", "kerndeint"];
+
+/// Notes each input marked interlaced whose picture this command encodes as whole frames, once and
+/// by name. Judged from the command, so it holds for every tool that encodes and for a dry run.
+/// Nothing is said of a stream copy or an FFV1 encode, which keep the fields, of a measurement,
+/// which writes no picture, or of a graph that deinterlaces.
+fn note_interlaced_sources(cmd: &[String]) {
+    if st().interlaced_inputs.is_empty() {
+        return;
+    }
+    let encoder = cmd
+        .windows(2)
+        .rev()
+        .find(|w| ["-c:v", "-vcodec", "-codec:v"].contains(&w[0].as_str()))
+        .map(|w| w[1].as_str())
+        .or_else(|| {
+            cmd.last()
+                .is_some_and(|o| o.to_lowercase().ends_with(".gif"))
+                .then_some("gif")
+        });
+    if matches!(encoder, None | Some("copy" | "ffv1")) {
+        return;
+    }
+    const GRAPH_OPTIONS: [&str; 6] = [
+        "-vf",
+        "-af",
+        "-filter:v",
+        "-filter:a",
+        "-filter_complex",
+        "-lavfi",
+    ];
+    let graph = cmd
+        .windows(2)
+        .filter(|w| GRAPH_OPTIONS.contains(&w[0].as_str()))
+        .map(|w| w[1].as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+    if graph_filter_names(&graph)
+        .iter()
+        .any(|n| DEINTERLACERS.contains(&n.as_str()))
+    {
+        return;
+    }
+    let maps: Vec<String> = output_opts(cmd)
+        .windows(2)
+        .filter(|w| w[0] == "-map")
+        .map(|w| w[1].clone())
+        .collect();
+    let selected = !maps.is_empty() || cmd.iter().any(|t| t == "-filter_complex" || t == "-lavfi");
+    // a list for the concat demuxer names the probed files itself, and a file this run wrote holds
+    // the picture of the ones it probed
+    let listed = cmd.windows(2).any(|w| w[0] == "-f" && w[1] == "concat");
+    for (n, path) in inputs_of(cmd).iter().enumerate() {
+        let mapped = maps.iter().any(|m| {
+            m.strip_prefix(&n.to_string()).is_some_and(|rest| {
+                rest.starts_with(":v") || rest.starts_with(":V") || rest.is_empty() || rest == "?"
+            })
+        });
+        let read = graph.contains(&format!("[{n}:v")) || graph.contains(&format!("[{n}:V"));
+        if !(read || mapped || (n == 0 && !selected)) {
+            continue;
+        }
+        let real = realpath(path);
+        let mut said: Vec<String> = vec![];
+        {
+            let mut s = st();
+            let keys: Vec<String> = if listed || s.written.contains(&real) {
+                s.interlaced_inputs.iter().map(|(p, _)| p.clone()).collect()
+            } else {
+                vec![real.clone()]
+            };
+            for key in keys {
+                if let Some(i) = s.interlaced_inputs.iter().position(|(p, _)| *p == key) {
+                    let (_, words) = s.interlaced_inputs.remove(i);
+                    if !s.written.contains(&key) {
+                        said.push(words);
+                    }
+                }
+            }
+        }
+        said.into_iter().for_each(note);
+    }
+}
+
 /// ffmpeg-skill's run() for an ffmpeg command: checked, recorded, echoed, skipped under
 /// --dry-run, written beside an existing output, retried at an even size. `check`: a failure ends
 /// the run; otherwise it is returned.
@@ -2312,6 +2448,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
     check_picture_into_audio_extension(&cmd);
     check_build_components(&cmd);
     check_existing_output(&cmd);
+    note_interlaced_sources(&cmd);
     let line = cmdline(&cmd);
     let dry = {
         let mut s = st();
@@ -2362,7 +2499,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
             *st().commands.last_mut().unwrap() = cmdline(&shown);
             proc = execute(&retry);
             tried = retry;
-        } else if proc.stderr.contains("not divisible by 2") {
+        } else if odd_frame(&proc.stderr) {
             die(
                 "the source has odd dimensions (width or height not divisible by 2) and this tool's filter graph cannot pad them itself; make them even first, e.g. ffmpeg-skill fit --width/--height, then retry",
             );

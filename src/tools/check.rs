@@ -565,6 +565,7 @@ pub fn main() {
         return;
     }
     let meta = probe(&input, Role::Input);
+    crate::probe::advise_if_interlaced(&input, &meta);
     let v = if truthy(&meta["video"]) {
         meta["video"].clone()
     } else {

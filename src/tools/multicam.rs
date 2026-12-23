@@ -14,6 +14,7 @@ use crate::analysis::{
 };
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_many};
 use crate::color::mix_color_chains_line;
+use crate::decision::source_rate;
 use crate::decision::{
     KEEP_TOP_BAND, X264_PRESETS, aac_args, av_trim, conform_output_t, conform_to_length,
     default_output_ext, fmt_secs, time_arg, truthy, video_args_mixed,
@@ -561,7 +562,10 @@ pub fn main() {
     let fps_text = if (fps_val - fps_val.round_ties_even()).abs() < 0.02 {
         round_int(fps_val).to_string()
     } else {
-        g(fps_val)
+        p.rate("fps")
+            .filter(|r| r.value != 0.0)
+            .unwrap_or_else(|| source_rate(&metas[0], 1))
+            .text
     };
     let pixfmt = if truthy(&v0["bt2020_or_hdr"]) {
         "yuv420p10le"

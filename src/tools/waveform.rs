@@ -376,6 +376,8 @@ pub fn main() {
     let mut width = a.int("width").unwrap() as i64;
     let mut height = a.int("height").unwrap() as i64;
     let mut fps = a.get("fps").num().unwrap();
+    // the rate as given: 30000/1001 stays that
+    let mut fps_text = a.rate("fps").map_or_else(|| g(fps), |r| r.text);
     let color = a.str("color").unwrap();
     let background = a.str("background").unwrap();
     let waveform_mode = a.str("waveform_mode").unwrap();
@@ -401,7 +403,9 @@ pub fn main() {
             ));
         };
         (width, height) = (w, h);
-        fps = platform_fps(pf).unwrap_or(fps);
+        if let Some(f) = platform_fps(pf) {
+            (fps, fps_text) = (f, g(f));
+        }
         info(&format!(
             "--platform {pf}: {width}x{height} @ {}fps",
             g(fps)
@@ -523,7 +527,7 @@ pub fn main() {
                 continue;
             }
             let differs = match (o.dest, a.get(o.dest), &o.default) {
-                ("fps", _, _) => fps != 25.0,
+                ("fps", _, _) => platform.is_none() && fps != 25.0,
                 (_, Val::None, Val::None) => false,
                 (_, Val::Float(x), Val::Float(y)) => x != y,
                 (_, Val::Int(x), Val::Int(y)) => x != y,
@@ -537,20 +541,28 @@ pub fn main() {
         }
         if !video_only.is_empty() {
             die(format!(
-                "--at draws waveform PNGs; {} only applies to the video output",
-                video_only.join(", ")
+                "--at draws waveform PNGs; {} only appl{} to the video output",
+                video_only.join(", "),
+                if video_only.len() == 1 { "ies" } else { "y" }
             ));
         }
-        if style != "waveform"
-            || image.is_some()
-            || platform.is_some()
-            || background != "black"
-            || waveform_mode != "line"
-            || on_silent != "warn"
-        {
-            die(
-                "--at draws waveform PNGs; use the default waveform style and background, without audiogram or silence-check options",
-            );
+        let given: Vec<&str> = [
+            ("--style", style != "waveform"),
+            ("--image", image.is_some()),
+            ("--platform", platform.is_some()),
+            ("--background", background != "black"),
+            ("--waveform-mode", waveform_mode != "line"),
+            ("--on-silent", on_silent != "warn"),
+        ]
+        .into_iter()
+        .filter_map(|(flag, on)| on.then_some(flag))
+        .collect();
+        if !given.is_empty() {
+            die(format!(
+                "--at draws waveform PNGs; {} only appl{} to the video output",
+                given.join(", "),
+                if given.len() == 1 { "ies" } else { "y" }
+            ));
         }
         waveform_stills(Stills {
             input: &input,
@@ -631,14 +643,14 @@ pub fn main() {
     let mut vf = if style == "waveform" {
         format!(
             "showwaves=s={width}x{vis_h}:mode={waveform_mode}:rate={}:split_channels={}:colors={color}",
-            g(fps),
+            fps_text,
             i32::from(split)
         )
     } else {
         format!(
             "showspectrum=s={width}x{vis_h}:mode={}:fps={}",
             if split { "separate" } else { "combined" },
-            g(fps)
+            fps_text
         )
     };
     if let Some(img) = &image {
@@ -682,7 +694,7 @@ pub fn main() {
         ));
         vf = graph;
     } else {
-        let mut bg = format!("color=c={background}:s={width}x{height}:r={}", g(fps));
+        let mut bg = format!("color=c={background}:s={width}x{height}:r={fps_text}");
         let mut vis = vf.clone();
         let mut colours: Vec<&str> = vec![background.as_str()];
         if style == "waveform" {
@@ -705,7 +717,12 @@ pub fn main() {
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), input.clone()]);
     if let Some(img) = &image {
-        cmd.extend(["-framerate".into(), g(fps), "-loop".into(), "1".into()]);
+        cmd.extend([
+            "-framerate".into(),
+            fps_text.clone(),
+            "-loop".into(),
+            "1".into(),
+        ]);
         cmd.extend(still_input_args(img));
         cmd.extend(["-i".into(), img.clone()]);
     }
