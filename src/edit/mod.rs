@@ -2,6 +2,8 @@
 //! one encode; what nothing is said about is taken over as it is; and the written file is checked
 //! against every wish that can be measured. The answer is two or three lines.
 
+mod about;
+mod letters;
 pub mod out;
 mod picture;
 mod sound;
@@ -12,6 +14,7 @@ use crate::make::cache::short as few;
 use crate::make::checks::Condition;
 use crate::make::level;
 use crate::make::sound as track;
+use ffskill::analysis::{guard_sidecar, write_sidecar};
 use ffskill::probe::{Role, probe};
 use ffskill::runner::{
     ffmpeg_base, make_temp_dir, refuse_output_is_input, remove_temp_dir, run_ffmpeg,
@@ -19,7 +22,7 @@ use ffskill::runner::{
 use ffskill::state::{die_hint, note, st};
 use out::{Kind, Quality};
 use serde_json::{Map, Value, json};
-use wish::Wish;
+use wish::{To, Wish};
 use work::Work;
 
 /// Verbs people use for one wish, and what they add to the call.
@@ -51,13 +54,22 @@ pub fn main() {
         std::process::exit(if words.is_empty() { 2 } else { 0 });
     }
     let w = wish::read();
-    let inputs: Vec<String> = w.inputs.iter().map(|i| i.path.clone()).collect();
+    let mut inputs: Vec<String> = w.inputs.iter().map(|i| i.path.clone()).collect();
+    let words = w.captions.clone().filter(|c| c != "auto");
+    inputs.extend([&words, &w.audio, &w.music, &w.logo].into_iter().flatten().cloned());
     let mut work = work::plan(&w);
     refuse_output_is_input(
         &work.output,
         &inputs,
         "ffmpeg reads the input while it writes the output",
     );
+    let read: Vec<&str> = inputs.iter().map(String::as_str).collect();
+    if work.kind == Kind::Words {
+        guard_sidecar(&work.output, &read, &[]);
+    }
+    for f in beside(&w) {
+        guard_sidecar(f, &read, &[&work.output]);
+    }
     let dir = make_temp_dir("edit-");
     if st().dry_run {
         let looked = work::look(&w, &work);
@@ -76,25 +88,102 @@ fn say(cmd: &mut Vec<String>, list: &[&str]) {
     cmd.extend(list.iter().map(|s| s.to_string()));
 }
 
+/// The files of their own that the captions go to.
+fn beside(w: &Wish) -> impl Iterator<Item = &String> {
+    w.captions_to.iter().filter_map(|t| match t {
+        To::File(f) => Some(f),
+        _ => None,
+    })
+}
+
 fn run(w: &Wish, work: &mut Work, dir: &str) {
     let path = &work.parts[0].src.path.clone();
     let (picture, sound) = (work.keep_picture, work.keep_sound);
     let quiet = w.mute
         || !(work.parts.iter().any(|p| p.src.sound) || w.audio.is_some() || w.music.is_some());
+    work.about = about::options(w, work, dir);
+    let copied = picture && (sound || quiet) || work.kind == Kind::Sound && sound;
+    // looking for faces, listening to what is said and making the sound ready, at the same time
+    let (made, looked, mut said) = std::thread::scope(|s| {
+        let now: &Work = work;
+        let none = copied || matches!(now.kind, Kind::Sound | Kind::Words);
+        let eyes = s.spawn(move || {
+            if none {
+                work::Looked::default()
+            } else {
+                work::look(w, now)
+            }
+        });
+        let ears = s.spawn(move || letters::said(w, now));
+        let made = if quiet || sound {
+            None
+        } else {
+            ready(w, now, dir)
+        };
+        (
+            made,
+            eyes.join().unwrap_or_default(),
+            ears.join().unwrap_or_default(),
+        )
+    });
+    work.settle(w, looked);
+    if let Some(m) = &made {
+        work.did.extend(m.did.iter().cloned());
+    }
+    if let Some(s) = &said {
+        work.cues = Some(s.pages.len());
+        if work.kind == Kind::Words {
+            write_sidecar(&work.output, &letters::file(s, &out::ext(&work.output)));
+            work.did.push(s.did.clone());
+            return;
+        }
+        if w.tracked() && !s.pages.is_empty() {
+            let file = format!("{dir}/captions.srt");
+            write_sidecar(&file, &letters::file(s, "srt"));
+            work.track = Some((file, s.language.clone()));
+            work.did.push(format!("{} as a track", s.did));
+        }
+    }
+    make(w, work, dir, path, made, said.as_mut());
+    if let Some(s) = &said {
+        for f in beside(w) {
+            write_sidecar(f, &letters::file(s, &out::ext(f)));
+            work.did.push(format!("{} in {f}", s.did));
+        }
+    }
+}
+
+/// The sound of what is made, as a file.
+struct Made {
+    file: String,
+    /// It is the very track to deliver.
+    ready: bool,
+    did: Vec<String>,
+}
+
+fn make(
+    w: &Wish,
+    work: &mut Work,
+    dir: &str,
+    path: &str,
+    made: Option<Made>,
+    said: Option<&mut letters::Said>,
+) {
+    let (picture, sound) = (work.keep_picture, work.keep_sound);
+    let made = made.map(|m| (m.file, m.ready));
     let mut cmd = ffmpeg_base();
     // nothing to encode: the file's own streams in a new file
-    if picture && (sound || quiet) {
+    if picture && made.is_none() {
         say(&mut cmd, &["-i", path, "-map", "0:V:0"]);
-        if !quiet {
+        if sound {
             say(&mut cmd, &["-map", "0:a?"]);
         }
         say(&mut cmd, &["-c", "copy"]);
         finish(cmd, work);
-        work.settle(w, work::Looked::default());
-        work.did.push(if quiet {
-            "the picture as it was".into()
-        } else {
+        work.did.push(if sound {
             "nothing encoded again".into()
+        } else {
+            "the picture as it was".into()
         });
         return;
     }
@@ -104,22 +193,9 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
             &["-i", path, "-map", "0:a:0", "-c", "copy", "-vn"],
         );
         finish(cmd, work);
-        work.settle(w, work::Looked::default());
         work.did.push("the sound as it was".into());
         return;
     }
-    // looking for faces and making the sound ready, at the same time
-    let (made, looked) = std::thread::scope(|s| {
-        let now: &Work = work;
-        let eyes = s.spawn(move || work::look(w, now));
-        let made = if quiet || sound {
-            None
-        } else {
-            ready(w, now, dir)
-        };
-        (made, eyes.join().unwrap_or_default())
-    });
-    work.settle(w, looked);
     if work.kind == Kind::Sound {
         let Some((file, ready)) = made else {
             die_hint(
@@ -152,7 +228,7 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
         work.did.push("the picture as it was".into());
         return;
     }
-    let mut g = picture::graph(w, work, dir);
+    let mut g = picture::graph(w, work, dir, said);
     work.did.append(&mut g.did);
     let mut whole = cmd.clone();
     whole.extend(g.inputs.iter().cloned());
@@ -228,12 +304,11 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
     );
 }
 
-/// The sound as a file, and whether that is the very track to deliver.
-fn ready(w: &Wish, work: &Work, dir: &str) -> Option<(String, bool)> {
+fn ready(w: &Wish, work: &Work, dir: &str) -> Option<Made> {
     if !matches!(work.kind, Kind::Video | Kind::Sound) {
         return None;
     }
-    let s = sound::sound(w, work, dir)?;
+    let (s, did) = sound::sound(w, work, dir)?;
     let aac = ["mp4", "m4v", "mov", "mkv", "m4a", "aac"].contains(&out::ext(&work.output).as_str());
     let wanted = w.lufs.or(w.place.map(|_| -14.0));
     if let Some(lufs) = wanted
@@ -242,18 +317,35 @@ fn ready(w: &Wish, work: &Work, dir: &str) -> Option<(String, bool)> {
     {
         // the delivered track itself is measured, and corrected where it has to be
         let file = format!("{dir}/sound.m4a");
-        if track::deliver(&s, lufs, -1.0, dir, &file).0.is_none() {
+        if track::deliver(&s, lufs, -1.0, dir, &file, work.mono).0.is_none() {
             note("the sound is too quiet to measure: its loudness was left alone");
         }
-        return Some((file, true));
+        return Some(Made {
+            file,
+            ready: true,
+            did,
+        });
     }
     let file = format!("{dir}/sound.wav");
-    let s = match wanted.and_then(|t| Some(t - level::loudness(&s)?)) {
+    let s = match wanted.and_then(|t| Some(t - track::loudness(&s, work.mono)?)) {
         Some(gain) => level::limited(&s, gain, -2.0),
         None => s,
     };
-    track::wav(&s, &file);
-    Some((file, false))
+    track::wav(&s, &file, work.mono);
+    Some(Made {
+        file,
+        ready: false,
+        did,
+    })
+}
+
+/// One more file for ffmpeg to read; its number.
+fn also(cmd: &mut Vec<String>, file: &str) -> usize {
+    let n = cmd.iter().filter(|a| *a == "-i").count();
+    let last = cmd.iter().rposition(|a| a == "-i");
+    let at = last.map_or(cmd.len(), |i| i + 2);
+    cmd.splice(at..at, ["-i".to_string(), file.to_string()]);
+    n
 }
 
 /// Write it: the last word of a command is the file.
@@ -267,6 +359,28 @@ fn finish(mut cmd: Vec<String>, work: &Work) {
             // Apple's players want to be told
             say(&mut cmd, &["-tag:v", "hvc1"]);
         }
+    }
+    if let Some((file, language)) = &work.track {
+        let n = also(&mut cmd, file);
+        let codec = match out::ext(&work.output).as_str() {
+            "webm" => "webvtt",
+            "mkv" => "srt",
+            _ => "mov_text",
+        };
+        let language = format!("language={}", ffskill::tools::caption::iso639_2(language));
+        say(&mut cmd, &["-map", &format!("{n}:0"), "-c:s", codec]);
+        say(&mut cmd, &["-metadata:s:s:0", &language]);
+    }
+    if let Some((file, more)) = &work.about {
+        if let Some(f) = file {
+            let n = also(&mut cmd, f).to_string();
+            say(&mut cmd, &["-map_metadata", &n, "-map_chapters", &n]);
+        }
+        cmd.extend(more.iter().cloned());
+    }
+    if out::ext(&work.output) == "mp3" {
+        // the version of the tags that everything reads
+        say(&mut cmd, &["-id3v2_version", "3"]);
     }
     cmd.push(work.output.clone());
     run_ffmpeg(cmd, true);
@@ -373,6 +487,14 @@ fn small(
 
 /// The written file against the wishes, as far as they can be measured.
 fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
+    let mut words = beside(w)
+        .chain((work.kind == Kind::Words).then_some(&work.output))
+        .filter(|f| out::ext(f) != "txt")
+        .map(|f| written(f, work))
+        .collect::<Vec<_>>();
+    if work.kind == Kind::Words {
+        return words;
+    }
     let got = probe(&work.output, Role::Output);
     let (v, a) = (&got["video"], &got["audio"]);
     let mut out = vec![];
@@ -437,8 +559,9 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
         && !a.is_null()
         && matches!(work.kind, Kind::Video | Kind::Sound)
     {
-        let s = track::played(&work.output, None);
-        let (l, p) = (level::loudness(&s), level::true_peak(&s));
+        let one = a["channels"] == 1;
+        let s = track::played(&work.output, None, one);
+        let (l, p) = (track::loudness(&s, one), level::true_peak(&s));
         say(
             "loudness",
             json!(want),
@@ -455,6 +578,10 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
             work.seconds() <= p.most + 0.05,
         );
     }
+    if let Some((_, _)) = &work.track {
+        let n = got["subtitle_streams"].as_u64().unwrap_or(0);
+        say("captions_track", json!(1), json!(n), n == 1);
+    }
     if let Some(most) = w.most_bytes {
         let got = bytes(&work.output);
         say(
@@ -464,7 +591,27 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
             got <= most && got > 0.0,
         );
     }
+    about::checked(w, work, &got, &mut out);
+    out.append(&mut words);
     out
+}
+
+/// A file of captions, read again: every one is there, and none after the end.
+fn written(file: &str, work: &Work) -> Condition {
+    let cues = ffskill::captions::parse_srt(file);
+    let want = work.cues.unwrap_or(0);
+    let late = cues.iter().filter(|c| c.1 > work.seconds() + 0.05).count();
+    let got = if late > 0 {
+        json!(format!("{} captions, {late} of them after the end", cues.len()))
+    } else {
+        json!(format!("{} captions", cues.len()))
+    };
+    Condition {
+        name: "captions",
+        want: json!(format!("{want} captions")),
+        got,
+        ok: cues.len() == want && late == 0,
+    }
 }
 
 fn told(w: &Wish, work: &Work, checks: &[Condition]) {
@@ -482,7 +629,7 @@ fn told(w: &Wish, work: &Work, checks: &[Condition]) {
         let mut doc = Map::new();
         doc.insert("status".into(), json!("completed"));
         doc.insert("output".into(), json!(work.output));
-        if work.kind != Kind::Sound {
+        if !matches!(work.kind, Kind::Sound | Kind::Words) {
             doc.insert("size".into(), json!(format!("{}x{}", f.width, f.height)));
         }
         if work.kind != Kind::Still {
@@ -509,7 +656,7 @@ fn told(w: &Wish, work: &Work, checks: &[Condition]) {
     }
     println!("{}", work.output);
     let mut facts = vec![];
-    if work.kind != Kind::Sound {
+    if !matches!(work.kind, Kind::Sound | Kind::Words) {
         facts.push(format!("{}x{}", f.width, f.height));
     }
     if work.kind != Kind::Still {

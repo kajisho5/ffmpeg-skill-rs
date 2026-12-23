@@ -40,7 +40,7 @@ fn options() -> Vec<Opt> {
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--switch"], "switch", Ty::Str, "", Val::None),
         opt(
-            &["--auto"],
+            &["--auto", "--every", "--switch-every"],
             "auto",
             Ty::Float,
             "no switch list: next camera every N seconds, > 0",
@@ -481,9 +481,17 @@ pub fn main() {
         die(format!("--min-shot must be positive, got {}", g(min_shot)));
     }
     let ref_dur = input_length(&metas[0], metas[0]["file"].as_str().unwrap_or("the input"));
-    let switch = p.str("switch");
+    let mut switch = p.str("switch");
     let energy_mode = switch.as_deref() == Some("energy");
-    let auto = p.float("auto");
+    let mut auto = p.float("auto");
+    // `--switch 4` can only mean every four seconds
+    let every = switch.as_deref().and_then(|s| {
+        let t = s.trim().trim_end_matches('s').trim_end();
+        t.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0)
+    });
+    if every.is_some() {
+        (switch, auto) = (None, every);
+    }
     let cuts: Vec<Cut> = if energy_mode {
         energy_switch(&inputs, &metas, &offsets, &ratios, ref_dur, min_shot)
     } else if let Some(spec) = switch.as_deref().filter(|s| !s.is_empty()) {

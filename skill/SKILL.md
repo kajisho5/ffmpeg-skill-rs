@@ -1,6 +1,6 @@
 ---
 name: ffmpeg-skill
-description: Edits video and sound with one command that checks its own result - cut, join, resize, vertical 9:16 that follows the speaker, captions (from a file or from the speech), music, loudness, speed, GIF, thumbnail, smaller files - and turns a talk into a finished short. Use for any request about a video or audio file.
+description: Edits video and sound with one command that checks its own result - cut, join, crossfade, resize, vertical 9:16 that follows the speaker, captions and subtitle files (from a file or from the speech), text, music, noise and hum removal, loudness, speed, chapters, GIF, thumbnail, smaller files - and turns a talk into a finished short. Use for any request about a video or audio file.
 ---
 
 # ffmpeg-skill
@@ -12,19 +12,21 @@ before or check afterwards: the answer gives size and length and says whether ev
 
     ffmpeg-skill edit IN... -o OUT [wishes]
 
-OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav.
+OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav, or srt vtt txt (what is said).
 
 - part: `--from 0:10 --to 0:40`, `--first 15`, `--last 5`, `--cut 12-15` (without it), `--only 0:05-0:09,1:00-1:04`
-- join: several INs in order; `a.mp4@5-12` is a part of one
-- shape: `--frame 9:16` (1:1, 4:5, 16:9) fills the frame and follows a face; `--center` crops the middle, `--bars` shows all of it with black bars
+- join: several INs in order; `a.mp4@5-12` is a part of one; `--crossfade 1`
+- shape: `--frame 9:16` (1:1, 4:5, 16:9) fills the frame and follows a face; `--center` crops the middle, `--focus left` (or 30%, or the point 350,360) what you say, `--bars` shows all of it with black bars
 - size: `--size 1280x720`, `720p`, `50%`, `--width 320`; `--max-mb 10`; `--smaller`
 - `--for tiktok` (or reels, shorts, x, linkedin, youtube): that place's frame and loudness
-- picture: `--rotate 90`, `--flip h`, `--fps 24`, `--grayscale`, `--title "TEXT"`, `--logo logo.png --logo-at bottom-right`
+- picture: `--rotate 90`, `--flip h`, `--fps 24`, `--grayscale`, `--brightness +10%` (also `--contrast`, `--saturation`)
+- on it: `--title "TEXT"` (the first 3 s), `--text "ANNA@1-4" --text-at bottom-left --text-color yellow`, `--logo logo.png --logo-at bottom-right`
 - fades: `--fade 1` at both ends, `--fade-in 1`, `--fade-out 1`
-- captions: `--captions subs.srt`, or `--captions auto` to write what is said
-- time: `--speed 2`, `--no-pauses`
-- sound: `--mute`, `--lufs -14`, `--gain 6` (dB), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
+- captions: `--captions subs.srt`, or `--captions auto` to write what is said; `--captions-to out.srt` (or `track`) puts them there instead of on the picture. They move with every cut
+- time: `--speed 2`, `--no-pauses`, `--trim` (only the silence at both ends)
+- sound: `--mute`, `--lufs -14`, `--clean` (hum and noise out), `--gain 6` (dB), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
 - one picture: `-o frame.jpg --at 4`
+- about the file: `--chapters "0:00 Intro, 0:20 Talk"`, `--tag artist=Anna`, `--no-tags`
 
 Example: `ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:16 --captions auto --lufs -14`
 

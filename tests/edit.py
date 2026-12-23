@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """`edit`, run as people run it.
 
-    python3 tests/edit.py --program target/release/ffmpeg-skill [--part ordinary,awkward,colour,moment,guessed,local] [--only NAME]
+    python3 tests/edit.py --program target/release/ffmpeg-skill [--part ordinary,whole,wishes,awkward,colour,moment,guessed,local] [--only NAME]
 
 ordinary  the benchmark's 24 everyday requests, one `edit` call each, graded by the benchmark's own
           checkers (benchmarks/tasks.py), which measure the file and do not read what was said.
+whole     the benchmark's eight whole jobs (benchmarks/jobs.py), in three calls at most, graded the same way.
+wishes    each wish that changes something a file can be asked about, and the file is asked: which colour is in
+          view, how loud a tone is and when it begins, which captions there are, what the tags say.
 awkward   clips that trip editors (a late picture, no sound, turned by its metadata, HDR, odd sizes, a
           varying rate, ...), each with fifteen kinds of wish: every run passes its own checks, or ends
           with the answer listed in HONEST.
@@ -30,6 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "benchmarks"))
+import jobs  # noqa: E402
 import tasks  # noqa: E402
 
 ORDINARY = {
@@ -57,6 +61,18 @@ ORDINARY = {
     "fps24": "clip.mp4 -o out.mp4 --fps 24",
     "letterbox": "tall.mp4 -o out.mp4 --size 1920x1080 --bars",
     "size_limit": "big.mp4 -o out.mp4 --max-mb 2",
+}
+
+JOBS = {
+    "reel_from_talk": ["edit talk.mp4 -o out.mp4 --for reels --no-pauses --focus 350,360 --captions talk.srt"],
+    "phone_clip": ["edit phone.mp4 -o out.mp4 --rotate 90 --clean --lufs -16"],
+    "three_platforms": ["edit master.mp4 -o tiktok.mp4 --for tiktok", "edit master.mp4 -o youtube.mp4 --for youtube",
+                        "edit master.mp4 -o square.mp4 --frame 1:1 --lufs -14"],
+    "podcast_episode": ["edit episode.wav -o episode.mp3 --trim --lufs -16 --title 'Episode 12' --chapters '0:00 Intro, 0:20 Interview, 0:40 Outro'"],
+    "short_film": ["edit one.mp4 two.mp4 three.mp4 -o out.mp4 --size 1920x1080 --crossfade 1 --music music.wav --fade-out 1"],
+    "two_spans_out": ["edit interview.mp4 -o out.mp4 --cut 0:05-0:08,0:15-0:19 --captions interview.srt --captions-to out.srt"],
+    "branded_clip": ["edit plain.mp4 -o out.mp4 --logo logo.png --text ANNA@1-4 --lufs -14 --max-mb 3"],
+    "two_cameras": ["multicam cam_a.mp4 cam_b.mp4 -o out.mp4 --switch 4"],
 }
 
 _V, _A = ["-f", "lavfi", "-i"], ["-f", "lavfi", "-i"]
@@ -98,6 +114,8 @@ WISHES = {
     "turn": ("mp4", "--rotate 90 --grayscale"), "webm": ("webm", "--first 1"), "gif": ("gif", "--first 1 --width 200"),
     "jpg": ("jpg", "--at 1"), "mute": ("mp4", "--mute"), "loud": ("mp4", "--lufs -14"), "small": ("mp4", "--max-mb 0.3"),
     "mp3": ("mp3", ""), "fps": ("mp4", "--fps 30"), "join": ("mp4", "@plain"),
+    "melt": ("mp4", "@plain --crossfade 0.5 --text HI@0.2-1 --clean"), "seen": ("mp4", "--frame 1:1 --focus right --brightness +10% --saturation -20% --sound-delay 0.1"),
+    "track": ("mkv", "--captions s.srt --captions-to track --tag artist=A --chapters 0:00=One,0:01=Two"),
 }
 # what cannot be done, and the words it is refused or reported with
 HONEST = {
@@ -164,6 +182,122 @@ class Run:
             ok, why = tasks.grade(t, d) if code == 0 else (False, f"exit {code}")
             return t["id"], ok, f"{why}\n{said}"
         return self.each(one, [t for t in tasks.TASKS if self.wanted(t["id"])])
+
+    def whole(self):
+        def one(t):
+            d = self.work / "whole" / t["id"]
+            d.mkdir(parents=True)
+            jobs.make_fixtures(t["inputs"], d)
+            said = [self.call(shlex.split(c), d) for c in JOBS[t["id"]]]
+            ok, why = jobs.grade(t, d)
+            return t["id"], ok, "\n".join([why, *(f"exit {c}: {s}" for c, s in said)])
+        return self.each(one, [t for t in jobs.TASKS if self.wanted(t["id"])])
+
+    def wishes(self):
+        d = self.work / "wishes"
+        d.mkdir()
+        x = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]
+        third = "color=red:s=426x360:r=25:d=2[a];color=lime:s=428x360:r=25:d=2[b];color=blue:s=426x360:r=25:d=2[c];[a][b][c]hstack=3,scale=1280:360"
+        ff("-filter_complex", third, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(d / "rgb.mp4"))
+        for name, grey, hz in (("light", "0xb0b0b0", 300), ("dark", "0x707070", 500)):
+            ff(*_V, f"color={grey}:s=320x180:r=25:d=3", *_A, f"sine=f={hz}:d=3:sample_rate=48000", *x, str(d / f"{name}.mp4"))
+        # the brightness says the time, ten levels a second; a tone from 2 s to 5 s of 7, and a hum
+        ff(*_V, "color=gray:s=320x180:r=25:d=7,format=yuv420p,geq=lum='40+10*T':cb=128:cr=128", *_A,
+           "aevalsrc='0.2*sin(2*PI*440*t)*between(t,2,5)':d=7:s=48000", *x, str(d / "ramp.mp4"))
+        ff(*_A, "aevalsrc='0.1*sin(2*PI*440*t)*lt(mod(t,2),1.4)+0.1*sin(2*PI*60*t)+0.05*sin(2*PI*180*t)+0.004*(random(0)-0.5)':d=8:s=48000", str(d / "hum.wav"))
+        (d / "in.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n<i>ONE</i>\n\n2\n00:00:05,500 --> 00:00:06,500\nTWO\nLINES\n", encoding="utf-8")
+        (d / "about.txt").write_text(";FFMETADATA1\ntitle=The Title\nartist=Anna\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=3\ntitle=A\n"
+                                     "[CHAPTER]\nTIMEBASE=1/1\nSTART=3\nEND=5\ntitle=B\n[CHAPTER]\nTIMEBASE=1/1\nSTART=5\nEND=7\ntitle=C\n", encoding="utf-8")
+        ff("-i", str(d / "ramp.mp4"), "-i", str(d / "about.txt"), "-map_metadata", "1", "-map_chapters", "1", "-c", "copy", str(d / "told.mp4"))
+        ff(*_V, "gradients=s=256x64:x0=0:y0=0:x1=256:y1=0:nb_colors=2:c0=black:c1=white:r=25:d=1,format=yuv420p", "-c:v", "libx264", "-crf", "4", str(d / "steps.mp4"))
+        ff("-i", str(d / "told.mp4"), "-vn", "-c:a", "libmp3lame", str(d / "told.mp3"))
+
+        def planes(name, t):
+            return jobs.picture(d / name, t)
+
+        def colour(name, t=0.5):
+            y, cb, cr = (p[160 * 80 + 80] for p in planes(name, t))
+            return "red" if cr > 180 else "blue" if cb > 180 else "green" if y > 100 else "none"
+
+        def grey(name, t):
+            return jobs.mean(planes(name, t)[0], (0.4, 0.6), (0.4, 0.6))
+
+        def tone(name, hz, a, b):
+            return jobs.level_at(jobs.sound(d / name), hz, a, b)
+
+        def near(a, b, by):
+            return abs(a - b) <= by
+
+        def long(name):
+            return tasks.duration(tasks.probe(d / name))
+
+        def raw(name):
+            r = subprocess.run(["ffprobe", "-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json", str(d / name)], capture_output=True, text=True)
+            return json.loads(r.stdout)
+
+        def tags(name):
+            return {k.lower(): v for k, v in raw(name)["format"].get("tags", {}).items()}
+
+        def chapters(name):
+            return [(round(float(c["start_time"]), 1), round(float(c["end_time"]), 1), c.get("tags", {}).get("title")) for c in raw(name)["chapters"]]
+
+        def lit(name, t, rows, cols):
+            """White letters in this part of the picture."""
+            y = planes(name, t)[0]
+            return max(y[r * 160 + c] for r in range(int(rows[0] * 160), int(rows[1] * 160)) for c in range(int(cols[0] * 160), int(cols[1] * 160))) > 215
+        whole = (0.0, 1.0)
+        # what to call, and what the file then has to show
+        all_ = [
+            ("rgb.mp4 -o focus1.mp4 --frame 9:16 --focus left", lambda f: colour(f) == "red"),
+            ("rgb.mp4 -o focus2.mp4 --frame 9:16 --focus right", lambda f: colour(f) == "blue"),
+            ("rgb.mp4 -o focus3.mp4 --frame 9:16 --focus 1100,50", lambda f: colour(f) == "blue"),
+            ("rgb.mp4 -o focus4.mp4 --frame 9:16 --focus 15%", lambda f: colour(f) == "red"),
+            ("rgb.mp4 -o focus5.mp4 --frame 9:16", lambda f: colour(f) == "green"),
+            ("light.mp4 dark.mp4 -o melt1.mp4 --crossfade 1", lambda f: near(long(f), 5, 0.08) and near(grey(f, 1.8), 167, 3) and near(grey(f, 2.5), 139, 4)
+             and near(grey(f, 3.2), 112, 3) and near(tone(f, 300, 2.4, 2.6), tone(f, 300, 1, 2) - 3, 1.2) and tone(f, 500, 1, 1.9) < -60),
+            ("ramp.mp4@0-2,4-6 -o melt2.mp4 --crossfade 0.5", lambda f: near(long(f), 3.5, 0.08) and near(grey(f, 1.0), 50, 2) and near(grey(f, 2.5), 90, 2)),
+            ("ramp.mp4 -o trim.mp4 --trim", lambda f: near(long(f), 3.35, 0.12) and near(grey(f, 0.1), 60, 2) and tone(f, 440, 0.2, 3) > -20),
+            ("ramp.mp4 -o words1.mp4 --cut 3-5 --captions in.srt --captions-to words1.srt,words1.vtt", lambda f:
+             (d / "words1.srt").read_text() == "1\n00:00:01,000 --> 00:00:02,000\n<i>ONE</i>\n\n2\n00:00:03,500 --> 00:00:04,500\nTWO\nLINES\n\n"
+             and "00:00:03.500 --> 00:00:04.500" in (d / "words1.vtt").read_text() and not lit(f, 1.5, whole, whole)),
+            ("ramp.mp4 -o words6.mp4 --only 0-3,5-7 --crossfade 0.4 --captions in.srt --captions-to words6.srt", lambda f:
+             re.findall(r"[\d:,]+ --> [\d:,]+", (d / "words6.srt").read_text()) == ["00:00:01,000 --> 00:00:02,000", "00:00:03,100 --> 00:00:04,100"]),
+            ("ramp.mp4 -o words2.mp4 --captions in.srt --captions-to track", lambda f: [s["codec_name"] for s in raw(f)["streams"]] == ["h264", "aac", "mov_text"]
+             and raw(f)["streams"][0]["nb_frames"] == "175" and not lit(f, 1.5, whole, whole)),
+            ("ramp.mp4 -o words3.mp4 --captions in.srt", lambda f: lit(f, 1.5, (0.75, 1), whole) and not lit(f, 3, whole, whole)),
+            ("ramp.mp4 -o words4.vtt --captions in.srt --speed 2", lambda f: "00:00:02.750 --> 00:00:03.250\nTWO" in (d / f).read_text()),
+            ("ramp.mp4 -o words5.txt --captions in.srt", lambda f: (d / f).read_text().split() == ["ONE", "TWO", "LINES"]),
+            ("ramp.mp4 -o text1.mp4 --text ANNA@1-2 --text-at top-left", lambda f: lit(f, 1.5, (0, 0.3), (0, 0.4)) and not lit(f, 1.5, whole, (0.6, 1)) and not lit(f, 0.5, whole, whole) and not lit(f, 2.5, whole, whole)),
+            ("ramp.mp4 -o text2.mp4 --text ANNA@1-2 --text BELLA@3 --captions in.srt", lambda f: lit(f, 1.5, (0, 0.3), whole) and lit(f, 6.8, whole, whole) and not lit(f, 2.5, whole, whole)),
+            ("ramp.mp4 -o text3.jpg --at 1 --text ANNA --text-at center", lambda f: lit(f, 0, (0.4, 0.6), (0.3, 0.7))),
+            ("hum.wav -o clean.wav --clean", lambda f: near(tone(f, 440, 2.2, 3.2), tone("hum.wav", 440, 2.2, 3.2), 0.5) and tone(f, 60, 1, 7) < -70 and tone(f, 180, 1, 7) < -65),
+            ("hum.wav -o one.wav --from 1 --to 3", lambda f: raw(f)["streams"][0]["channels"] == 1 and near(tone(f, 440, 1.1, 2), tone("hum.wav", 440, 2.1, 3), 0.3)),
+            ("ramp.mp4 hum.wav@0-2 -o none.mp3", lambda f: raw(f)["streams"][0]["channels"] == 1 and near(long(f), 9, 0.1)),
+            ("ramp.mp4 -o later.mp4 --sound-delay 0.5", lambda f: tone(f, 440, 2.0, 2.45) < -60 and tone(f, 440, 2.55, 5.4) > -20 and raw(f)["streams"][0]["nb_frames"] == "175"),
+            ("ramp.mp4 -o earlier.mp4 --sound-delay -500ms", lambda f: tone(f, 440, 1.0, 1.45) < -60 and tone(f, 440, 1.55, 4.4) > -20),
+            ("told.mp4 -o kept1.mp4 --cut 2-4", lambda f: chapters(f) == [(0.0, 2.0, "A"), (2.0, 3.0, "B"), (3.0, 5.0, "C")] and tags(f).get("title") == "The Title"),
+            ("told.mp4 -o kept2.mp4 --from 5.5", lambda f: chapters(f) == [(0.0, 1.5, "C")]),
+            ("told.mp3 -o kept3.mp3 --to 4 --tag album=One", lambda f: (tags(f).get("title"), tags(f).get("artist"), tags(f).get("album")) == ("The Title", "Anna", "One")),
+            ("told.mp4 -o bare.mp4 --no-tags", lambda f: chapters(f) == [] and not {"title", "artist", "creation_time"} & set(tags(f))),
+            ("told.mp4 -o named.mp4 --chapters 0:00=First,0:04=Second --tag title=New", lambda f: [c[0::2] for c in chapters(f)] == [(0.0, "First"), (4.0, "Second")] and tags(f)["title"] == "New"),
+            ("dark.mp4 -o bright.mp4 --brightness +10%", lambda f: near(grey(f, 1), 112 + 22, 6)),
+            ("dark.mp4 -o darker.mp4 --brightness -10%", lambda f: near(grey(f, 1), 112 - 22, 6)),
+            ("steps.mp4 -o strong.mp4 --contrast +50% --brightness +10%", lambda f: near(planes(f, 0.5)[0][80 * 160 + 1], 16, 4) and near(planes(f, 0.5)[0][80 * 160 + 158], 235, 4)
+             and planes(f, 0.5)[0][80 * 160 + 110] > planes("steps.mp4", 0.5)[0][80 * 160 + 110] + 25),
+            ("rgb.mp4 -o pale.mp4 --saturation -100%", lambda f: colour(f) in ("none", "green") and near(planes(f, 0.5)[1][80], 128, 3)),
+        ]
+
+        def one(job):
+            words, shows = job
+            name = re.search(r"-o (\S+)", words)[1]
+            code, said = self.call(["edit", *shlex.split(words), "--json"], d)
+            ok = code == 0 and '"passed":true' in said
+            try:
+                ok = ok and bool(shows(name))
+            except (IndexError, KeyError, TypeError, OSError) as e:
+                ok, said = False, f"{type(e).__name__}: {e}\n{said}"
+            return words, ok, said
+        return self.each(one, [j for j in all_ if self.wanted(re.search(r"-o ([a-z]+)", j[0])[1])])
 
     def awkward(self):
         d = self.work / "awkward"
@@ -334,7 +468,7 @@ class Run:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", default=str(ROOT / "target" / "release" / "ffmpeg-skill"))
-    ap.add_argument("--part", default="ordinary,awkward,colour,moment,guessed,local")
+    ap.add_argument("--part", default="ordinary,whole,wishes,awkward,colour,moment,guessed,local")
     ap.add_argument("--only", action="append", help="one request, clip or wish, by name")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--keep", help="work in this folder, and leave it")

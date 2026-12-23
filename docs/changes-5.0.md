@@ -37,6 +37,25 @@ Kept as they are: `crop`, every second spelling (`--size`, `--language`, `--seco
 and projects (relative to the frame, so one file serves every size), the words `--filler` removes in
 Japanese, `cut --no-keep-hevc`, `overlay --emoji`.
 
+Every tool now reads a value below zero whatever its unit is (`--gain -3dB`, `--sound-delay -500ms`); 4.x took
+a bare number only. `multicam --switch 4` changes the camera every four seconds (`--auto 4` still does).
+
+## One call in place of several
+
+The single tools stay. What 4.x needed several of them for, one after the other, is one call of `edit`, one encode and
+one check of the result:
+
+| 4.x | 5.0 |
+|---|---|
+| `silence`, `fit`, `caption` with a hand-shifted SRT, `loudness` | `edit talk.mp4 -o out.mp4 --for reels --no-pauses --captions talk.srt` |
+| `cut --segments`, then `caption --shift` for each cut | `edit in.mp4 -o out.mp4 --cut 5-8,15-19 --captions in.srt --captions-to out.srt` |
+| `join --transition`, `audio --music`, `fit` | `edit a.mp4 b.mp4 -o out.mp4 --size 1920x1080 --crossfade 1 --music m.wav --fade-out 1` |
+| `audio --clean`, `loudness`, `metadata --chapters FILE --title` | `edit in.wav -o out.mp3 --trim --clean --lufs -16 --title T --chapters "0:00 Intro, 0:20 Talk"` |
+| `overlay --logo`, `overlay --text`, `loudness`, `export --max-mb` | `edit in.mp4 -o out.mp4 --logo l.png --text "ANNA@1-4" --lufs -14 --max-mb 3` |
+
+Captions, chapters and tags move with whatever is cut out or played faster. A sound of one channel stays one, as loud as
+it was.
+
 ## Projects, plans and brand files
 
 | 4.x | 5.0 |

@@ -22,6 +22,12 @@ fn ffmpeg() -> Vec<String> {
     .to_vec()
 }
 
+/// One channel is as loud from both speakers as a player makes it. FFmpeg's own way of making two of
+/// it takes 3 dB off each.
+const BOTH: &str = "pan=stereo|c0=c0|c1=c0";
+/// How much louder two channels measure than the one they are made of.
+const TWICE: f64 = 3.0103;
+
 /// Samples without a gap from the first wanted one on: holes are filled, what comes before is dropped.
 fn steady(at: f64, rate: u64) -> String {
     let shift = if at == 0.0 {
@@ -59,25 +65,28 @@ pub fn for_the_ear(src: &Source, within: Option<(f64, f64)>) -> Vec<f32> {
         .collect()
 }
 
-/// Write a sound as a WAV file of 32-bit floats.
-pub fn wav(sound: &[[f32; 2]], path: &str) {
+/// Write a sound as a WAV file of 32-bit floats. `mono`: of one channel, both being the same.
+pub fn wav(sound: &[[f32; 2]], path: &str, mono: bool) {
     let write = || -> std::io::Result<()> {
         let mut out = BufWriter::new(std::fs::File::create(path)?);
-        let bytes = (sound.len() * 8).min(u32::MAX as usize - 44) as u32;
+        let channels = if mono { 1u8 } else { 2 };
+        let each = channels * 4;
+        let bytes = (sound.len() * each as usize).min(u32::MAX as usize - 44) as u32;
         let mut head = b"RIFF".to_vec();
         head.extend((bytes + 36).to_le_bytes());
         head.extend(b"WAVEfmt ");
         head.extend(16u32.to_le_bytes());
-        head.extend([3, 0, 2, 0]);
+        head.extend([3, 0, channels, 0]);
         head.extend((RATE as u32).to_le_bytes());
-        head.extend((RATE as u32 * 8).to_le_bytes());
-        head.extend([8, 0, 32, 0]);
+        head.extend((RATE as u32 * each as u32).to_le_bytes());
+        head.extend([each, 0, 32, 0]);
         head.extend(b"data");
         head.extend(bytes.to_le_bytes());
         out.write_all(&head)?;
         for f in sound {
-            out.write_all(&f[0].to_le_bytes())?;
-            out.write_all(&f[1].to_le_bytes())?;
+            for side in &f[..channels as usize] {
+                out.write_all(&side.to_le_bytes())?;
+            }
         }
         out.flush()
     };
@@ -106,7 +115,10 @@ pub fn cut(src: &Source, pieces: &[(u64, u64)]) -> Sound {
     let open = src.open_at(start);
     cmd.extend(open.options);
     let long = (last.1 - from) as f64 / RATE as f64 + 1.0 + open.early;
-    let steady = steady(open.at, RATE);
+    let mut steady = steady(open.at, RATE);
+    if src.channels() == 1 {
+        steady = format!("{steady},{BOTH}");
+    }
     cmd.extend(["-t".into(), format!("{long:.6}")]);
     cmd.extend(
         [
@@ -147,15 +159,21 @@ pub fn cut(src: &Source, pieces: &[(u64, u64)]) -> Sound {
     out
 }
 
-/// A file as it sounds, through `filters` if any: two channels, 48 kHz.
-pub fn played(path: &str, filters: Option<&str>) -> Sound {
+/// A file as it sounds, through `filters` if any: two channels, 48 kHz. `mono`: it has one.
+pub fn played(path: &str, filters: Option<&str>, mono: bool) -> Sound {
     let mut cmd = ffmpeg();
     cmd.extend(["-i", path, "-map", "0:a:0"].map(String::from));
-    if let Some(f) = filters {
-        cmd.extend(["-af".into(), f.into()]);
+    let all: Vec<&str> = filters.into_iter().chain(mono.then_some(BOTH)).collect();
+    if !all.is_empty() {
+        cmd.extend(["-af".into(), all.join(",")]);
     }
     cmd.extend(["-ar", "48000", "-ac", "2", "-f", "f32le", "-"].map(String::from));
     pairs(&run_analysis(cmd, true, false).raw).collect()
+}
+
+/// [`level::loudness`] of what is delivered in one channel or in two.
+pub fn loudness(sound: &Sound, mono: bool) -> Option<f64> {
+    Some(level::loudness(sound)? - if mono { TWICE } else { 0.0 })
 }
 
 /// What the delivered track measures.
@@ -168,23 +186,26 @@ pub struct Level {
 /// Write `sound` as the AAC track that will be delivered, at `lufs` with no peak over `peak` dBTP.
 /// Encoding moves peaks, by up to 2 dB on speech, so what is measured, and corrected when it has to
 /// be, is the encoded track itself; the clip then holds that track as it is. Also returns the track
-/// as it sounds, decoded again. None where there is nothing loud enough to measure.
+/// as it sounds, decoded again. None where there is nothing loud enough to measure. `mono`: in one
+/// channel.
 pub fn deliver(
     sound: &Sound,
     lufs: f64,
     peak: f64,
     work: &str,
     out: &str,
+    mono: bool,
 ) -> (Option<Level>, Sound) {
     let raw = format!("{work}/cut.wav");
+    let bits = if mono { "128k" } else { "192k" };
     let encode = |s: &Sound| -> Sound {
-        wav(s, &raw);
+        wav(s, &raw, mono);
         let mut cmd = ffmpeg();
-        cmd.extend(["-y", "-i", &raw, "-c:a", "aac", "-b:a", "192k", out].map(String::from));
+        cmd.extend(["-y", "-i", &raw, "-c:a", "aac", "-b:a", bits, out].map(String::from));
         run_analysis(cmd, true, false);
-        played(out, None)
+        played(out, None, mono)
     };
-    let Some(before) = level::loudness(sound) else {
+    let Some(before) = loudness(sound, mono) else {
         let as_it_is = encode(sound);
         return (None, as_it_is);
     };
@@ -194,7 +215,7 @@ pub fn deliver(
         // a limiter takes a little loudness away; past 12 dB more it only flattens the voice
         let mut ready = level::limited(sound, gain, ceiling);
         for _ in 0..4 {
-            let off = level::loudness(&ready).map_or(0.0, |l| lufs - l);
+            let off = loudness(&ready, mono).map_or(0.0, |l| lufs - l);
             if off.abs() < 0.1 || gain + off > lufs - before + 12.0 {
                 break;
             }
@@ -203,7 +224,7 @@ pub fn deliver(
         }
         let heard = encode(&ready);
         let got = Level {
-            lufs: level::loudness(&heard).unwrap_or(-70.0),
+            lufs: loudness(&heard, mono).unwrap_or(-70.0),
             peak: level::true_peak(&heard),
         };
         if got.peak <= peak || turn == 3 {

@@ -235,22 +235,14 @@ impl Parsed {
     }
 }
 
+/// A value below zero, whatever its unit: `-3`, `-.5`, `-3dB`, `-10%`, `-500ms`. No option begins
+/// with a digit.
 fn negative_number(s: &str) -> bool {
-    // ^-\d+$|^-\d*\.\d+$
     let Some(r) = s.strip_prefix('-') else {
         return false;
     };
-    if !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    match r.split_once('.') {
-        Some((a, b)) => {
-            a.chars().all(|c| c.is_ascii_digit())
-                && !b.is_empty()
-                && b.chars().all(|c| c.is_ascii_digit())
-        }
-        None => false,
-    }
+    let digits = r.strip_prefix('.').unwrap_or(r);
+    digits.starts_with(|c: char| c.is_ascii_digit())
 }
 
 fn looks_optional(s: &str) -> bool {

@@ -4,6 +4,7 @@
 
 use editing::captions::{Frame, Look, Title, band};
 use editing::pages::Page;
+use editing::style::Style;
 use ffskill::state::die;
 use senses::film::Film;
 use senses::letters::{Ink, Letters, Line, plate};
@@ -272,4 +273,60 @@ pub fn title_film(title: &Title, frame: &Frame, letters: &mut Letters, out: &str
     reel.show(&blank(size), frame.frames - title.frames.min(frame.frames));
     reel.finish();
     size
+}
+
+/// Letters in a picture no larger than they are.
+pub struct Block {
+    picture: Pixmap,
+    /// The letters' own size, and the room around them for what they throw.
+    pub width: f32,
+    pub height: f32,
+    pub around: f32,
+    pub missing: String,
+}
+
+/// `lines` one under the other. `align`: 0 begins them all at the left, 1 ends them at the right.
+pub fn block(lines: &[String], style: &Style, align: f32, letters: &mut Letters) -> Block {
+    let set: Vec<Line> = lines.iter().map(|l| letters.line(&[l], style)).collect();
+    let width = set.iter().map(|l| l.width).fold(1.0, f32::max);
+    let step = style.size * 1.28;
+    let height = set.len().max(1) as f32 * step;
+    let around = (style.edge + style.soft * 3.0 + style.drop + style.size * 0.35).ceil();
+    let side = |v: f32| ((v + 2.0 * around).ceil() as u32).next_multiple_of(2);
+    let mut picture = blank((side(width), side(height)));
+    for (i, l) in set.iter().enumerate() {
+        let x = around + align * (width - l.width);
+        let y = around + (i as f32 + 0.5) * step + style.size * 0.36;
+        letters.draw(&mut picture, l, x, y, style, |_| style.ink);
+    }
+    let mut missing: Vec<char> = set.iter().flat_map(|l| l.missing.iter().copied()).collect();
+    missing.sort_unstable();
+    missing.dedup();
+    Block {
+        picture,
+        width,
+        height,
+        around,
+        missing: missing.into_iter().collect(),
+    }
+}
+
+/// Write the block as a film of `frames` frames: it comes and goes softly.
+pub fn block_film(b: &Block, frames: u64, rate: (u32, u32), out: &str) {
+    let size = (b.picture.width(), b.picture.height());
+    let mut reel = Reel::new(out, size, rate);
+    let (come, go) = ([0.3, 0.65, 0.9], [0.65, 0.3]);
+    let still = frames.saturating_sub((come.len() + go.len()) as u64);
+    if still < 6 {
+        reel.show(&b.picture, frames);
+        return reel.finish();
+    }
+    for solid in come {
+        reel.show(&scaled(&b.picture, 1.0, solid), 1);
+    }
+    reel.show(&b.picture, still);
+    for solid in go {
+        reel.show(&scaled(&b.picture, 1.0, solid), 1);
+    }
+    reel.finish();
 }
