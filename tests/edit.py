@@ -378,9 +378,10 @@ class Run:
                 return f"{name} {words}", False, said
             got = levels(out)
             want = [made[name][round(a * 25) + i] for a, b in starts for i in range(round((b - a) * 25))]
-            # where the sound begins a little before the picture, the whole file is that much longer: its first picture stands
+            # where the sound begins a little before the picture, the whole file is that much longer: its first picture
+            # stands, or its last where FFmpeg (9.1) counts from the picture
             late = len(got) - len(want) == 1 and starts == [(0, 20)]
-            off = max([abs(a - b) for a, b in zip(got[late:], want)] or [999])
+            off = min(max([abs(a - b) for a, b in zip(got[at:], want)] or [999]) for at in {0, int(late)})
             tone = subprocess.run(["ffmpeg", "-v", "info", "-i", str(out), "-af", "silencedetect=n=-40dB:d=0.2", "-f", "null", "-"],
                                   capture_output=True, text=True).stderr
             first = re.search(r"silence_end: ([\d.]+)", tone)
