@@ -114,6 +114,12 @@ long as before, and the pictures are the same. A run that was stopped goes on wh
 stretch make it once. The stretches lie in the cache folder, for their owner alone, for seven days and up to 1 GB;
 `--no-cache` or `FFMPEG_SKILL_CACHE=off` keeps none.
 
+## A whole video in one picture
+
+`look IN --strip` draws time from left to right, a row for every two minutes, and lists the moments at which the picture
+becomes another one (`changes` with `--json`). Of 17 joins in a film of three and a half minutes it names all 17 to a tenth
+of a second. Past five minutes only key pictures are read: ten minutes of 1920x1080 take 14 s.
+
 ## Somebody before a green screen
 
 `edit IN -o OUT --behind PHOTO_OR_VIDEO` puts them before something else, their sound stays. The colour, green or blue, and

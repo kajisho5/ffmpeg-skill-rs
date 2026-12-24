@@ -24,6 +24,7 @@ use crate::py::{
 use crate::round_to;
 use crate::runner::{ffmpeg_base, ffmpeg_filters, require_tool, run_ffmpeg, still_input_args};
 use crate::state::{die, die_hint, info, note, record_fallback, st};
+use crate::strip;
 use serde_json::{Value, json};
 
 const TOOL: &str = "look";
@@ -55,6 +56,13 @@ pub fn options() -> Vec<Opt> {
             Ty::Str,
             "a sheet of one part: 2/4 is the second quarter, so several agents can look through a long video at the same time",
             Val::None,
+        ),
+        opt(
+            &["--strip", "--timeline"],
+            "strip",
+            Ty::Flag,
+            "the whole video, or the part, as one picture with time from left to right, and the moments at which something changes",
+            Val::Bool(false),
         ),
         opt(
             &["--width"],
@@ -397,6 +405,7 @@ pub fn main() {
     let stem = path_stem(&input);
     let outdir = path_parent(output.as_deref().unwrap_or(&input));
     let mut no_timecode = a.flag("no_timecode");
+    let mut changes: Vec<f64> = vec![];
     let filters = ffmpeg_filters();
     if !no_timecode && !filters.is_empty() && !filters.contains("drawtext") {
         no_timecode = true;
@@ -676,6 +685,73 @@ pub fn main() {
             run_ffmpeg(cmd, true);
             outputs.push(out);
         }
+    } else if a.flag("strip") {
+        let file = meta["file"].as_str().unwrap_or("the input").to_string();
+        let long = input_length(&meta, &file);
+        let fps = meta["video"]["fps"].as_f64().unwrap_or(0.0);
+        if long == 0.0 {
+            die("--strip needs a video of a known length");
+        }
+        let (from, to) = stretch(&a, long, fps);
+        let shape = strip::Shape::of(to - from, (width.max(200) / 2 * 2) as usize);
+        let out = match &output {
+            Some(o) if IMAGE_EXTS.contains(&path_suffix(o).to_lowercase().as_str()) => o.clone(),
+            _ => path_join(&outdir, &format!("{stem_part}_strip.png")),
+        };
+        let mut cmd = ffmpeg_base();
+        // key pictures alone are enough where there are more of them than columns need
+        if to - from > 300.0 {
+            cmd.extend(["-skip_frame", "nokey"].map(String::from));
+        }
+        let (pre, trim) = picture_seek(&meta, from, None);
+        cmd.extend(pre);
+        cmd.extend([
+            "-t".into(),
+            format!("{:.6}", to - from),
+            "-i".into(),
+            input.clone(),
+        ]);
+        let font = if no_timecode {
+            String::new()
+        } else {
+            format!("{font_prefix} ").trim().into()
+        };
+        let vf = format!(
+            "{trim}{lab}tpad=stop_mode=clone:stop_duration=60,{}",
+            shape.filters(from, &font)
+        );
+        let map = format!("0:{PROBED_VIDEO}");
+        cmd.extend(
+            [
+                "-map",
+                &map,
+                "-vf",
+                &vf,
+                "-frames:v",
+                "1",
+                "-update",
+                "1",
+                &out,
+            ]
+            .map(String::from),
+        );
+        run_ffmpeg(cmd, true);
+        if !st().dry_run {
+            let high = (shape.rows * (strip::HIGH + strip::UNDER)) as i64;
+            if let Some(rgb) = png_pixels(&out, shape.wide as i64, high) {
+                changes = shape.changes(&rgb, from);
+            }
+            let said: Vec<String> = changes.iter().take(40).map(|t| strip::said(*t)).collect();
+            info(&match said.len() {
+                0 => "nothing changes all at once".to_string(),
+                _ => format!(
+                    "something changes at {}{}",
+                    said.join(", "),
+                    if changes.len() > 40 { ", ..." } else { "" }
+                ),
+            });
+        }
+        outputs.push(out);
     } else {
         let tiles = a.str("tiles").unwrap_or_default();
         let lower = tiles.to_lowercase();
@@ -808,6 +884,10 @@ pub fn main() {
         }
     }
     let mut extra: Vec<(String, Value)> = vec![("outputs".into(), json!(outputs))];
+    if a.flag("strip") {
+        let all: Vec<Value> = changes.iter().map(|t| crate::cache::short(*t)).collect();
+        extra.push(("changes".into(), json!(all)));
+    }
     if let Some(i) = ink {
         extra.push(("ink".into(), i));
     }

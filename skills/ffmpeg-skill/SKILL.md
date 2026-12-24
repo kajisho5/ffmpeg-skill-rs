@@ -54,9 +54,9 @@ person can change the clip and gets a line to paste back to you).
 ## Look
 
 `ffmpeg-skill check IN` only measures (size, length, loudness) and writes nothing. `ffmpeg-skill look IN` makes one
-picture of twelve moments of a video, each with its time; `--from 10:00 --to 15:00` for a part of it. To find when
-something changes, look at all of it and then only between the two moments it lies between: three looks find the second
-in an hour. `ffmpeg-skill review IN` lets the person edit by hand in the browser.
+picture of twelve moments of a video, each with its time; `--from 10:00 --to 15:00` for a part of it. `ffmpeg-skill look IN --strip`
+puts the whole video into one picture, time from left to right, and says at which moments something changes: the first thing
+to ask of a long one. `ffmpeg-skill review IN` lets the person edit by hand in the browser.
 
 ## An ffmpeg command of your own
 

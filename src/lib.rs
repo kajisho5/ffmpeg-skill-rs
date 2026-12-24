@@ -67,6 +67,7 @@ pub mod smart;
 pub mod stage;
 pub mod stagecache;
 pub mod state;
+pub mod strip;
 pub mod teach;
 pub mod text;
 pub mod text_tables;
