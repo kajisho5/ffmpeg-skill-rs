@@ -2222,7 +2222,7 @@ impl Caption {
                 fades: (fade(fade_in), fade(fade_out)),
                 slides: None,
                 rises: (self.animate == "slide")
-                    .then(|| (30.0 * play_h as f64 / 288.0, SLIDE_MS as f64 / 1000.0)),
+                    .then_some((30.0 * play_h as f64 / 288.0, SLIDE_MS as f64 / 1000.0)),
             };
             let mut built = vec![];
             for (i, line) in lines.iter().enumerate() {
