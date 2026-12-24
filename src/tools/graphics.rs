@@ -32,7 +32,7 @@ use crate::decision::{
     overlay_format, time_arg, truthy, video_args, windowed_overlay_x, with_cfr,
 };
 use crate::emit::emit;
-use crate::emoji::{self, Layer, Onto, Support, X};
+use crate::emoji::{self, Held, Onto, Pictures, Script, Support};
 use crate::fonts::{Asked, language_name, script_font_for_text};
 use crate::layers::{
     alpha_report, kept_audio_args, layer_base_chain, measure_placement, safe_margins_px,
@@ -41,7 +41,6 @@ use crate::layers::{
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use crate::probe::{Role, probe};
 use crate::py::{escape_drawtext, g, py_str};
-use crate::round_to;
 use crate::runner::{
     drawtext_text_opts, ffmpeg_base, refuse_env, refuse_output_is_input, require_filter,
     run_keeping_subtitles,
@@ -289,9 +288,9 @@ fn ass_field(name: &str) -> String {
     if out.is_empty() { "Sans".into() } else { out }
 }
 
-/// _ass_overlay.text_overlay_ass(elements, play_w, play_h, path): the ASS document (written
-/// UTF-8 with a BOM by the caller).
-fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> String {
+/// _ass_overlay.text_overlay_ass(elements, play_w, play_h, path): the ASS document, its head and
+/// its events (written UTF-8 with a BOM by the caller).
+fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> (Vec<String>, Vec<String>) {
     let mut header: Vec<String> = [
         "[Script Info]".to_string(),
         "ScriptType: v4.00+".into(),
@@ -349,17 +348,18 @@ fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> String {
             "Dialogue: 0,{},{},{name},,0,0,0,,{{{tags}}}{}",
             ass_time(el.start),
             ass_time(el.end),
-            ass_escape(&el.text).replace(EMOJI_SENTINEL, &emoji_placeholder(gap, el.box_alpha))
+            ass_escape(&el.text).replace(
+                EMOJI_SENTINEL,
+                &emoji_placeholder(gap, el.box_alpha, el.boxed)
+            )
         ));
     }
-    let mut lines = header;
-    lines.extend([
+    header.extend([
         String::new(),
         "[Events]".into(),
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text".into(),
     ]);
-    lines.extend(events);
-    lines.join("\n") + "\n"
+    (header, events)
 }
 
 /// fonts.font_family_of_file(path): the family name fc-scan reads from the file, else its stem.
@@ -481,20 +481,17 @@ impl Emoji {
     }
 }
 
-/// Take the emoji that have a picture out of a line of text, and lay the picture where each was.
-fn place_emoji(
+/// Take the emoji that have a picture out of a text, a gap in place of each. `name`: the text's
+/// style. None where it has none.
+fn hold_emoji(
     el: &mut El,
+    name: String,
     drawn: &mut Emoji,
-    assets: Option<&str>,
-    scale_em: f64,
-    frame: (f64, f64),
+    pictures: &mut Pictures,
+    asked: (f64, f64),
     window: (f64, f64),
-    pictures: &mut Vec<Layer>,
-) {
-    let whole: Vec<char> = el.text.chars().collect();
-    if emoji_clusters(&whole).is_empty() {
-        return;
-    }
+) -> Option<Held> {
+    let (scale_em, em_share) = asked;
     let lines: Vec<String> = el.text.split('\n').map(String::from).collect();
     let line_h = el.size * 1.2;
     let block = lines.len() as f64 * line_h;
@@ -503,8 +500,26 @@ fn place_emoji(
         4..=6 => el.y - block / 2.0,
         _ => el.y - block,
     };
-    let box_px = el.box_px as f64;
-    let on = |v: f64, room: f64| v.min(room - box_px).max(0.0).round_ties_even() as i64;
+    let sliding = el.x_expr.as_ref();
+    let (start, end) = if sliding.is_some() {
+        window
+    } else {
+        (el.start, el.end)
+    };
+    let (fade_in, fade_out) = el.fade.unwrap_or((0, 0));
+    let mut held = Held {
+        text: String::new(),
+        style: name,
+        pictures: vec![],
+        reckoned: vec![],
+        side: el.box_px,
+        em: el.size * em_share,
+        start,
+        end,
+        fades: (fade_in as f64 / 1000.0, fade_out as f64 / 1000.0),
+        slides: sliding.map(|x| (x.clone(), el.x)),
+        rises: None,
+    };
     let mut rebuilt: Vec<String> = vec![];
     for (k, line) in lines.iter().enumerate() {
         let chars: Vec<char> = line.chars().collect();
@@ -514,63 +529,53 @@ fn place_emoji(
             2 | 5 | 8 => el.x - line_w / 2.0,
             _ => el.x - line_w,
         };
-        let y = top + k as f64 * line_h + (line_h - box_px) / 2.0;
+        let y = top + k as f64 * line_h + (line_h - el.box_px as f64) / 2.0;
         let backwards = BIDI_SCRIPTS.contains(&detect_script(line, None));
         let (mut built, mut cursor) = (String::new(), 0);
         for (at, cluster) in emoji_clusters(&chars) {
-            let end = at + cluster.len();
+            let after = at + cluster.len();
             let name = emoji::codepoint_name(&cluster);
             if !drawn.seen.contains(&name) {
                 drawn.seen.push(name.clone());
             }
-            let Some(asset) = emoji::asset_for(&cluster, assets) else {
+            let Some(file) = pictures.of(&cluster, el.box_px) else {
                 if !drawn.missing.contains(&name) {
                     drawn.missing.push(name);
                 }
-                built.extend(&chars[cursor..end]);
-                cursor = end;
+                built.extend(&chars[cursor..after]);
+                cursor = after;
                 continue;
             };
             let upto = |n: usize| {
                 width_em_with(&chars[..n].iter().collect::<String>(), scale_em) * el.size
             };
             let before = if backwards {
-                line_w - upto(end)
+                line_w - upto(after)
             } else {
                 upto(at)
             };
-            let sliding = el.x_expr.as_ref();
-            let (fade_in, fade_out) = el.fade.unwrap_or((0, 0));
-            let (from, to) = if sliding.is_some() {
-                window
-            } else {
-                (el.start, el.end)
-            };
-            let layer = Layer {
-                asset,
-                size: el.box_px,
-                x: match sliding {
-                    Some(x) => X::Moves(format!("({x})+{before:.0}")),
-                    None => X::At(on(left + before, frame.0)),
-                },
-                y: on(y, frame.1),
-                start: round_to(from, 3),
-                end: round_to(to, 3),
-                fade_in: fade_in as f64 / 1000.0,
-                fade_out: fade_out as f64 / 1000.0,
-            };
-            // a line that slides is three elements on one path, and its picture is one layer
-            if sliding.is_none() || !pictures.contains(&layer) {
-                pictures.push(layer);
-            }
+            held.pictures.push(file);
+            held.reckoned.push((left + before, y));
             built.extend(&chars[cursor..at]);
             built.push(EMOJI_SENTINEL);
-            cursor = end;
+            cursor = after;
         }
         built.extend(&chars[cursor..]);
         rebuilt.push(built);
     }
+    if held.pictures.is_empty() {
+        return None;
+    }
     el.text = rebuilt.join("\n");
+    // where the line comes to rest
+    held.text = format!(
+        "{{\\an{}\\pos({:.0},{:.0})}}{}",
+        el.align,
+        el.x,
+        el.y,
+        ass_escape(&el.text)
+    );
+    Some(held)
 }
 
 fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
@@ -1589,24 +1594,30 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         .or(script_face.as_ref().map(|f| f.0.as_str()))
         .map(dir_of);
     let mut ass_path: Option<String> = None;
-    let mut pictures: Vec<Layer> = vec![];
+    let mut held: Vec<Held> = vec![];
+    let mut head: Vec<String> = vec![];
     if ass {
         let scale_em = a.float("emoji_scale").unwrap_or(1.0);
-        for el in &mut elements {
-            el.box_px = (el.size * scale_em).round_ties_even() as i64;
+        let share = emoji::em_share(font_used["file"].as_str());
+        let mut pictures = Pictures::new(emoji_assets.as_deref());
+        for (i, el) in elements.iter_mut().enumerate() {
+            el.box_px = emoji::side(el.size, scale_em, share);
             if drawn.mode == Some("png") {
-                place_emoji(
+                let found = hold_emoji(
                     el,
+                    format!("E{i}"),
                     &mut drawn,
-                    emoji_assets.as_deref(),
-                    scale_em,
-                    (wf, hf),
-                    (s, e),
                     &mut pictures,
+                    (scale_em, share),
+                    (s, e),
                 );
+                // a line that slides is three elements on one path, and its pictures are laid once
+                let again = |h: &Held| h.slides.is_some() && held.iter().any(|o| o.text == h.text);
+                held.extend(found.filter(|h| !again(h)));
             }
         }
-        emoji::refuse_too_many(pictures.len(), a.int("emoji_max").unwrap_or(60));
+        let count = held.iter().map(|h| h.pictures.len()).sum();
+        emoji::refuse_too_many(count, a.int("emoji_max").unwrap_or(60));
         if let Some(support) = &drawn.support {
             support.say_missing(&drawn.missing);
         }
@@ -1631,8 +1642,10 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
                 elements.len()
             ));
         } else {
-            let body = text_overlay_ass(&elements, w, h);
-            crate::analysis::write_sidecar(&path, &format!("\u{feff}{body}"));
+            let (top, events) = text_overlay_ass(&elements, w, h);
+            let body = [&top[..], &events].concat().join("\n");
+            crate::analysis::write_sidecar(&path, &format!("\u{feff}{body}\n"));
+            head = top;
             info(&format!(
                 "wrote {path} ({} text elements, rendered through libass)",
                 elements.len()
@@ -1739,6 +1752,15 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             .collect();
     }
 
+    let layers = emoji::laid(
+        &held,
+        &Script {
+            head: &head,
+            frame: (w, h),
+            fonts_dir: ass_fonts_dir.as_deref(),
+            shaping: false,
+        },
+    );
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), input.clone()]);
     let mut last = "vtxt";
@@ -1778,7 +1800,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         );
         chains.push(format!("[vout]{vf}[vtxt]"));
         let (laid, inputs) = emoji::filter_chain(
-            &pictures,
+            &layers,
             &Onto {
                 base: "vtxt",
                 out: "vfinal",
@@ -1863,7 +1885,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
                 "clusters": drawn.names(ass),
                 "assets": emoji_assets,
                 "missing": drawn.missing,
-                "overlays": pictures.len(),
+                "overlays": layers.len(),
             }),
         ));
     }

@@ -100,6 +100,8 @@ Drawn text has two tests of its own. `tests/text.py` asks both versions how wide
 script it is in and where its lines break, for thousands of texts in 24 languages; `tests/compare_words.py`
 runs caption, overlay, graphics, grid and waveform with the same words, mixed scripts and emoji, and
 compares the font picked, the subtitle file, the pictures laid over the emoji and every frame.
+An emoji's place is not compared: 5.0 asks libass where the gap is and 4.x reckons it, so `tests/emoji.py`
+looks at the frames instead (no letter under a picture, the letters beside it near, its middle at theirs).
 What a character is comes from `src/text_tables.rs`, which `tests/gen_text_tables.py` writes from 4.x
 and from Unicode.
 

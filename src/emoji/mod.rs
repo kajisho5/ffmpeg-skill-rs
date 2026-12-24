@@ -1,11 +1,17 @@
-//! Emoji: what this machine's ffmpeg draws of them, the pictures given for them, and their layers.
+//! Emoji: what this machine's ffmpeg draws of them, and the pictures laid over the text instead: a
+//! folder's, or the ones of the machine's own colour face.
+
+mod gaps;
+
+pub use gaps::{Held, Onto, Script, em_share, filter_chain, laid};
 
 use crate::chars::emoji_clusters;
 use crate::cuetimes::ws;
 use crate::decision::escape_filter_path;
 use crate::runner::{make_temp_dir, remove_temp_dir};
-use crate::state::{DieOpts, die_with, info, warn};
+use crate::state::{DieOpts, die_with, info, st, warn};
 pub use crate::text_tables::EMOJI_ASSET_HINT;
+use senses::letters::Letters;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -58,10 +64,65 @@ pub fn asset_for(cluster: &[char], dir: Option<&str>) -> Option<String> {
     None
 }
 
+/// The pictures of a run's emoji: those of a folder, and for what it lacks those of the machine's
+/// own colour face, written to the run's private folder.
+pub struct Pictures {
+    folder: Option<String>,
+    letters: Option<Letters>,
+    drawn: Vec<(String, Option<String>)>,
+}
+
+impl Pictures {
+    pub fn new(folder: Option<&str>) -> Self {
+        Pictures {
+            folder: folder.map(String::from),
+            letters: None,
+            drawn: vec![],
+        }
+    }
+
+    /// The file of an emoji's picture, `side` pixels square.
+    pub fn of(&mut self, cluster: &[char], side: i64) -> Option<String> {
+        if let Some(file) = asset_for(cluster, self.folder.as_deref()) {
+            return Some(file);
+        }
+        let name = format!("{}-{side}.png", codepoint_name(cluster));
+        if let Some(known) = self.drawn.iter().find(|d| d.0 == name) {
+            return known.1.clone();
+        }
+        let letters = self.letters.get_or_insert_with(|| Letters::new("en", &[]));
+        let text: String = cluster.iter().collect();
+        let file = letters
+            .emoji(&text, side.clamp(8, 2048) as u32)
+            .and_then(|p| {
+                let dry = st().dry_run;
+                let file = crate::os::path_join(&crate::runner::text_tmpdir(!dry), &name);
+                (dry || std::fs::write(&file, p.encode_png().ok()?).is_ok()).then_some(file)
+            });
+        self.drawn.push((name, file.clone()));
+        file
+    }
+}
+
+/// The colour emoji face this program draws from itself, where one is installed.
+fn own_face() -> Option<String> {
+    static KNOWN: OnceLock<Option<String>> = OnceLock::new();
+    let look = || {
+        let mut letters = Letters::new("en", &[]);
+        let family = FAMILIES.iter().find(|f| letters.has(f))?;
+        letters.emoji("🎉", 32).map(|_| family.to_string())
+    };
+    KNOWN.get_or_init(look).clone()
+}
+
+const FAMILIES: [&str; 3] = ["Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji"];
+
 /// What this machine draws of an emoji, and how that is known.
 #[derive(Clone)]
 pub struct Support {
     pub mode: &'static str,
+    /// The colour face pictures are drawn from.
+    pub face: Option<String>,
     pub color_font: Option<String>,
     pub color_font_file: Option<String>,
     pub libass_color: Option<bool>,
@@ -71,6 +132,11 @@ pub struct Support {
 }
 
 impl Support {
+    /// Is there a folder of pictures, or a face to draw them from?
+    fn has_pictures(&self) -> bool {
+        self.assets.is_some() || self.face.is_some()
+    }
+
     pub fn json(&self) -> Value {
         json!({
             "mode": self.mode,
@@ -79,6 +145,7 @@ impl Support {
             "libass_color": self.libass_color,
             "libass_glyph": self.libass_glyph,
             "assets": self.assets,
+            "face": self.face,
             "detail": self.detail,
             "fix": EMOJI_ASSET_HINT,
         })
@@ -92,12 +159,13 @@ pub fn choose(asked: &str, support: &Support, boxes: &str) -> &'static str {
     let refuse = |msg: String| die_with("input", msg, DieOpts::default());
     match asked {
         "auto" => support.mode,
+        "color" if support.libass_color != Some(true) && support.has_pictures() => "png",
         "color" if support.libass_color != Some(true) => refuse(format!(
             "--emoji color: this ffmpeg renders emoji monochrome through libass ({detail}) -- pass --emoji-assets DIR for colour, or --emoji mono"
         )),
         "color" => "color",
-        "png" if support.assets.is_none() => refuse(format!(
-            "--emoji png: no emoji assets directory resolved -- {EMOJI_ASSET_HINT}"
+        "png" if !support.has_pictures() => refuse(format!(
+            "--emoji png: no emoji assets directory resolved, and no colour emoji face installed -- {EMOJI_ASSET_HINT}"
         )),
         "png" => "png",
         "mono" if support.libass_glyph == Some(false) => refuse(format!(
@@ -214,7 +282,6 @@ fn printed(cmd: &mut Command, limit: Duration) -> Option<Vec<u8>> {
 
 /// An installed colour emoji face: its family and file, and whether fontconfig answered at all.
 fn color_font() -> (Option<String>, Option<String>, bool) {
-    const FAMILIES: [&str; 3] = ["Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji"];
     let Some(exe) = crate::runner::which("fc-list") else {
         return (None, None, false);
     };
@@ -300,9 +367,10 @@ pub fn support(assets: Option<&str>, fonts_dir: Option<&str>) -> Support {
     let assets = assets
         .filter(|a| !a.is_empty() && Path::new(a).is_dir())
         .map(String::from);
+    let face = own_face();
     let mode = if libass_color == Some(true) {
         "color"
-    } else if assets.is_some() {
+    } else if assets.is_some() || face.is_some() {
         "png"
     } else if family.is_some() && libass_glyph == Some(false) {
         "none"
@@ -311,7 +379,10 @@ pub fn support(assets: Option<&str>, fonts_dir: Option<&str>) -> Support {
     } else {
         "none"
     };
-    let detail = if !answered {
+    let own = face.as_ref().filter(|_| libass_color != Some(true));
+    let detail = if let Some(face) = own {
+        format!("{face} is installed: its emoji are laid over the text as pictures")
+    } else if !answered {
         "no fontconfig on this machine; the PNG overlay path needs none".into()
     } else if libass_color == Some(true) {
         format!(
@@ -338,6 +409,7 @@ pub fn support(assets: Option<&str>, fonts_dir: Option<&str>) -> Support {
     };
     let found = Support {
         mode,
+        face,
         color_font: family,
         color_font_file: file,
         libass_color,
@@ -349,120 +421,10 @@ pub fn support(assets: Option<&str>, fonts_dir: Option<&str>) -> Support {
     found
 }
 
-/// One picture on the frame: which, how large, where, from when to when, and its fades.
-#[derive(Clone, PartialEq)]
-pub struct Layer {
-    pub asset: String,
-    pub size: i64,
-    /// A place in pixels, or an expression of the time.
-    pub x: X,
-    pub y: i64,
-    pub start: f64,
-    pub end: f64,
-    pub fade_in: f64,
-    pub fade_out: f64,
-}
-
-#[derive(Clone, PartialEq)]
-pub enum X {
-    At(i64),
-    Moves(String),
-}
-
-/// Seconds as whole milliseconds, as `{:.3f}` writes them.
-fn ms(v: f64) -> i64 {
-    (crate::round_to(v, 3) * 1000.0).round() as i64
-}
-
-type Group = (String, i64, i64, i64, Option<(i64, i64)>);
-
-impl Layer {
-    /// Layers that share one input and its fades.
-    fn group(&self) -> Group {
-        let fades = (ms(self.fade_in), ms(self.fade_out));
-        let window = (fades != (0, 0)).then(|| (ms(self.start), ms(self.end)));
-        (self.asset.clone(), self.size, fades.0, fades.1, window)
-    }
-}
-
-/// How the layers are put on the picture.
-pub struct Onto<'a> {
-    pub base: &'a str,
-    pub out: &'a str,
-    pub first_input: usize,
-    pub to_yuv: &'a str,
-    pub base_chain: &'a str,
-    pub overlay_opts: &'a str,
-}
-
-/// emoji_filter_chain(plan, ...): the chains, and the inputs they read.
-pub fn filter_chain(layers: &[Layer], onto: &Onto) -> (Vec<String>, Vec<Vec<String>>) {
-    if layers.is_empty() {
-        return (vec![], vec![]);
-    }
-    let mut groups: Vec<Group> = Vec::new();
-    for l in layers {
-        if !groups.contains(&l.group()) {
-            groups.push(l.group());
-        }
-    }
-    let mut chains = Vec::new();
-    let mut inputs = Vec::new();
-    for (k, group) in groups.iter().enumerate() {
-        let (asset, size, fade_in, fade_out, window) = group;
-        let uses = layers.iter().filter(|l| l.group() == *group).count();
-        let mut chain = format!(
-            "[{}:v]format=rgba,scale={size}:{size}",
-            onto.first_input + k
-        );
-        if let Some((start, end)) = window {
-            let s = |ms: i64| format!("{:.3}", ms as f64 / 1000.0);
-            let words = ["-loop", "1", "-t", &s(*end), "-i", asset];
-            inputs.push(words.iter().map(|w| w.to_string()).collect());
-            if *fade_in != 0 {
-                chain += &format!(",fade=t=in:st={}:d={}:alpha=1", s(*start), s(*fade_in));
-            }
-            if *fade_out != 0 {
-                let from = (*start).max(end - fade_out);
-                chain += &format!(",fade=t=out:st={}:d={}:alpha=1", s(from), s(*fade_out));
-            }
-        } else {
-            inputs.push(vec!["-i".into(), asset.clone()]);
-        }
-        chain += onto.to_yuv;
-        if uses > 1 {
-            chain += &format!(",split={uses}");
-        }
-        for j in 0..uses {
-            chain += &format!("[e{k}_{j}]");
-        }
-        chains.push(chain);
-    }
-    let mut current = onto.base.to_string();
-    if !onto.base_chain.is_empty() {
-        chains.push(format!("[{current}]{}null[ebase]", onto.base_chain));
-        current = "ebase".into();
-    }
-    let mut used = vec![0usize; groups.len()];
-    for (j, l) in layers.iter().enumerate() {
-        let k = groups.iter().position(|g| *g == l.group()).unwrap();
-        let next = if j + 1 == layers.len() {
-            onto.out.to_string()
-        } else {
-            format!("eov{j}")
-        };
-        let x = match &l.x {
-            X::At(x) => x.to_string(),
-            X::Moves(x) => format!("'{x}'"),
-        };
-        chains.push(format!(
-            "[{current}][e{k}_{}]overlay=x={x}:y={}:enable='between(t,{:.3},{:.3})'{}[{next}]",
-            used[k], l.y, l.start, l.end, onto.overlay_opts
-        ));
-        used[k] += 1;
-        current = next;
-    }
-    (chains, inputs)
+/// How large a picture is beside letters of this font size: as large against the letters in every
+/// face, whatever part of the size their own em is (`em_share`).
+pub fn side(size: f64, scale: f64, share: f64) -> i64 {
+    (size * scale * (share / 0.86).min(1.0)).round_ties_even() as i64
 }
 
 /// Refuse more layers than --emoji-max.

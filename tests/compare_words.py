@@ -10,6 +10,7 @@ import argparse
 import difflib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -134,6 +135,27 @@ def cases():
         yield "grid", f"emoji {name}: labels", [f"@{text.splitlines()[0]}.mp4", "@v.mp4", "--cols", "2", "--rows", "1", "-o", "OUT.mp4"]
 
 
+# 5.0 asks libass where an emoji's gap is and sizes the picture by the letters' own em (tests/emoji.py looks at the
+# frames); 4.x reckons both. So the place and the size are left out here, and with them what they move.
+_PLACED = [(re.compile(a), b) for a, b in (
+    (r"(\[\d+:v\]format=rgba,scale=)\d+:\d+", r"\1S:S"),
+    (r"overlay=x=(?:'[^']*'|\d+):y=(?:'[^']*'|\d+):enable='between", "overlay=x=X:y=Y:enable='between"),
+    # and the gap itself, which leaves the box of a boxed line whole
+    (r"\{\\(?:alpha|1a)&HFF&\\fsp[\d.]+\}\u200b\{[^}]*\\fsp0\}", "<gap>"),
+)]
+
+
+def without_places(value):
+    if isinstance(value, dict):
+        return {k: without_places(v) for k, v in value.items() if k not in ("placement", "av")}
+    if isinstance(value, list):
+        return [without_places(v) for v in value]
+    if isinstance(value, str):
+        for a, b in _PLACED:
+            value = a.sub(b, value)
+    return value
+
+
 def fixtures(into: Path, wanted) -> None:
     into.mkdir()
     run = lambda *a: subprocess.run(["ffmpeg", "-v", "error", "-y", *a], check=True, cwd=into)
@@ -168,11 +190,13 @@ def main() -> int:
 
     def one(numbered):
         i, (tool, name, argv) = numbered
+        pictures = "COPY:emoji" in argv
         sides = ([sys.executable, str(scripts / f"{tool}.py")], [str(tools / (tool + compare.EXE))])
         got = []
         for side, base in zip("pr", sides):
             d = work / f"{i:04d}{side}"
-            got.append(compare.run_write_case(base, argv, d, work / "fx"))
+            o = compare.run_write_case(base, argv, d, work / "fx")
+            got.append(compare._mask_sizes(without_places(o)) if pictures else o)
             shutil.rmtree(d, ignore_errors=True)
         return got
 

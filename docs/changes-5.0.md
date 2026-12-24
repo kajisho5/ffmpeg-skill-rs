@@ -37,6 +37,13 @@ Kept as they are: `crop`, every second spelling (`--size`, `--language`, `--seco
 and projects (relative to the frame, so one file serves every size), the words `--filler` removes in
 Japanese, `cut --no-keep-hevc`, `overlay --emoji`.
 
+An emoji in the text of `caption` and `graphics` is drawn in colour from the emoji face the machine has (Apple Color
+Emoji, Segoe UI Emoji, Noto Color Emoji); 4.x needed a folder of pictures (`--emoji-assets`, which still works and goes
+first) and left the emoji out without one. It stands in its own gap: libass is asked where the gap came to be, where 4.x
+reckoned it from average letter widths and laid the picture beside the gap or over a letter in Japanese, Arabic and any
+bold or narrow face. It is as large as the letters beside it in every face, a box behind the line goes on behind it, and
+it slides up with its line.
+
 Every tool now reads a value below zero whatever its unit is (`--gain -3dB`, `--sound-delay -500ms`); 4.x took
 a bare number only. `multicam --switch 4` changes the camera every four seconds (`--auto 4` still does).
 

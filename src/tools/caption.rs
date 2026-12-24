@@ -26,7 +26,7 @@ use crate::decision::{
     fmt_secs, overlay_format, truthy, video_args, with_cfr,
 };
 use crate::emit::emit;
-use crate::emoji::{self, Layer, Onto, X};
+use crate::emoji::{self, Held, Onto, Pictures, Script};
 use crate::fonts::{Asked, script_font_for_text};
 use crate::layers::{kept_audio_args, layer_base_chain, measure_placement};
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
@@ -1457,8 +1457,6 @@ struct Caption {
     fit_cue_em: Option<Vec<Option<f64>>>,
     fit_cue_size: Option<Vec<i64>>,
     fit_sizes_out: Option<Vec<Option<i64>>>,
-    /// The gap an emoji's picture keeps in its line.
-    emoji_px: Option<i64>,
     word_timings: Option<Vec<Cue>>,
     play_w: i64,
     play_h: i64,
@@ -1796,8 +1794,17 @@ impl Caption {
         (out, changed)
     }
 
-    /// write_ass(cues, path, args, play_w, play_h, video)
-    fn write_ass(&self, cues: &[Cue], path: &str, play_w: i64, play_h: i64, video: Option<&str>) {
+    /// write_ass(cues, path, args, play_w, play_h, video). `gaps`: how much room each cue's emoji
+    /// get.
+    fn write_ass(
+        &self,
+        cues: &[Cue],
+        gaps: &[Option<i64>],
+        path: &str,
+        play_w: i64,
+        play_h: i64,
+        video: Option<&str>,
+    ) -> Written {
         let scale = play_h as f64 / 288.0;
         let size = round_int(self.size as f64 * scale);
         let margin = round_int(self.margin as f64 * scale);
@@ -1824,8 +1831,6 @@ impl Caption {
         let style_bord = format!("{:.2}", self.outline * scale);
         let word_scale = round_int(self.karaoke_scale);
         let read: Vec<String> = cues.iter().map(|c| strip_markup(&c.2)).collect();
-        let gap = emoji_placeholder(self.emoji_px.unwrap_or(size) as f64, 0x80);
-        let with_gaps = |body: &str| body.replace(EMOJI_SENTINEL, &gap);
         let header = vec![
             "[Script Info]".to_string(),
             "ScriptType: v4.00+".into(),
@@ -1853,8 +1858,11 @@ impl Caption {
         ];
         let rise = (30.0 * scale) as i64;
         let mut lines: Vec<String> = vec![];
+        let mut set: Vec<String> = vec![];
         for (idx, (start, end, text)) in cues.iter().enumerate() {
             let (start, end) = (*start, *end);
+            let gap = emoji_placeholder(gaps[idx].unwrap_or(size) as f64, 0x80, self.boxed);
+            let with_gaps = |body: &str| body.replace(EMOJI_SENTINEL, &gap);
             let anchor = line_anchor(
                 srt_alignment(text).unwrap_or_else(|| align(&self.position)),
                 play_w,
@@ -1888,6 +1896,7 @@ impl Caption {
                     .map(|(i, _)| i)
                     .collect();
                 if real_idx.is_empty() {
+                    set.push(format!("{size_fx}{body}"));
                     lines.push(format!(
                         "Dialogue: 0,{},{},Default,,0,0,0,,{fx}{}",
                         ass_time(start),
@@ -1908,7 +1917,8 @@ impl Caption {
                     acc += d;
                 }
                 let span_ms = acc * 10;
-                for (ev_cs, ev_len, j) in events {
+                let middle = events.len() / 2;
+                for (n, (ev_cs, ev_len, j)) in events.into_iter().enumerate() {
                     let w_start = start + ev_cs as f64 / 100.0;
                     let w_end = start + (ev_cs + ev_len) as f64 / 100.0;
                     let mut styled = vec![];
@@ -1935,7 +1945,11 @@ impl Caption {
                         }
                         styled.push(sl.join(" "));
                     }
-                    let out_body = with_gaps(&styled.join("\\N"));
+                    let out_body = styled.join("\\N");
+                    if n == middle {
+                        set.push(format!("{size_fx}{out_body}"));
+                    }
+                    let out_body = with_gaps(&out_body);
                     let event_fx = animate_fx(
                         &self.animate,
                         ev_cs * 10,
@@ -1983,6 +1997,7 @@ impl Caption {
                     body = format!("{{\\k{lead}}}{body}");
                 }
             }
+            set.push(format!("{size_fx}{body}"));
             lines.push(format!(
                 "Dialogue: 0,{},{},Default,,0,0,0,,{fx}{}",
                 ass_time(start),
@@ -1990,9 +2005,10 @@ impl Caption {
                 with_gaps(&body)
             ));
         }
-        let mut all = header;
+        let mut all = header.clone();
         all.extend(lines);
         write_sidecar(path, &format!("\u{feff}{}\n", all.join("\n")));
+        Written { head: header, set }
     }
 
     fn karaoke_durations(
@@ -2024,6 +2040,13 @@ impl Caption {
         let per = dur_cs.div_euclid(n_words.max(1) as i64).max(1);
         (0, vec![per; n_words])
     }
+}
+
+/// The subtitle file a run wrote: its head, and what each cue is set by, a sentinel at each gap.
+#[derive(Default)]
+struct Written {
+    head: Vec<String>,
+    set: Vec<String>,
 }
 
 /// The claim() of every file this run writes: one artifact per path, none existing unasked.
@@ -2092,7 +2115,8 @@ struct EmojiPlan {
     clusters: Vec<String>,
     assets: Option<String>,
     missing: Vec<String>,
-    layers: Vec<Layer>,
+    /// The cues with a gap for a picture, by their number.
+    held: Vec<(usize, Held)>,
 }
 
 impl EmojiPlan {
@@ -2117,12 +2141,13 @@ impl EmojiPlan {
     }
 }
 
-/// What was asked about emoji.
+/// What was asked about emoji, and how much of the font size the letters' em is.
 struct EmojiAsked {
     mode: String,
     assets: Option<String>,
     scale: f64,
     max: i128,
+    em_share: f64,
 }
 
 impl Caption {
@@ -2157,7 +2182,7 @@ impl Caption {
             clusters,
             assets: asked.assets.clone(),
             missing: vec![],
-            layers: vec![],
+            held: vec![],
         };
         if mode == "none" {
             let why = (asked.mode == "auto").then(|| support.why_none());
@@ -2172,12 +2197,30 @@ impl Caption {
         if mode != "png" || play_w == 0 || play_h == 0 {
             return (cues, Some(plan));
         }
-        let place = Place::of(self, asked.scale);
+        let place = Place::of(self, asked);
+        let (fade_in, fade_out) = animate_fade_ms(&self.animate).unwrap_or((0, 0));
+        let mut pictures = Pictures::new(asked.assets.as_deref());
         let mut out = vec![];
-        for (start, end, text) in cues {
+        for (at, (start, end, text)) in cues.into_iter().enumerate() {
             let lines: Vec<&str> = text.split('\n').collect();
-            let place = place.for_cue(&text, lines.len());
+            let own = self.fit_sizes_out.as_ref().and_then(|s| *s.get(at)?);
+            let place = place.for_cue(&text, lines.len(), own.unwrap_or(self.size));
             let half = f64::max(0.0, (end - start) / 2.0);
+            let fade = |ms: i64| round_to((ms as f64 / 1000.0).min(half), 3);
+            let mut held = Held {
+                text: String::new(),
+                style: "Default".into(),
+                pictures: vec![],
+                reckoned: vec![],
+                side: place.side,
+                em: place.size * asked.em_share,
+                start,
+                end,
+                fades: (fade(fade_in), fade(fade_out)),
+                slides: None,
+                rises: (self.animate == "slide")
+                    .then(|| (30.0 * play_h as f64 / 288.0, SLIDE_MS as f64 / 1000.0)),
+            };
             let mut built = vec![];
             for (i, line) in lines.iter().enumerate() {
                 let chars: Vec<char> = line.chars().collect();
@@ -2185,7 +2228,7 @@ impl Caption {
                 let (mut kept, mut cursor) = (String::new(), 0);
                 for (at, cluster) in emoji_clusters(&chars) {
                     let after = at + cluster.len();
-                    let Some(asset) = emoji::asset_for(&cluster, asked.assets.as_deref()) else {
+                    let Some(file) = pictures.of(&cluster, place.side) else {
                         let name = emoji::codepoint_name(&cluster);
                         if !plan.missing.contains(&name) {
                             plan.missing.push(name);
@@ -2194,17 +2237,8 @@ impl Caption {
                         cursor = after;
                         continue;
                     };
-                    let (x, y) = row.picture(&chars, at, after);
-                    plan.layers.push(Layer {
-                        asset,
-                        size: place.box_px.round_ties_even() as i64,
-                        x: X::At(x),
-                        y,
-                        start: round_to(start, 3),
-                        end: round_to(end, 3),
-                        fade_in: round_to(place.fades.0.min(half), 3),
-                        fade_out: round_to(place.fades.1.min(half), 3),
-                    });
+                    held.pictures.push(file);
+                    held.reckoned.push(row.picture(&chars, at, after));
                     kept.extend(&chars[cursor..at]);
                     kept.push(EMOJI_SENTINEL);
                     cursor = after;
@@ -2212,57 +2246,59 @@ impl Caption {
                 kept.extend(&chars[cursor..]);
                 built.push(kept);
             }
+            if !held.pictures.is_empty() {
+                plan.held.push((at, held));
+            }
             out.push((start, end, built.join("\n")));
         }
-        emoji::refuse_too_many(plan.layers.len(), asked.max);
+        let laid = plan.held.iter().map(|h| h.1.pictures.len()).sum();
+        emoji::refuse_too_many(laid, asked.max);
         support.say_missing(&plan.missing);
-        self.emoji_px = Some(place.box_px.round_ties_even() as i64);
         (out, Some(plan))
     }
 }
 
-/// Where libass puts the lines of a cue, in pixels of the frame.
+/// Where the lines of a cue are reckoned to go, in pixels of the frame: a plan has nothing better,
+/// and a run that could not ask libass falls back on it.
 #[derive(Clone, Copy)]
 struct Place {
     frame: (f64, f64),
     margins: (f64, f64),
     margin: f64,
+    /// The font size, and how an emoji is sized beside it.
     size: f64,
-    line_h: f64,
-    /// An emoji's width, in parts of the type size, and its picture's side.
     scale: f64,
-    box_px: f64,
-    /// The fades of --animate, in seconds: the picture comes and goes with its line.
-    fades: (f64, f64),
+    em_share: f64,
+    side: i64,
     align: u32,
     lines: usize,
 }
 
 impl Place {
-    fn of(c: &Caption, scale: f64) -> Self {
+    fn of(c: &Caption, asked: &EmojiAsked) -> Self {
         let (w, h) = (c.play_w as f64, c.play_h as f64);
-        let size = c.size as f64 * h / 288.0;
         let (left, right) = c.margins_x(c.play_w);
-        let (fade_in, fade_out) = animate_fade_ms(&c.animate).unwrap_or((0, 0));
         Place {
             frame: (w, h),
             margins: (left as f64, right as f64),
             margin: c.margin as f64 * h / 288.0,
-            size,
-            line_h: size * 1.2,
-            scale,
-            box_px: size * scale,
-            fades: (fade_in as f64 / 1000.0, fade_out as f64 / 1000.0),
+            size: 0.0,
+            scale: asked.scale,
+            em_share: asked.em_share,
+            side: 0,
             align: align(&c.position),
             lines: 1,
         }
     }
 
-    /// The same for one cue, which may name its own corner ({\anN}).
-    fn for_cue(self, text: &str, lines: usize) -> Self {
+    /// The same for one cue, which may have its own size and name its own corner ({\anN}).
+    fn for_cue(self, text: &str, lines: usize, size: i64) -> Self {
+        let size = size as f64 * self.frame.1 / 288.0;
         Place {
             align: srt_alignment(text).unwrap_or(self.align),
             lines,
+            size,
+            side: emoji::side(size, self.scale, self.em_share),
             ..self
         }
     }
@@ -2270,15 +2306,16 @@ impl Place {
     fn row(&self, i: usize, line: &str) -> Row<'_> {
         let (i, n) = (i as f64, self.lines as f64);
         let (w, h) = self.frame;
+        let high = self.size * 1.2;
         let words = strip_markup(line);
         let width = width_em_with(&words, self.scale) * self.size;
         let (left, right) = self.margins;
         Row {
             place: self,
             top: match self.align {
-                7..=9 => self.margin + i * self.line_h,
-                4..=6 => h / 2.0 - (n * self.line_h) / 2.0 + i * self.line_h,
-                _ => h - self.margin - (n - i) * self.line_h,
+                7..=9 => self.margin + i * high,
+                4..=6 => h / 2.0 - (n * high) / 2.0 + i * high,
+                _ => h - self.margin - (n - i) * high,
             },
             left: match self.align {
                 1 | 4 | 7 => left,
@@ -2302,7 +2339,7 @@ struct Row<'a> {
 
 impl Row<'_> {
     /// Where the picture of the emoji at `chars[at..after]` goes. A tag before it takes no room.
-    fn picture(&self, chars: &[char], at: usize, after: usize) -> (i64, i64) {
+    fn picture(&self, chars: &[char], at: usize, after: usize) -> (f64, f64) {
         let p = self.place;
         let wide = |cs: &[char]| width_em_with(&cs.iter().collect::<String>(), p.scale) * p.size;
         let before: Vec<char> = strip_markup(&chars[..at].iter().collect::<String>())
@@ -2314,9 +2351,7 @@ impl Row<'_> {
         } else {
             self.left + wide(&before)
         };
-        let y = self.top + (p.line_h - p.box_px) / 2.0;
-        let on = |v: f64, room: f64| v.min(room - p.box_px).max(0.0).round_ties_even() as i64;
-        (on(x, p.frame.0), on(y, p.frame.1))
+        (x, self.top + (p.size * 1.2 - p.side as f64) / 2.0)
     }
 }
 
@@ -2746,7 +2781,6 @@ pub fn main() {
         fit_cue_em: None,
         fit_cue_size: None,
         fit_sizes_out: None,
-        emoji_px: None,
         word_timings: None,
         play_w,
         play_h,
@@ -3512,6 +3546,7 @@ pub fn main() {
             assets: resolve_emoji_assets(assets.as_deref(), has_brand.then_some(&brand)),
             scale: a.float("emoji_scale").unwrap_or(1.0),
             max: a.int("emoji_max").unwrap_or(60),
+            em_share: emoji::em_share(font_used["file"].as_str()),
         };
         let (cues, plan) = c.plan_emoji(src_cues, &asked);
         (emoji_cues, emoji_plan) = (Some(cues), plan);
@@ -3519,7 +3554,7 @@ pub fn main() {
     // a gap for a picture and a line without its emoji are both another text than the file's
     let mut force_ass = emoji_plan
         .as_ref()
-        .is_some_and(|p| !p.layers.is_empty() || p.mode == "none");
+        .is_some_and(|p| !p.held.is_empty() || p.mode == "none");
     // any letter of such a script, not the text's main one: a Thai word in a Japanese cue
     let complex = script_in_text(&sample, |s| SHAPING_SCRIPTS.contains(&s)).is_some();
     if ass_sample_path.is_none()
@@ -3540,6 +3575,7 @@ pub fn main() {
     }
     let mut generated_ass = false;
     let mut cues_for_ass: Vec<Cue> = vec![];
+    let mut written = Written::default();
     if (c.animate != "none" || c.karaoke || force_ass) && ass_sample_path.is_none() {
         cues_for_ass = if let Some(with_gaps) = emoji_cues {
             with_gaps
@@ -3569,7 +3605,12 @@ pub fn main() {
         let (w, h) = display_size(&meta["video"]);
         if !dry {
             let video = truthy(&meta["audio"]).then_some(inp.as_str());
-            c.write_ass(&cues_for_ass, &ass_path, w, h, video);
+            // each emoji's gap, by its cue
+            let mut gaps = vec![None; cues_for_ass.len()];
+            for (at, h) in emoji_plan.iter().flat_map(|p| &p.held) {
+                gaps[*at] = Some(h.side);
+            }
+            written = c.write_ass(&cues_for_ass, &gaps, &ass_path, w, h, video);
         }
         // a dry run lays no word out: with no word timings at all every cue will be an estimate
         let guessed = match c.estimated.get() {
@@ -3763,8 +3804,24 @@ pub fn main() {
     }
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), inp.clone()]);
+    let mut held: Vec<Held> = vec![];
+    if let Some(p) = &mut emoji_plan {
+        for (at, mut h) in p.held.drain(..) {
+            h.text = written.set.get(at).cloned().unwrap_or_default();
+            held.push(h);
+        }
+    }
+    let layers = emoji::laid(
+        &held,
+        &Script {
+            head: &written.head,
+            frame: (c.play_w, c.play_h),
+            fonts_dir: c.fonts_dir.as_deref(),
+            shaping: complex,
+        },
+    );
     let (laid, pictures) = emoji::filter_chain(
-        emoji_plan.as_ref().map_or(&[], |p| &p.layers),
+        &layers,
         &Onto {
             base: "vsub",
             out: "vout",
@@ -3850,7 +3907,7 @@ pub fn main() {
                 "clusters": plan.clusters,
                 "assets": plan.assets,
                 "missing": plan.missing,
-                "overlays": plan.layers.len(),
+                "overlays": layers.len(),
             }),
         ));
     }

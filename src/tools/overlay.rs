@@ -684,7 +684,7 @@ fn with_emoji_left(text: &str, asked: &str) -> String {
     }
     if asked != "none" {
         warn(
-            "emoji are left to the text font here: drawtext loads that one font and has no fallback, so a font without the glyph draws an empty box (monochrome at best with one). --emoji none leaves them out; ffmpeg-skill caption/ffmpeg-skill graphics composite colour PNGs with --emoji-assets",
+            "emoji are left to the text font here: drawtext loads that one font and has no fallback, so a font without the glyph draws an empty box (monochrome at best with one). --emoji none leaves them out; ffmpeg-skill edit --text, caption and graphics draw them in colour",
             "emoji_monochrome",
             vec![],
         );

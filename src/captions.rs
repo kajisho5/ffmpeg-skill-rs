@@ -534,8 +534,11 @@ pub fn ass_base_encoding<'a>(texts: impl IntoIterator<Item = &'a str>) -> i32 {
 }
 
 /// emoji_placeholder(box_px, back_alpha): the override that keeps `box_px` free and draws nothing:
-/// a hidden character of no width with that much space after it.
-pub fn emoji_placeholder(box_px: f64, back_alpha: u32) -> String {
+/// a hidden character of no width with that much space after it. Text on a box keeps its box there.
+pub fn emoji_placeholder(box_px: f64, back_alpha: u32, boxed: bool) -> String {
+    if boxed {
+        return format!("{{\\1a&HFF&\\fsp{box_px:.1}}}\u{200b}{{\\1a&H00&\\fsp0}}");
+    }
     format!(
         "{{\\alpha&HFF&\\fsp{box_px:.1}}}\u{200b}{{\\alpha&H00&\\4a&H{:02X}&\\fsp0}}",
         back_alpha & 0xFF

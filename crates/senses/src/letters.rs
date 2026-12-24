@@ -270,6 +270,55 @@ impl Letters {
         line
     }
 
+    /// An emoji in its own colours, `side` pixels square, as an installed colour face draws it; None
+    /// where no face does.
+    pub fn emoji(&mut self, cluster: &str, side: u32) -> Option<Pixmap> {
+        let style = Style {
+            edge: 0.0,
+            soft: 0.0,
+            drop: 0.0,
+            ..Style::caption(side as f32)
+        };
+        let line = self.line(&[cluster], &style);
+        let drawn = !line.glyphs.is_empty() && line.glyphs.iter().all(|g| g.picture);
+        if !drawn || !line.missing.is_empty() {
+            return None;
+        }
+        let far = side as f32;
+        let wide = (line.width.ceil() as u32).max(side) + 2 * side;
+        let mut on = Pixmap::new(wide, 4 * side)?;
+        self.draw(&mut on, &line, far, 2.5 * far, &style, |_| Ink::WHITE);
+        // what it covers, as large as the square takes it
+        let (mut x0, mut y0, mut x1, mut y1) = (wide, 4 * side, 0, 0);
+        for (i, p) in on.pixels().iter().enumerate() {
+            if p.alpha() > 8 {
+                let (x, y) = (i as u32 % wide, i as u32 / wide);
+                (x0, x1) = (x0.min(x), x1.max(x + 1));
+                (y0, y1) = (y0.min(y), y1.max(y + 1));
+            }
+        }
+        if x0 >= x1 {
+            return None;
+        }
+        let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        let k = far / w.max(h);
+        let mut square = Pixmap::new(side, side)?;
+        square.draw_pixmap(
+            0,
+            0,
+            on.as_ref(),
+            &PixmapPaint {
+                quality: FilterQuality::Bicubic,
+                ..PixmapPaint::default()
+            },
+            Transform::from_translate(-(x0 as f32), -(y0 as f32))
+                .post_scale(k, k)
+                .post_translate((far - w * k) / 2.0, (far - h * k) / 2.0),
+            None,
+        );
+        Some(square)
+    }
+
     /// The outlines of the glyphs `keep` picks, moved to where the line is drawn.
     fn outlines(
         &mut self,
