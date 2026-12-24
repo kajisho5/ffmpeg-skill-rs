@@ -718,7 +718,8 @@ pub fn main() {
             _ => not_ported(TOOL, "a brand logo that is not a string"),
         }
     }
-    // layer_defaults(): a value equal to its default reads as unset
+    // layer_defaults(): what was typed wins, a default value included
+    let typed = |k: &str| a.given.contains(&k);
     let mut position = a.str("position").unwrap();
     let mut opacity = a.float("opacity").unwrap_or(1.0);
     let mut margin = a.int("margin").unwrap_or(24);
@@ -726,23 +727,23 @@ pub fn main() {
     let scale_percent = a.float("scale_percent");
     let mut layer_scale = scale;
     if logo {
-        if position == "top-right" {
+        if !typed("position") {
             match &brand["logo_position"] {
                 Value::String(p) => position = p.clone(),
                 _ => not_ported(TOOL, "a brand logo_position that is not a string"),
             }
         }
-        if opacity == 1.0 {
+        if !typed("opacity") {
             opacity = py_float_of(&brand["logo_opacity"]);
         }
         if layer_scale.is_none() {
             layer_scale = Some(py_int(&brand["logo_scale"]));
         }
     }
-    if has_brand && margin == 24 {
+    if has_brand && !typed("margin") {
         margin = py_int(&brand["safe_margin"]);
     }
-    let platform_margins = margin == 24;
+    let platform_margins = !typed("margin") && margin == 24;
     if scale_percent.is_none() {
         scale = layer_scale;
     }
@@ -776,7 +777,7 @@ pub fn main() {
     let mut font_file = a.str("font_file").filter(|f| !f.is_empty());
     let mut font_file_from = "--font-file";
     if has_brand {
-        if font == "DejaVu Sans" {
+        if !typed("font") {
             match &brand["font"] {
                 Value::String(f) => font = f.clone(),
                 _ => not_ported(TOOL, "a brand font that is null"),

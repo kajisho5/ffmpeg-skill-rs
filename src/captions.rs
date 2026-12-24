@@ -4,7 +4,7 @@
 //! ASCII: a cue the port draws is refused before it reaches here when it holds anything else.
 
 use crate::py::repr;
-use crate::state::{DieOpts, die, die_with, info, parse_py_float, parse_py_int};
+use crate::state::{DieOpts, die, die_with, info, note, parse_py_float, parse_py_int};
 use crate::text::{width_em, wrap_text};
 use serde_json::Value;
 
@@ -1027,21 +1027,14 @@ pub fn whisper_word_timings(srt_path: Option<&str>) -> Vec<Cue> {
             continue;
         }
         crate::bounds::refuse_input_outside(&cand);
-        let Ok(bytes) = std::fs::read(&cand) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        let Ok(data) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
-            continue;
-        };
-        let mut raw = vec![];
-        if let Value::Object(o) = &data {
-            raw = dicts(o.get("words").unwrap_or(&Value::Null));
-            for seg in dicts(o.get("segments").unwrap_or(&Value::Null)) {
-                raw.extend(dicts(seg.get("words").unwrap_or(&Value::Null)));
-            }
+        let data: Value = std::fs::read(&cand)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
+            .unwrap_or(Value::Null);
+        let mut raw = dicts(&data["words"]);
+        for seg in dicts(&data["segments"]) {
+            raw.extend(dicts(seg.get("words").unwrap_or(&Value::Null)));
         }
         let mut words: Vec<Cue> = vec![];
         for w in raw {
@@ -1065,6 +1058,9 @@ pub fn whisper_word_timings(srt_path: Option<&str>) -> Vec<Cue> {
                 words.push((s, e, text));
             }
         }
+        if words.is_empty() {
+            words = whisper_cpp_words(&data);
+        }
         if !words.is_empty() {
             info(&format!(
                 "karaoke: word timings from {} ({} words)",
@@ -1079,8 +1075,62 @@ pub fn whisper_word_timings(srt_path: Option<&str>) -> Vec<Cue> {
             });
             return words;
         }
+        note(format!(
+            "karaoke: {}, beside the SRT, holds no word timings",
+            crate::runner::basename(&cand)
+        ));
     }
     vec![]
+}
+
+/// asr._words_from_whisper_cpp_json(): what whisper.cpp writes with --output-json-full, its tokens
+/// with offsets in milliseconds. One without a space before it goes on with the word before; between
+/// two whole characters of a script written without spaces the tokens stay apart.
+fn whisper_cpp_words(data: &Value) -> Vec<Cue> {
+    let mut out: Vec<Cue> = vec![];
+    for seg in dicts(&data["transcription"]) {
+        for tok in dicts(seg.get("tokens").unwrap_or(&Value::Null)) {
+            let text = match tok.get("text") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) if py_truthy(v) => crate::py::py_str(v),
+                _ => String::new(),
+            };
+            if pystrip(&text).is_empty() || pystrip(&text).starts_with("[_") {
+                continue;
+            }
+            let at = |k: &str| tok.get("offsets").and_then(|o| py_float(&o[k]));
+            let (Some(from), Some(to)) = (at("from"), at("to")) else {
+                continue;
+            };
+            let glued = out.last().is_some_and(|(_, _, prev)| {
+                let mark = |c: char| {
+                    c.is_ascii_punctuation()
+                        || "、。，．！？「」『』（）・…‥：；“”‘’《》〈〉【】".contains(c)
+                };
+                let core = prev.trim_end_matches(mark).chars().next_back();
+                let next = text.trim_start().chars().next();
+                let apart = core.is_some_and(unspaced) && next.is_some_and(unspaced);
+                let part = prev.ends_with('\u{fffd}') || text.contains('\u{fffd}');
+                !text.starts_with(' ') && (!apart || part)
+            });
+            match out.last_mut().filter(|_| glued) {
+                Some(w) => {
+                    w.2.push_str(&text);
+                    w.1 = to / 1000.0;
+                }
+                None => out.push((from / 1000.0, to / 1000.0, pystrip(&text).to_string())),
+            }
+        }
+    }
+    out.retain(|w| !pystrip(&w.2).is_empty() && w.0.is_finite() && w.1.is_finite());
+    out
+}
+
+/// decision._unspaced_script(): a character of a script written without spaces between words.
+fn unspaced(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x3040..=0x30FF | 0x31F0..=0x31FF
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F | 0x20000..=0x323AF)
 }
 
 // ---- wrap and fit (_common.wrap) -------------------------------------------------------------

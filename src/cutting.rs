@@ -291,7 +291,7 @@ pub fn av_skew(out_meta: &Value, remedy: bool, expected: f64) -> (Option<f64>, O
     msg.push_str(": a stream copy began on packets the two streams do not share; re-run with --accurate for a cut whose picture and sound start together");
     if remedy {
         msg.push_str(
-            ", or with --edit-list to keep the lossless copy and hide the keyframe's pre-roll",
+            ", or without --no-edit-list to keep the lossless copy and hide the keyframe's pre-roll",
         );
     }
     (Some(skew), Some(msg))

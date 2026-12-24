@@ -10,7 +10,7 @@
 //! environment variables listed in runner::refuse_env.
 
 use crate::analysis::{input_length, is_still_input, resolve_font, square_pixels};
-use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_many};
+use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_many, refuse_unread};
 use crate::color::{as_limited, drawn_chain_full, draws_chroma, mix_color_chains, validate_color};
 use crate::decision::{
     Rate, X264_PRESETS, aac_args, cfr_args, conform_output_t, conform_to_length, default_output,
@@ -162,6 +162,13 @@ pub fn main() {
         exact: None,
     });
     let mut label = a.str("label").unwrap();
+    let named = label == "auto";
+    let font = |k| (k, named, "with --label auto");
+    refuse_unread(
+        &a,
+        &opts,
+        &[font("font"), font("font_size"), font("font_color")],
+    );
     let filters = ffmpeg_filters();
     if label == "auto" && !filters.is_empty() && !filters.contains("drawtext") {
         label = "none".into();

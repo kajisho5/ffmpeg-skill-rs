@@ -8,6 +8,7 @@
 //! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
 //! runner::refuse_env.
 
+use crate::analysis::PROBED_VIDEO;
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
 use crate::decision::{
     HELD_FRAMES_WARN_BYTES, X264_PRESETS, aac_args, av_clip_length, av_trim, cfr_args, cfr_filter,
@@ -123,6 +124,10 @@ pub fn main() {
         ]);
     } else {
         cmd.extend([
+            // the picture alone: with no -map ffmpeg also took a subtitle track, whose cues it left at
+            // their forward times
+            "-map".into(),
+            format!("0:{PROBED_VIDEO}"),
             "-vf".into(),
             if reversed_conform.is_empty() {
                 "reverse".into()

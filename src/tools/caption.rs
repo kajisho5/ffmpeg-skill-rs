@@ -85,11 +85,11 @@ fn animate_fade_ms(kind: &str) -> Option<(i64, i64)> {
 }
 const SLIDE_MS: i64 = 250;
 
-const LANG_TITLES: [(&str, &str); 25] = [
+const LANG_TITLES: [(&str, &str); 35] = [
     ("en", "English"),
-    ("es", "Espanol"),
-    ("pt", "Portugues"),
-    ("fr", "Francais"),
+    ("es", "Español"),
+    ("pt", "Português"),
+    ("fr", "Français"),
     ("de", "Deutsch"),
     ("it", "Italiano"),
     ("nl", "Nederlands"),
@@ -108,18 +108,28 @@ const LANG_TITLES: [(&str, &str); 25] = [
     ("he", "\u{05e2}\u{05d1}\u{05e8}\u{05d9}\u{05ea}"),
     ("hi", "\u{0939}\u{093f}\u{0928}\u{094d}\u{0926}\u{0940}"),
     ("th", "\u{0e44}\u{0e17}\u{0e22}"),
-    ("tr", "Turkce"),
+    ("tr", "Türkçe"),
     ("id", "Bahasa Indonesia"),
-    ("vi", "Tieng Viet"),
+    ("vi", "Tiếng Việt"),
     ("sv", "Svenska"),
     ("da", "Dansk"),
     ("no", "Norsk"),
     ("fi", "Suomi"),
-    ("cs", "Cestina"),
+    ("cs", "Čeština"),
     (
         "uk",
         "\u{0423}\u{043a}\u{0440}\u{0430}\u{0457}\u{043d}\u{0441}\u{044c}\u{043a}\u{0430}",
     ),
+    ("el", "Ελληνικά"),
+    ("hu", "Magyar"),
+    ("ro", "Română"),
+    ("bg", "Български"),
+    ("ca", "Català"),
+    ("fa", "فارسی"),
+    ("ta", "தமிழ்"),
+    ("bn", "বাংলা"),
+    ("ms", "Bahasa Melayu"),
+    ("fil", "Filipino"),
 ];
 
 const ISO639_1_TO_2: [(&str, &str); 35] = [
@@ -1432,6 +1442,8 @@ struct Caption {
     upcoming_color: String,
     karaoke_scale: f64,
     karaoke_timing: String,
+    /// How many cues had no word timings of their own.
+    estimated: std::cell::Cell<usize>,
     ass: Option<String>,
     size_explicit: bool,
     fit_floor: i64,
@@ -1984,6 +1996,8 @@ impl Caption {
         ) {
             return t;
         }
+        self.estimated
+            .set(self.estimated.get() + usize::from(n_words > 0));
         if self.karaoke_timing == "energy"
             && let Some(v) = video
         {
@@ -2487,6 +2501,7 @@ pub fn main() {
         upcoming_color,
         karaoke_scale,
         karaoke_timing: a.str("karaoke_timing").unwrap(),
+        estimated: Default::default(),
         ass: ass_arg.clone(),
         size_explicit,
         fit_floor,
@@ -2718,7 +2733,14 @@ pub fn main() {
         };
         info(&format!("wrote {path} ({} cues{tc})", cues.len()));
         if input.is_none() {
-            println!("{path}");
+            // the cues were not drawn on anything
+            emit(
+                &path,
+                vec![
+                    ("caption".into(), Value::Object(c.caption_stats.clone())),
+                    ("unverified".into(), json!([])),
+                ],
+            );
             crate::runner::release_locks();
             std::process::exit(0);
         }
@@ -3284,6 +3306,7 @@ pub fn main() {
         let ass_path = write_ass_flag
             .clone()
             .unwrap_or_else(|| format!("{}.ass", splitext_root(&output)));
+        require_filter("ass", "burning captions"); // before the sidecar is written, not after
         claims.claim(
             &[(ass_path.clone(), "ASS")],
             &side_inputs(&text_arg, &c.ass),
@@ -3292,6 +3315,22 @@ pub fn main() {
         if !dry {
             let video = truthy(&meta["audio"]).then_some(inp.as_str());
             c.write_ass(&cues_for_ass, &ass_path, w, h, video);
+        }
+        // a dry run lays no word out: with no word timings at all every cue will be an estimate
+        let guessed = match c.estimated.get() {
+            0 if c.word_timings.as_ref().is_none_or(|w| w.is_empty()) => cues_for_ass.len(),
+            n => n,
+        };
+        if c.karaoke && guessed > 0 {
+            note(format!(
+                "karaoke: the highlight timing of {guessed} of {} cues is an estimate ({}): the transcript has no word timings for them",
+                cues_for_ass.len(),
+                if c.karaoke_timing == "energy" && truthy(&meta["audio"]) {
+                    "shared out by the sound's energy"
+                } else {
+                    "an even share of the cue for each word"
+                }
+            ));
         }
         info(&format!(
             "wrote {ass_path} ({} cues, animate={}, karaoke={})",

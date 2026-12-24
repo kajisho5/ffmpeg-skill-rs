@@ -506,6 +506,14 @@ _MASKS = [(re.compile(p), r) for p, r in (
 _ZERO = ("mtime_ns", "ino", "dev", "pid", "seconds", "wall_seconds", "item_seconds_total", "saved_seconds")
 
 
+def _refused(stdout: str, d: Path):
+    """What a refused call printed: under --json the failure document, else the text (nothing)."""
+    try:
+        return _mask(json.loads(stdout), d)
+    except ValueError:
+        return _mask(stdout, d)
+
+
 def _mask(value, d: Path):
     if isinstance(value, dict):
         value = {k: "<sha>" if k == "plan_sha256" and v else v for k, v in value.items()}
@@ -682,7 +690,7 @@ def run_case(base, py_base, files, tree, argv, d: Path, fx: Path):
         code, stdout, stderr = _run(cmd, cwd, env, script, d, fx)
         o = {"exit": code}
         if code == 2:  # argparse's refusal, or one of the port's own: no document in either contract
-            o["stdout"], o["not_ported"] = stdout, "not ported to Rust yet" in stderr
+            o["stdout"], o["not_ported"] = _refused(stdout, d), "not ported to Rust yet" in stderr
         else:
             try:
                 o["doc"] = _mask(json.loads(stdout), d)

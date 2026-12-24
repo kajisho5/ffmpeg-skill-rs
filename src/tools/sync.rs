@@ -20,7 +20,7 @@ use crate::probe::{Role, probe};
 use crate::py::{g, round_int};
 use crate::round_to;
 use crate::runner::{
-    default_selection_maps, ext_of, fail_if_classified, ffmpeg_base, refuse_env,
+    default_selection_maps, ext_of, fail_if_classified, ffmpeg_base, probed_maps, refuse_env,
     refuse_output_is_input, run_ffmpeg,
 };
 use crate::state::{die, info, record_skip, st, warn};
@@ -529,7 +529,14 @@ pub fn main() {
             }
             cmd.extend(["-i".into(), second.clone()]);
             cmd.extend(out_seek);
-            cmd.extend(default_selection_maps(&second_meta, &out));
+            // a picture that moves leaves a subtitle track behind: neither the margin's -ss nor tpad moves
+            // its cues
+            let moved = has_video && (head_trim > 0.0 || delay_ms > 0 || !drift_af.is_empty());
+            cmd.extend(if moved && truthy(&second_meta["subtitle_streams"]) {
+                probed_maps(&second_meta)
+            } else {
+                default_selection_maps(&second_meta, &out)
+            });
             let mut af_parts = on_clock.clone();
             af_parts.extend(drift_af.clone());
             if offset > 0.0 && round_int(offset * sec_sr as f64) != 0 {

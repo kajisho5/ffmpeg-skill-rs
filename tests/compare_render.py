@@ -534,6 +534,14 @@ _MASKS = [(re.compile(p), r) for p, r in (
 )]
 
 
+def _refused(stdout: str, d: Path):
+    """What a refused call printed: under --json the failure document, else the text (nothing)."""
+    try:
+        return _mask(json.loads(stdout), d)
+    except ValueError:
+        return _mask(stdout, d)
+
+
 def _mask(value, d: Path):
     if isinstance(value, dict):
         # a check that printed usage: its last line, the ports' usage being shorter
@@ -662,7 +670,7 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
         o = {"exit": proc.returncode}
         if proc.returncode == 2:
             # argparse's refusal, or one of the port's own: no document in either contract
-            o["stdout"] = proc.stdout
+            o["stdout"] = _refused(proc.stdout, d)
             o["not_ported"] = "not ported to Rust yet" in proc.stderr
         else:
             try:

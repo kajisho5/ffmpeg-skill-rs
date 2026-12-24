@@ -201,7 +201,8 @@ fn stretches(
                     .map(|k| (k.0.max(from), k.1.min(to)))
                     .filter(|k| k.1 - k.0 > 0.01)
                     .collect();
-                let off = |t: f64, what: &str| (t > 0.05).then(|| format!("{t:.1} s off the {what}"));
+                let off =
+                    |t: f64, what: &str| (t > 0.05).then(|| format!("{t:.1} s off the {what}"));
                 let both = [off(from, "beginning"), off(end - to, "end")];
                 let both: Vec<String> = both.into_iter().flatten().collect();
                 did.push(if both.is_empty() {
@@ -210,7 +211,10 @@ fn stretches(
                     format!("took {}", both.join(" and "))
                 });
             }
-            _ => note(format!("there is nothing to hear in {}: nothing was trimmed", i.path)),
+            _ => note(format!(
+                "there is nothing to hear in {}: nothing was trimmed",
+                i.path
+            )),
         }
     }
     if w.no_pauses && src.sound {
@@ -455,7 +459,11 @@ fn channels(w: &Wish, work: &mut Work) {
         .flatten()
         .map(|f| Source::any(f))
         .collect();
-    let own = work.parts.iter().map(|p| &p.src).filter(|_| w.audio.is_none());
+    let own = work
+        .parts
+        .iter()
+        .map(|p| &p.src)
+        .filter(|_| w.audio.is_none());
     let all: Vec<(&str, i64)> = own
         .chain(&laid)
         .filter(|s| s.sound)
@@ -463,7 +471,9 @@ fn channels(w: &Wish, work: &mut Work) {
         .collect();
     work.mono = !all.is_empty() && all.iter().all(|s| s.1 == 1);
     if let Some((path, n)) = all.iter().find(|s| s.1 > 2) {
-        note(format!("the sound of {path} has {n} channels; what is made has two"));
+        note(format!(
+            "the sound of {path} has {n} channels; what is made has two"
+        ));
     }
 }
 
@@ -490,7 +500,10 @@ fn melted(seconds: f64, parts: &[Part], rate: (u32, u32), did: &mut Vec<String>)
         ));
     }
     if got > 0 {
-        did.push(format!("{} s crossfades", ffskill::py::g((long * 100.0).round() / 100.0)));
+        did.push(format!(
+            "{} s crossfades",
+            ffskill::py::g((long * 100.0).round() / 100.0)
+        ));
     }
     got
 }
@@ -543,9 +556,8 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
     for (i, p) in work.parts.iter().enumerate() {
         let before = work.begins(i);
         let cropped = matches!(p.shown, Shown::Window(None));
-        let written = w.title.is_some()
-            || w.burned()
-            || !w.letters.is_empty() && w.letters_at.is_none();
+        let written =
+            w.title.is_some() || w.burned() || !w.letters.is_empty() && w.letters_at.is_none();
         let chosen = w.focus.filter(|_| cropped);
         let seen = if (cropped && !w.centre && chosen.is_none() || written)
             && w.turn == 0
@@ -617,7 +629,12 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
         );
         out.windows.push(cropped.then_some(window));
     }
-    if w.focus.is_some() && !work.parts.iter().any(|p| matches!(p.shown, Shown::Window(_))) {
+    if w.focus.is_some()
+        && !work
+            .parts
+            .iter()
+            .any(|p| matches!(p.shown, Shown::Window(_)))
+    {
         note("--focus: nothing is cropped off here, so there is nothing to choose");
     }
     out
@@ -631,7 +648,11 @@ fn middle(f: Focus, (sw, sh): (i64, i64), (fw, fh): (u32, u32)) -> f64 {
             let (this, other) = if across { (x, y) } else { (y, x) };
             this.unwrap_or_else(|| {
                 if other.is_some() {
-                    let way = if across { "from left to right" } else { "up and down" };
+                    let way = if across {
+                        "from left to right"
+                    } else {
+                        "up and down"
+                    };
                     note(format!(
                         "--focus: this frame can only move {way}, so it stands in the middle"
                     ));
@@ -728,8 +749,7 @@ fn say(w: &Wish, work: &mut Work) {
         did.insert(0, format!("joined {} files", w.inputs.len()));
     }
     let f = &work.frame;
-    if !matches!(work.kind, Kind::Sound | Kind::Words)
-        && (f.width as i64, f.height as i64) != shown
+    if !matches!(work.kind, Kind::Sound | Kind::Words) && (f.width as i64, f.height as i64) != shown
     {
         let how = match &work.parts[0].shown {
             Shown::Window(Some(_)) if w.focus.is_some() => ", cropped where --focus says".into(),
@@ -758,7 +778,13 @@ fn say(w: &Wish, work: &mut Work) {
     if w.lit() && !matches!(work.kind, Kind::Sound | Kind::Words) {
         let by = |v: f64, more: &str, less: &str| {
             let part = (v * 100.0).round();
-            (part != 0.0).then(|| format!("{:.0}% {}", part.abs(), if part > 0.0 { more } else { less }))
+            (part != 0.0).then(|| {
+                format!(
+                    "{:.0}% {}",
+                    part.abs(),
+                    if part > 0.0 { more } else { less }
+                )
+            })
         };
         let all = [
             by(w.brightness, "brighter", "darker"),

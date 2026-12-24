@@ -24,7 +24,7 @@ use crate::runner::{
     classify_ffmpeg_failure, ext_of, ffmpeg_base, probed_maps, refuse_env, refuse_unwritten_output,
     run_ffmpeg, run_keeping_subtitles,
 };
-use crate::state::{DieOpts, die, die_with, info, not_ported, parse_py_float, refuse, st};
+use crate::state::{DieOpts, die, die_with, info, not_ported, note, parse_py_float, refuse, st};
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "loudness";
@@ -276,10 +276,17 @@ fn kbps(value: &str) -> i64 {
     }
 }
 
+/// The `measured` block of a result: null for an input that does not exist yet, whose numbers stand in
+/// for the planned command's.
 fn pick(stats: &Map<String, Value>, keys: &[&str]) -> Value {
     let mut m = Map::new();
     for k in keys {
-        m.insert(k.to_string(), get(stats, k).clone());
+        let v = if truthy(get(stats, "placeholder")) {
+            Value::Null
+        } else {
+            get(stats, k).clone()
+        };
+        m.insert(k.to_string(), v);
     }
     Value::Object(m)
 }
@@ -400,11 +407,21 @@ fn normalize(
     };
     encode(tp_max, &bitrate.clone());
     if st().dry_run {
+        let stands_in = truthy(get(stats, "placeholder"));
+        if stands_in {
+            note(
+                "the measured_* values and the offset in the planned command are stand-ins: a real run measures them from the input",
+            );
+        }
         return vec![
             ("measured".into(), pick(stats, &MEASURED)),
             (
                 "loudnorm_mode".into(),
-                json!(loudnorm_mode(stats, lufs, tp_max, lra)),
+                if stands_in {
+                    Value::Null
+                } else {
+                    json!(loudnorm_mode(stats, lufs, tp_max, lra))
+                },
             ),
         ];
     }
@@ -746,12 +763,14 @@ pub fn main() {
             "input audio is silent; loudness normalisation is meaningless (use ffmpeg-skill audio --replace to add a track)",
         );
     }
-    info(&format!(
-        "measured: {:.1} LUFS, TP {:.1} dBTP, LRA {:.1} LU",
-        fl(get(&stats, "input_i")),
-        fl(get(&stats, "input_tp")),
-        fl(get(&stats, "input_lra"))
-    ));
+    if !truthy(get(&stats, "placeholder")) {
+        info(&format!(
+            "measured: {:.1} LUFS, TP {:.1} dBTP, LRA {:.1} LU",
+            fl(get(&stats, "input_i")),
+            fl(get(&stats, "input_tp")),
+            fl(get(&stats, "input_lra"))
+        ));
+    }
     if measure_only {
         print_measured(pick(&stats, &STAT_KEYS));
         return;

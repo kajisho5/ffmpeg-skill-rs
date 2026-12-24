@@ -505,7 +505,9 @@ fn more(text: &str) -> Option<f64> {
 fn chapters(text: &str) -> Option<Vec<(f64, String)>> {
     let colons = text.contains(':');
     let mark = |w: &str| {
-        let w = w.trim_matches(|c: char| "[]()".contains(c)).trim_end_matches(':');
+        let w = w
+            .trim_matches(|c: char| "[]()".contains(c))
+            .trim_end_matches(':');
         if colons && !w.contains(':') {
             return None;
         }
@@ -528,7 +530,9 @@ fn chapters(text: &str) -> Option<Vec<(f64, String)>> {
                 continue;
             }
         };
-        let name = name.trim().trim_start_matches(['-', '–', '—', ':', '=', '|']);
+        let name = name
+            .trim()
+            .trim_start_matches(['-', '–', '—', ':', '=', '|']);
         let n = out.len() + 1;
         out.push((
             at,
@@ -803,7 +807,9 @@ pub fn read() -> Wish {
         }),
         letters_size: text("letters_size").map(|v| match measured(&v) {
             Some((n, u)) if u == "%" && (1.0..=60.0).contains(&n) => LetterSize::Part(n / 100.0),
-            Some((n, u)) if ["", "px", "pt"].contains(&u.as_str()) && (6.0..=2000.0).contains(&n) => {
+            Some((n, u))
+                if ["", "px", "pt"].contains(&u.as_str()) && (6.0..=2000.0).contains(&n) =>
+            {
                 LetterSize::Pixels(n)
             }
             _ => wrong("letters_size", &v, "48 or 6%"),
@@ -909,7 +915,10 @@ fn check(w: &Wish, a: &Parsed) {
         misread("--center and --focus both say where to look", "");
     }
     if let Some(l) = w.letters.iter().find(|l| l.to.is_some_and(|t| t <= l.from)) {
-        misread(format!("--text {:?} ends before it begins", l.text), "--text \"ANNA@1-4\"");
+        misread(
+            format!("--text {:?} ends before it begins", l.text),
+            "--text \"ANNA@1-4\"",
+        );
     }
     if let Some(p) = w.chapters.windows(2).find(|p| p[1].0 <= p[0].0) {
         misread(
@@ -962,11 +971,23 @@ mod tests {
         assert_eq!(letters_at("100,200"), Some(At::Corner(100.0, 200.0)));
         assert_eq!(ink("Yellow"), Ink::hex("ffd60a"));
         assert_eq!(ink("plaid"), None);
-        for (text, by) in [("+10%", 0.1), ("10%", 0.1), ("110%", 0.1), ("1.1", 0.1), ("-10%", -0.1), ("0.9", -0.1), ("90%", -0.1), ("50%", -0.5)] {
+        for (text, by) in [
+            ("+10%", 0.1),
+            ("10%", 0.1),
+            ("110%", 0.1),
+            ("1.1", 0.1),
+            ("-10%", -0.1),
+            ("0.9", -0.1),
+            ("90%", -0.1),
+            ("50%", -0.5),
+        ] {
             assert!((more(text).unwrap() - by).abs() < 1e-9, "{text}");
         }
         assert_eq!(more("loud"), None);
-        assert_eq!(tag("Author = Anna=B"), Some(("artist".into(), "Anna=B".into())));
+        assert_eq!(
+            tag("Author = Anna=B"),
+            Some(("artist".into(), "Anna=B".into()))
+        );
         assert_eq!(tag("Anna"), None);
     }
 
@@ -985,12 +1006,20 @@ mod tests {
     fn chapters_are_read_as_people_write_them() {
         let names = |t: &str| {
             let c = chapters(t).unwrap();
-            c.iter().map(|c| format!("{} {}", c.0, c.1)).collect::<Vec<_>>()
+            c.iter()
+                .map(|c| format!("{} {}", c.0, c.1))
+                .collect::<Vec<_>>()
         };
         let want = ["0 Intro", "20 Talk, with Anna", "3661 End"];
         assert_eq!(names("0:00 Intro, 0:20 Talk, with Anna, 1:01:01 End"), want);
-        assert_eq!(names("00:00 - Intro\n[0:20] Talk, with Anna\n1:01:01=End"), want);
-        assert_eq!(names("Intro 0:00; Talk, with Anna (0:20); End@1:01:01"), want);
+        assert_eq!(
+            names("00:00 - Intro\n[0:20] Talk, with Anna\n1:01:01=End"),
+            want
+        );
+        assert_eq!(
+            names("Intro 0:00; Talk, with Anna (0:20); End@1:01:01"),
+            want
+        );
         assert_eq!(names("0 Intro, 20 Talk"), ["0 Intro", "20 Talk"]);
         assert_eq!(names("0:00, 0:20 3 things"), ["0 Chapter 1", "20 3 things"]);
         assert_eq!(chapters("Intro, Talk"), None);

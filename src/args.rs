@@ -935,6 +935,7 @@ pub fn refuse_unread(a: &Parsed, opts: &[Opt], reads: &[(&str, bool, &str)]) {
             (Val::Int(x), Val::Int(y)) => x != y,
             (Val::Str(x), Val::Str(y)) => x != y,
             (Val::Bool(x), Val::Bool(y)) => x != y,
+            (Val::Rate(x), Val::Rate(y)) => x.value != y.value,
             _ => true,
         };
         if !read && differs {

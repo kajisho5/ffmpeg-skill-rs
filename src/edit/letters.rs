@@ -220,7 +220,11 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
 /// The captions as the text of a `.srt`, a `.vtt` or, without times, a `.txt`.
 pub fn file(said: &Said, ext: &str) -> String {
     if ext == "txt" {
-        let gap = if breaks::unspaced(&said.language) { "" } else { " " };
+        let gap = if breaks::unspaced(&said.language) {
+            ""
+        } else {
+            " "
+        };
         let mut text = String::new();
         for p in &said.pages {
             let t = p.text().replace('\n', gap);
@@ -337,10 +341,7 @@ pub fn over(w: &Wish, work: &Work, dir: &str, said: Option<&mut Said>, g: &mut G
             Some(At::Point(a, b)) => (a * fw - wide / 2.0, b * fh - tall / 2.0),
             Some(At::Corner(a, b)) => (a, b),
             None => {
-                let (high, low) = (
-                    edges.top + part / 2.0,
-                    1.0 - edges.bottom - part / 2.0,
-                );
+                let (high, low) = (edges.top + part / 2.0, 1.0 - edges.bottom - part / 2.0);
                 let taken = taken(&filled, span);
                 let y = free(&[low, high], (high, low), part, &work.faces, span, &taken);
                 (across(0.5), y * fh - tall / 2.0)

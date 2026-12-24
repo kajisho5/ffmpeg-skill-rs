@@ -23,7 +23,7 @@ use crate::decision::{default_output_ext, fmt_chapter_time, time_arg, truthy};
 use crate::emit::emit;
 use crate::os::path_join;
 use crate::probe::{Role, probe};
-use crate::py::{g, path_suffix, py_str, repr};
+use crate::py::{g, path_suffix, py_str, repr, round_int};
 use crate::round_to;
 use crate::runner::{
     AUDIO_MEDIA_EXT, absent_word, abspath, carried_stream_maps, ext_of, fail, fail_if_classified,
@@ -165,15 +165,30 @@ fn drop_separator(title: &str) -> String {
     }
 }
 
-fn parse_chapters(path: &str, duration: f64) -> Vec<Chapter> {
-    let text = read_text_or_die(path, "--chapters");
+/// `TIME TITLE` per line of a file, or each --chapter TIME=TITLE; what is wrong names the line, or the
+/// option as it was typed.
+fn parse_chapters(path: Option<&str>, given: &[String], duration: f64) -> Vec<Chapter> {
+    let lines: Vec<(String, String)> = match path {
+        Some(path) => read_text_or_die(path, "--chapters")
+            .split('\n')
+            .enumerate()
+            .map(|(n, raw)| (format!("{path}:{}", n + 1), py_strip(raw).to_string()))
+            .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+            .collect(),
+        None => given
+            .iter()
+            .map(|c| {
+                let line = c.replacen('=', " ", 1);
+                let line = match py_strip(&line) {
+                    "" => "=",
+                    l => l,
+                };
+                (format!("--chapter {c}"), line.to_string())
+            })
+            .collect(),
+    };
     let mut entries: Vec<Chapter> = vec![];
-    for (n, raw) in text.split('\n').enumerate() {
-        let n = n + 1;
-        let line = py_strip(raw);
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
+    for (at, line) in &lines {
         let (head, rest) = split_first(line);
         let vtt_header = entries.is_empty() && line.to_uppercase().starts_with("WEBVTT");
         if vtt_header || rest.as_deref().is_some_and(|r| r.starts_with("-->")) {
@@ -184,10 +199,10 @@ fn parse_chapters(path: &str, duration: f64) -> Vec<Chapter> {
             };
             let shown: String = line.chars().take(60).collect();
             die(format!(
-                "{path}:{n}: `{shown}` is {what}, so this is an SRT/WebVTT subtitle file, not a chapter list (one chapter per line: `0:00 Intro`)"
+                "{at}: `{shown}` is {what}, so this is an SRT/WebVTT subtitle file, not a chapter list (one chapter per line: `0:00 Intro`)"
             ));
         }
-        let start = time_arg(&head, &format!("{path}:{n}"), None);
+        let start = time_arg(&head, at, None);
         let mut title = rest
             .as_deref()
             .map(|r| drop_separator(py_strip(r)))
@@ -197,21 +212,21 @@ fn parse_chapters(path: &str, duration: f64) -> Vec<Chapter> {
         }
         if title.contains('\0') {
             die(format!(
-                "{path}:{n}: the chapter title holds a NUL character, which a chapter title cannot carry; remove it"
+                "{at}: the chapter title holds a NUL character, which a chapter title cannot carry; remove it"
             ));
         }
         if let Some(prev) = entries.last()
             && start <= prev.start
         {
             die(format!(
-                "{path}:{n}: chapter at {}s does not come after the previous one at {}s",
+                "{at}: chapter at {}s does not come after the previous one at {}s",
                 g(start),
                 g(prev.start)
             ));
         }
         if duration != 0.0 && start >= duration {
             die(format!(
-                "{path}:{n}: chapter at {}s starts at or after the end of the file ({duration:.3}s)",
+                "{at}: chapter at {}s starts at or after the end of the file ({duration:.3}s)",
                 g(start)
             ));
         }
@@ -223,7 +238,8 @@ fn parse_chapters(path: &str, duration: f64) -> Vec<Chapter> {
     }
     if entries.is_empty() {
         die(format!(
-            "{path}: no chapters found (one per line: `0:00 Intro`)"
+            "{}: no chapters found (one per line: `0:00 Intro`)",
+            path.unwrap_or("")
         ));
     }
     let starts: Vec<f64> = entries.iter().map(|e| e.start).collect();
@@ -377,22 +393,6 @@ fn refuse_uncopyable_streams(streams: &[Stream], src: &str, output: &str) {
             ..Default::default()
         },
     );
-}
-
-/// tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False): the --chapter list.
-fn chapter_list_file(chapters: &[String]) -> String {
-    let body: String = chapters
-        .iter()
-        .map(|c| c.replacen('=', " ", 1) + "\n")
-        .collect();
-    let Ok(path) = crate::os::mkstemp("tmp", ".txt") else {
-        not_ported(TOOL, "a run with no temporary file")
-    };
-    st().temp_files.push(path.clone());
-    if crate::os::write_text(&path, &body).is_err() {
-        not_ported(TOOL, "a chapter list that cannot be written");
-    }
-    path
 }
 
 struct AutoOpts {
@@ -649,11 +649,14 @@ fn write_proposal(
         let body = chapters
             .iter()
             .map(|c| {
-                format!(
-                    "{} {}",
-                    fmt_chapter_time(c["at"].as_f64().unwrap_or(0.0)),
-                    py_str(&c["title"])
-                )
+                // to the millisecond, as the markers are written: --chapters reads this file back
+                let ms = round_int(c["at"].as_f64().unwrap_or(0.0) * 1000.0);
+                let part = match ms.rem_euclid(1000) {
+                    0 => String::new(),
+                    r => format!(".{r:03}"),
+                };
+                let whole = fmt_chapter_time(ms.div_euclid(1000) as f64);
+                format!("{whole}{part} {}", py_str(&c["title"]))
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -737,14 +740,23 @@ pub fn main() {
     ));
     refuse_unread(&a, &opts, &reads);
     let clear = a.flag("clear_chapters");
-    let mut chapters_file = a.str("chapters").filter(|c| !c.is_empty());
-    if chapters_file.is_some() && clear {
-        die("--chapters and --clear-chapters exclude each other");
-    }
-    if auto && (chapters_file.is_some() || clear) {
-        die(
-            "--auto-chapters proposes the markers; it excludes --chapters FILE and --clear-chapters",
-        );
+    let chapters_file = a.str("chapters").filter(|c| !c.is_empty());
+    let listed = a.list("chapter");
+    let ways: Vec<&str> = [
+        ("--chapters", chapters_file.is_some()),
+        ("--chapter", !listed.is_empty()),
+        ("--auto-chapters", auto),
+        ("--clear-chapters", clear),
+    ]
+    .iter()
+    .filter(|w| w.1)
+    .map(|w| w.0)
+    .collect();
+    if ways.len() > 1 {
+        die(format!(
+            "{} exclude each other: each says which chapters the output gets, so give one",
+            ways.join(" and ")
+        ));
     }
     let min_chapter = a.float("min_chapter").unwrap_or(60.0);
     if min_chapter <= 0.0 {
@@ -763,15 +775,11 @@ pub fn main() {
             g(silence_min)
         ));
     }
-    let listed = a.list("chapter");
-    if !listed.is_empty() && chapters_file.is_none() {
-        chapters_file = Some(chapter_list_file(&listed));
-    }
     let tags: Vec<(&str, String)> = TAG_KEYS
         .iter()
         .filter_map(|k| a.str(k).map(|v| (*k, v)))
         .collect();
-    if chapters_file.is_none() && !clear && !auto && tags.is_empty() {
+    if ways.is_empty() && tags.is_empty() {
         die(
             "nothing to write: give --chapters FILE, --auto-chapters, --clear-chapters and/or --title/--artist/...",
         );
@@ -800,8 +808,7 @@ pub fn main() {
         );
     }
     let out_ext = path_suffix(&output).to_lowercase();
-    if (chapters_file.is_some() || clear || auto) && !CHAPTER_CONTAINERS.contains(&out_ext.as_str())
-    {
+    if !ways.is_empty() && !CHAPTER_CONTAINERS.contains(&out_ext.as_str()) {
         let mut sorted = CHAPTER_CONTAINERS.to_vec();
         sorted.sort();
         die(format!(
@@ -810,21 +817,21 @@ pub fn main() {
             sorted.join(", ")
         ));
     }
-    if chapters_file.is_some() || auto {
+    let timed = !ways.is_empty() && !clear;
+    if timed {
         refuse_still(
             &meta,
             &input,
             "chapters are times in a clip, and a still has none",
         );
     }
-    let duration = if chapters_file.is_some() || auto {
+    let duration = if timed {
         input_length(&meta, &input)
     } else {
         meta["duration"].as_f64().unwrap_or(0.0)
     };
-    let mut chapters = chapters_file
-        .as_deref()
-        .map(|c| parse_chapters(c, duration));
+    let mut chapters = (chapters_file.is_some() || !listed.is_empty())
+        .then(|| parse_chapters(chapters_file.as_deref(), &listed, duration));
     let mut notes: Vec<String> = vec![];
     let mut proposal: Option<Value> = None;
     if auto {

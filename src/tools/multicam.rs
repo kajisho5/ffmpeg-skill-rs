@@ -505,6 +505,14 @@ pub fn main() {
             t += step;
             k += 1;
         }
+        // a clip a little longer than a multiple of N ended on a flash of the next camera: a last shot much
+        // shorter than the others stays on the one before it
+        if let [.., before, last] = cuts.as_mut_slice()
+            && last.1 - last.0 < py_min(min_shot, step / 2.0)
+        {
+            before.1 = last.1;
+            cuts.pop();
+        }
         cuts
     } else {
         die("give --switch or --auto (or --offsets-only)");
@@ -561,6 +569,25 @@ pub fn main() {
         .filter(|h| *h != 0)
         .map(|h| h as i64)
         .unwrap_or(display_size(v0).1);
+    let (w, h) = if w % 2 != 0 || h % 2 != 0 {
+        // every camera is fitted to this frame, which 4:2:0 cannot hold at an odd size
+        let (ew, eh) = ((w - w % 2).max(2), (h - h % 2).max(2));
+        record_fallback(
+            &format!("the frame is {w}x{h}, which 4:2:0 cannot hold: {ew}x{eh}"),
+            "odd_dimensions_scaled_even",
+            vec![(
+                "output",
+                json!(
+                    p.str("output")
+                        .filter(|o| !o.is_empty())
+                        .unwrap_or_else(|| default_output_ext(&inputs[0], "multicam", "mp4"))
+                ),
+            )],
+        );
+        (ew, eh)
+    } else {
+        (w, h)
+    };
     let fps_val = p
         .rate("fps")
         .map(|r| r.value)

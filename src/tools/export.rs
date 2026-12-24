@@ -21,7 +21,7 @@ use crate::args::{
 };
 use crate::color::{bt709_label_filter, validate_color};
 use crate::decision::{
-    bt709_matrix_args, bt709_matrix_filter, bt709_tag_args, cfr_args, default_output,
+    Rate, bt709_matrix_args, bt709_matrix_filter, bt709_tag_args, cfr_args, default_output,
     default_output_ext, encoder_args, fmt_secs, frac_of_f64, hdr_rgb_matrix_args,
     hdr_rgb_matrix_filter, hdr_tag_args, limit_denominator, refuse_vt_in_place_of, truthy,
 };
@@ -658,6 +658,24 @@ fn options() -> Vec<Opt> {
             "the max size of the file: fit it under MB megabytes (MiB), a two-pass x264 encode at the video bitrate the running time leaves after the audio, measured afterwards (H.264 presets; not with --crf or --hw)",
             Val::None,
         ),
+        opt(
+            &["--gif-fps"],
+            "gif_fps",
+            Ty::Fps,
+            "",
+            Val::Rate(Rate {
+                value: 12.0,
+                text: "12".into(),
+                exact: None,
+            }),
+        ),
+        choice(
+            &["--gif-dither"],
+            "gif_dither",
+            &["bayer", "sierra2_4a", "floyd_steinberg", "none"],
+            "bayer",
+        ),
+        opt(&["--gif-colors"], "gif_colors", Ty::Int, "", Val::Int(256)),
         opt(
             &["--normalize"],
             "normalize",
@@ -2022,7 +2040,8 @@ fn png_sequence(
         let mut c = cmd.clone();
         c.extend(tail);
         c.push(crate::py::path_join(output, &pattern_name));
-        let line = crate::py::cmdline(&c);
+        // recorded as a run would write it: with the rewrites of the input names it applies
+        let line = crate::py::cmdline(&crate::runner::guard_input_names(c));
         st().commands.push(line.clone());
         info(&format!("[dry-run] $ {line}"));
         crate::emit::emit_none(vec![
@@ -2199,11 +2218,6 @@ pub fn main() {
         );
     }
     apply_common(TOOL, &opts, &mut a);
-    if let Some(c) = a.int("crf")
-        && !(0..=51).contains(&c)
-    {
-        die(format!("--crf must be between 0 and 51, got {c}"));
-    }
     let mut preset_name = a.str("preset");
     let table = presets();
     if let Some(pn) = &preset_name
@@ -2212,8 +2226,14 @@ pub fn main() {
         preset_name = resolve(Some(pn));
     }
     if a.flag("list") {
-        for (name, _, desc) in &table {
-            println!("{name:10} {desc}");
+        let rows: Vec<String> = table
+            .iter()
+            .map(|(name, _, desc)| format!("{name:10} {desc}"))
+            .collect();
+        if st().json {
+            crate::emit::emit_none(vec![("notes".into(), json!(rows))]);
+        } else {
+            println!("{}", rows.join("\n"));
         }
         std::process::exit(0);
     }
@@ -2261,6 +2281,12 @@ pub fn main() {
     let sized_by =
         format!("with a --preset that has a frame size ({preset_name} has none, or --no-scale)");
     let long_need = format!("with a --preset that has a length limit ({preset_name} has none)");
+    let takes_crf = entry
+        .1
+        .as_ref()
+        .is_some_and(|p| p.codec.is_some() || p.video.iter().any(|v| v == "-crf"));
+    let crf_need = format!("with a preset whose encoder takes a CRF ({preset_name} has none)");
+    let of_gif = preset_name == "gif";
     refuse_unread(
         &a,
         &opts,
@@ -2278,9 +2304,27 @@ pub fn main() {
                 padded && pad_fill == "blur",
                 "with --pad-fill blur and a preset frame size",
             ),
+            ("crf", takes_crf, &crf_need),
+            ("gif_fps", of_gif, "with --preset gif"),
+            ("gif_dither", of_gif, "with --preset gif"),
+            ("gif_colors", of_gif, "with --preset gif"),
         ],
     );
     let p = entry.1.unwrap();
+    // the scale is the preset's encoder's: libvpx-vp9 and AV1 count 0..63, x264 and x265 0..51
+    let vp9 = p.video.iter().any(|v| v == "libvpx-vp9");
+    let crf_top = if p.codec == Some("av1") || vp9 {
+        63
+    } else {
+        51
+    };
+    if let Some(c) = crf
+        && !(0..=crf_top).contains(&c)
+    {
+        die(format!(
+            "--crf must be between 0 and {crf_top} for --preset {preset_name}, got {c}"
+        ));
+    }
     let meta = probe(&input, Role::Input);
     if !truthy(&meta["video"]) {
         die("input has no video stream");
@@ -2521,10 +2565,22 @@ pub fn main() {
 
     if gif {
         let mut parts: Vec<String> = gif_label.into_iter().collect();
-        parts.push("fps=12".into());
+        let rate = a.rate("gif_fps").unwrap().text;
+        parts.push(format!("fps={rate}"));
         parts.extend(vf.iter().cloned());
+        // one entry of the palette is the transparent one that unchanged pixels are written with;
+        // palettegen refuses a palette of two unless both are colours
+        let size = match a.int("gif_colors").unwrap_or(256) {
+            256 => String::new(),
+            2 => ":max_colors=2:reserve_transparent=0".into(),
+            n => format!(":max_colors={n}"),
+        };
+        let dither = match a.str("gif_dither").as_deref() {
+            None | Some("bayer") => "bayer:bayer_scale=5".to_string(),
+            Some(d) => d.into(),
+        };
         let fc = format!(
-            "[0:V:0]{},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle",
+            "[0:V:0]{},split[a][b];[a]palettegen=stats_mode=diff{size}[p];[b][p]paletteuse=dither={dither}:diff_mode=rectangle",
             parts.join(",")
         );
         cmd.extend([
@@ -2612,6 +2668,7 @@ pub fn main() {
         }
     }
     if let Some(c) = crf
+        && p.codec.is_none() // else the encoder's own line took it, an HDR one's two more kept
         && let Some(i) = video.iter().position(|a| a == "-crf")
     {
         video[i + 1] = c.to_string();
