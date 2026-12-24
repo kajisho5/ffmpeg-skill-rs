@@ -32,6 +32,17 @@ from pathlib import Path
 from words import help_now as now
 
 
+MUSIC = [
+    # a drum on every half second and a deeper one between: 120 beats a minute, silent from 8 s to 10 s
+    ("beat.wav", "-f lavfi -i \"aevalsrc='(0.6*sin(880*2*PI*t)*exp(-40*mod(t,0.5))+0.35*sin(160*2*PI*t)*exp(-30*mod(t+0.25,1)))"
+                 "*(1-between(t,8,10))':d=14:s=44100\" -c:a pcm_s16le"),
+    # 97 beats a minute with a wandering start, and one with a waltz's three
+    ("swing.wav", "-f lavfi -i \"aevalsrc='0.5*sin(700*2*PI*t)*exp(-35*mod(t+0.13+0.01*sin(t*3),0.61856))':d=20:s=32000\" -c:a pcm_s16le"),
+    ("waltz.wav", "-f lavfi -i \"aevalsrc='0.6*sin(500*2*PI*t)*exp(-25*mod(t,1.5))+0.25*sin(900*2*PI*t)*exp(-40*mod(t,0.5))':d=15:s=44100\" -c:a pcm_s16le"),
+    ("hiss.wav", "-f lavfi -i anoisesrc=d=8:c=pink:a=0.3:seed=7 -c:a pcm_s16le"),
+    ("beat.mp4", "-f lavfi -i testsrc2=s=160x120:r=30:d=14 -i beat.wav -c:v libx264 -preset veryfast -g 30 -pix_fmt yuv420p "
+                 "-c:a aac -shortest"),
+]
 # probe reads only, so both versions read the same files; each is made here by ffmpeg
 PROBE_FIXTURES = [
     ("h264_aac.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=3 -f lavfi -i sine=d=3 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
@@ -206,6 +217,7 @@ WRITE_FIXTURES = [
     ("pausestc.mov", "-i pauses.mp4 -c copy -timecode 10:00:00:00"),
     ("pauseschap.mp4", "-i pauses.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
     ("pauses.ts", "-i pauses.mp4 -c copy -f mpegts"),
+    *MUSIC,
     # a pause every 0.4 s: more than 32 kept ranges, joined in chunks
     ("many.mp4", "-f lavfi -i testsrc2=s=160x120:r=10:d=14 -f lavfi -i sine=f=440:d=14 -af "
                  "\"volume=enable='gt(mod(t,0.4),0.2)':volume=0\" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
@@ -1881,6 +1893,80 @@ SILENCE_CASES = [
     ("--thr shortened", _PL + ["--thr", "-40"]),
 ]
 
+
+def _said(*words, **more):
+    """A transcript of `text start end` (a word alone carries no time), with whatever else its JSON holds."""
+    out = []
+    for w in words:
+        text, *at = w.rsplit(" ", 2) if w.count(" ") > 1 else [w]
+        out.append({"word": text, **({"start": float(at[0]), "end": float(at[1])} if at else {})})
+    return "WRITE:w.json=" + json.dumps({"words": out, **more})
+
+
+_W = ["--words", "w.json"]
+_F = ["--filler", *_W]
+_UM = _said("Um, 0.05 0.3", "hello 0.35 0.7", "there. 0.7 0.95", "So 1.9 2.1", "uh 2.15 2.4", "we 2.45 2.6", "umbrella. 2.6 2.95",
+            "Hmm 3.8 4.0", "erm 4.02 4.3", "yes 4.4 4.7", "you 5.0 5.1", "know 5.12 5.3", "bye 5.4 5.6")
+_JA = _said("えー 0.05 0.3", "と、 0.3 0.45", "その 0.5 0.6", "本 0.6 0.8", "です。 0.8 0.95", "なんか 2.0 2.3", "金 2.6 2.7", "えー 2.7 2.9",
+            "えー 4.0 4.1", "と 4.3 4.5", "あの 5.0 5.2", language="ja")
+_TOKENS = "WRITE:w.json=" + json.dumps({"result": {"language": "zh"}, "transcription": [{"tokens": [
+    {"text": t, "offsets": {"from": a, "to": b}} for t, a, b in
+    [("[_BEG_]", 0, 0), ("嗯", 100, 300), ("，", 300, 320), ("呃", 400, 600), ("你", 800, 900), ("好", 900, 990), (" OK", 2100, 2300), ("ay", 2300, 2500), ("嗯", 4000, 4200)]]}]})
+SILENCE_CASES += [
+    ("--filler", _P + _F + [_UM]),
+    ("--filler --list", _PL + _F + [_UM]),
+    ("--filler --filler-list", _P + _F + [_UM, "--filler-list"]),
+    ("--filler, a dry run", _P + _F + [_UM, "--dry-run"]),
+    ("--filler of a sound file", ["@pauses.wav", "-o", "OUT.wav", *_F, _UM]),
+    ("--filler, the picture dropped", ["@pauses.mp4", "-o", "OUT.m4a", *_F, _UM]),
+    ("--filler with --edl and --timemap", _P + _F + [_UM, "--edl", "OUT.txt", "--timemap", "OUT.json"]),
+    ("--filler with --speech-aware", _PL + _F + [_UM, "--speech-aware"]),
+    ("--filler with --margin 0", _PL + _F + [_UM, "--margin", "0"]),
+    ("--filler with --min-keep 1", _P + _F + [_UM, "--min-keep", "1"]),
+    ("--filler with --min-keep 9: nothing kept", _P + _F + [_UM, "--min-keep", "9"]),
+    ("--filler with --max-cuts 2", _P + _F + [_UM, "--max-cuts", "2"]),
+    ("--filler with --audition", _PL + _F + [_UM, "--audition", "ADIR"]),
+    ("--filler-extra 'you know'", _PL + _F + [_UM, "--filler-extra", "you know, SO"]),
+    ("--filler-extra like", _PL + _F + [_said("like 0.1 0.3", "it 0.4 0.6"), "--filler-extra", "like,like"]),
+    ("--filler-keep", _PL + _F + [_UM, "--filler-keep", "um,uh"]),
+    ("--filler-words", _PL + _F + [_UM, "WRITE:list.txt=hello\n\n there \nyes,bye\n", "--filler-words", "list.txt"]),
+    ("--filler-words, missing", _PL + _F + [_UM, "--filler-words", "none.txt"]),
+    ("--filler-words, empty", _PL + _F + [_UM, "WRITE:list.txt=", "--filler-words", "list.txt"]),
+    ("--filler-pad 0.2", _PL + _F + [_UM, "--filler-pad", "0.2"]),
+    ("--filler-pad 0", _PL + _F + [_UM, "--filler-pad", "0"]),
+    ("--filler-lang de on an English one", _PL + _F + [_UM, "--filler-lang", "de"]),
+    ("--filler, Japanese", _PL + _F + [_JA]),
+    ("--filler, Japanese, --filler-keep", _PL + _F + [_JA, "--filler-keep", "なんか"]),
+    ("--filler, Japanese by its name", _PL + _F + [_JA.replace('"ja"', '"Japanese"')]),
+    ("--filler, whisper.cpp's tokens", _PL + _F + [_TOKENS]),
+    ("--filler, segments", _PL + _F + ['WRITE:w.json={"language": "en-US", "segments": [{"start": 0, "words": [{"text": " Um", "start": "0.1", "end": 0.4, "probability": 0.5}, 3]}, null]}']),
+    ("--filler, segments without words", _PL + _F + ['WRITE:w.json={"segments": [{"start": 0, "end": 2, "text": "um"}]}']),
+    ("--filler, a bare list", _PL + _F + ['WRITE:w.json=[{"word": "uh", "start": 1.9, "end": 2.2}]']),
+    ("--filler, no words", _PL + _F + ["WRITE:w.json={}"]),
+    ("--filler, not JSON", _PL + _F + ["WRITE:w.json={nope"]),
+    ("--filler, no such file", _PL + _F),
+    ("--filler, a language without a list", _PL + _F + [_said("öh 0.1 0.3", language="sv")]),
+    ("--filler, a language without a list, --filler-words", _PL + _F + [_said("öh 0.1 0.3", language="sv"), "WRITE:l.txt=öh", "--filler-words", "l.txt"]),
+    ("--filler, a language in capitals", _PL + _F + [_said("ÄHM 0.1 0.3", "Äh, 0.5 0.7", language="DE_at")]),
+    ("--filler, words without a time", _PL + _F + [_said("um", "hello 0.4 0.7", "uh")]),
+    ("--filler, a word that ends before it starts", _PL + _F + [_said("um 0.5 0.5", "uh 0.9 0.6", "er 2.0 2.3")]),
+    ("--filler, a long one", _PL + _F + [_said("uhh 0.1 0.3", "um 2.0 3.3", "ah 3.9 5.1")]),
+    ("--filler, times in milliseconds", _PL + _F + [_said("um 100 300", "hello 400 700")]),
+    ("--filler, out of order", _PL + _F + [_said("er 4.0 4.2", "um 0.1 0.3", "uh 2.0 2.3")]),
+    ("--filler and --transcribe with --words", _PL + _F + [_UM, "--transcribe"]),
+    ("--words over the output", ["@pauses.mp4", "-o", "w.json", *_F, _UM]),
+    ("--sentence-min-silence", _P + _W + [_UM, "--min-silence", "0.9", "--sentence-min-silence", "0.3"]),
+    ("--sentence-min-silence larger", _PL + _W + [_UM, "--min-silence", "0.3", "--sentence-min-silence", "0.8"]),
+    ("--sentence-margin-tail", _P + _W + [_UM, "--sentence-margin-tail", "0.45", "--margin-tail", "0.1"]),
+    ("--sentence-margin-tail 0", _PL + _W + [_UM, "--sentence-margin-tail", "0"]),
+    ("--sentence flags with --filler", _P + _F + [_UM, "--sentence-min-silence", "0.3", "--sentence-margin-tail", "0.3"]),
+    ("--sentence flags, no marks", _PL + _W + [_said("hello 0.1 0.9", "there 2.0 2.9"), "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, a closing quote", _PL + _W + [_said("\u201chello.\u201d 0.1 0.9", "there 2.0 2.9"), "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, no words", _PL + _W + ["WRITE:w.json={}", "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, no usable word", _PL + _W + [_said("hello. 0.9 0.9"), "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, not JSON", _PL + _W + ["WRITE:w.json=[1,", "--sentence-margin-tail", "0.3"]),
+]
+
 _CG = ["@gop.mp4", "-o", "OUT.mp4"]
 CUT_CASES = [
     ("a span between keyframes", _CG + ["--start", "1.5", "--end", "3.5"]),
@@ -2018,7 +2104,53 @@ CUT_CASES = [
     ("--remove leaving sound only", ["@longsound.mp4", "-o", "OUT.mp4", "--remove", "0-1"]),
     ("--remove, a dry run", _CG + ["--remove", "1-2", "--dry-run"]),
     ("--smart with --accurate", _CG + ["--start", "1", "--end", "2", "--smart", "--accurate"]),
+    ("full-width digits", _CG + ["--start", "１", "--end", "２.５"]),
+    ("--segments in full-width digits", _CG + ["--segments", "１-２,３-４"]),
+    ("--snap beats", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "1.05-2.93,4.4-6.55", "--snap", "beats"]),
+    ("--snap beats, one range", ["@beat.mp4", "-o", "OUT.mp4", "--start", "0.45", "--end", "3.08", "--snap", "beats", "--accurate"]),
+    ("--snap beats where nothing sounds", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "7.1-9.05,10.6-12.4", "--snap", "beats"]),
+    ("--snap beats, a segment that would vanish", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "1.02-1.1,2-3", "--snap", "beats"]),
+    ("--snap-tolerance 0.3", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "1.2-2.8,4.4-6.7", "--snap", "beats", "--snap-tolerance", "0.3"]),
+    ("--snap beats of the whole file", ["@beat.mp4", "-o", "OUT.mp4", "--snap", "beats"]),
+    ("--snap beats of a hiss", ["@hiss.wav", "-o", "OUT.wav", "--start", "1", "--end", "3", "--snap", "beats"]),
+    ("--snap beats without sound", ["@noaudio.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "0.9", "--snap", "beats"]),
+    ("--min-confidence 0", ["@beat.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "3", "--snap", "beats", "--min-confidence", "0"]),
+    ("--snap-source a sound", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "@beat.wav"]),
+    ("--snap-source a document", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                  'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"tempo_bpm": 60, "confidence": 0.9, "supported_beats": [1, 3]}}']),
+    ("--snap-source without supported beats", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                               'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"tempo_bpm": 60, "confidence": 0.9}}']),
+    ("--snap-source, nothing supported", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                          'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"tempo_bpm": 60, "confidence": 0.9, "supported_beats": []}}']),
+    ("--snap-source without a tempo", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                       'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"confidence": 0.9}}']),
+    ("--snap-source with another document", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json", "WRITE:g.json={}"]),
+    ("--snap-source a list", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json", "WRITE:g.json=[1]"]),
+    ("--snap-source no sound", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "@noaudio.mp4"]),
     ("--words alone", _CG + ["--words", "w.json"]),
+    ("--word-segments", _P + _W + [_UM, "--word-segments", "0-2,8,12"]),
+    ("--word-segments --accurate", _P + _W + [_UM, "--word-segments", "0-2,5-6", "--accurate"]),
+    ("--word-segments with --margin", _P + _W + [_UM, "--word-segments", "0-2,3-4,5-6", "--margin", "0.2"]),
+    ("--word-segments with its own margins", _P + _W + [_UM, "--word-segments", "3-6,9", "--margin", "0.1", "--margin-lead", "0", "--margin-tail", "0.3"]),
+    ("--word-segments of a sound file", ["@pauses.wav", "-o", "OUT.wav", *_W, _UM, "--word-segments", "0-1,3-4"]),
+    ("--word-segments, the picture dropped", ["@pauses.mp4", "-o", "OUT.m4a", *_W, _UM, "--word-segments", "0-1,3-4"]),
+    ("--word-segments, a dry run", _P + _W + [_UM, "--word-segments", "0-1", "--dry-run"]),
+    ("--onset-search", _P + _W + [_UM, "--word-segments", "3-4,7-8,10", "--onset-search", "0.3"]),
+    ("--onset-search where nothing rises", _P + _W + [_UM, "--word-segments", "1", "--onset-search", "0.1"]),
+    ("--onset-search, a window without room", _P + _W + [_UM, "--word-segments", "1", "--onset-search", "0.005"]),
+    ("--onset-search 0", _P + _W + [_UM, "--word-segments", "1", "--onset-search", "0"]),
+    ("--onset-search of a silent file", ["@noaudio.mp4", "-o", "OUT.mp4", *_W, _UM, "--word-segments", "1", "--onset-search", "0.1"]),
+    ("--word-segments, spaces in it", _P + _W + [_UM, "--word-segments", " 0 - 1 , 3 "]),
+    ("--word-segments, full-width numbers", _P + _W + [_UM, "--word-segments", "０-１"]),
+    ("--word-segments past the end", _P + _W + [_UM, "--word-segments", "0-99"]),
+    ("--word-segments backwards", _P + _W + [_UM, "--word-segments", "4-2"]),
+    ("--word-segments out of order", _P + _W + [_UM, "--word-segments", "4-5,0-1"]),
+    ("--word-segments, no numbers", _P + _W + [_UM, "--word-segments", "first"]),
+    ("--word-segments, a word without a time", _P + _W + [_said("um", "hello 0.4 0.7"), "--word-segments", "0"]),
+    ("--word-segments, times that go back", _P + _W + [_said("um 0.7 0.4"), "--word-segments", "0"]),
+    ("--word-segments, no words", _P + _W + ["WRITE:w.json={}", "--word-segments", "0"]),
+    ("--word-segments, beyond the file", _P + _W + [_said("um 8 9"), "--word-segments", "0"]),
+    ("--word-segments, tokens", _P + _W + [_TOKENS, "--word-segments", "0-1,3-4"]),
     ("--word-segments with --start", _CG + ["--words", "w.json", "--word-segments", "0-1", "--start", "1"]),
     ("--margin -1", _CG + ["--words", "w.json", "--word-segments", "0-1", "--margin=-1"]),
     ("--audition-seconds alone", _CG + ["--start", "1", "--end", "2", "--audition-seconds", "1"]),
@@ -3179,18 +3311,13 @@ WRITE_REFUSED = {
     "silence": [["@pauses.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@pauses.mp4", "-o", "OUT.mp4", "--hw"],
                 ["@pauses.mp4", "-o", "OUT.mp4", "--profile", "sns-short"],
                 ["@pauses.mp4", "-o", "OUT.mp4", "--extract-profile"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--words", "w.json", "WRITE:w.json={}"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--transcribe"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--sentence-min-silence", "0.3", "--words", "w.json", "WRITE:w.json={}"]],
+                ["@pauses.mp4", "-o", "OUT.mp4", "--references", "a.mp4"]],
     "caption": [["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--plan", "OUT.json"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--hw"],
-                ["@sdr.mp4", "-o", "OUT.mp4", "--transcribe"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 \u3053\u3093\u306b\u3061\u306f", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Caf\u00e9 \U0001f389", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Xin chao", "--text", "t.txt", "--lang", "vi"]],
     "cut": [["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--smart"],
-            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--snap", "beats"],
-            ["@gop.mp4", "-o", "OUT.mp4", "--words", "WRITE:w.json={}", "w.json", "--word-segments", "0-1"],
             ["@gop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--audition", "ADIR"],
             ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--plan", "OUT.json"],
             ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--hw"]],
@@ -3712,6 +3839,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
 # every file it leaves. Fixtures are made here by ffmpeg, as for the writing tools; IDENTITY in a
 # case is the first fixture's SIZE:MTIME_NS (copied with its mtime, so both sides agree).
 ANALYSIS_FIXTURES = [
+    *MUSIC,
     ("full.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i sine=d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                  "-c:a aac -shortest"),
     ("lb.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=4 -f lavfi -i sine=d=4 -vf drawbox=x=0:y=0:w=320:h=30:color=black:t=fill,"
@@ -4165,7 +4293,7 @@ ANALYSIS_CASES["look"] = [
 # what the port refuses (exit 2, "not ported to Rust yet"): checked on the Rust side only
 ANALYSIS_REFUSED = {
     "cropdetect": [["@lb.mp4", "--plan", "OUT.json"]],
-    "scenes": [["@cuts.mp4", "--beats"], ["@cuts.mp4", "--find", "x", "--words", "w.json"], ["@cuts.mp4", "--nth", "1"],
+    "scenes": [
                ["@cuts.mp4", "--plan", "OUT.json"]],
     "look": [["@full.mp4", "--plan", "OUT.json"]],
     "report": [["--after", "@full.mp4", "--plan", "OUT.json"]],
@@ -4360,8 +4488,39 @@ ANALYSIS_CASES["check"] += [
     ("--expect-changed of a silent picture", ["@noaudio.mp4", "--compare", "full.mp4", "COPY:full.mp4", "--expect-changed", "none", "--expect-audio-changed", "none"]),
     ("--expect-changed non-square pixels", ["@sar.mp4", "--compare", "sar.mp4", "--expect-changed", "none"]),
 ]
+_HI = [_said("Hello, 0.1 0.4", "WORLD 0.5 0.9", "so 2.0 2.2", "hello 2.3 2.6", "wor 3.0 3.2", "ld! 3.2 3.4"), "--words", "w.json"]
 ANALYSIS_CASES["scenes"] += [
     ("--highlights -1", ["@full.mp4", "--highlights=-1"]),
+    ("--beats", ["@beat.wav", "--beats"]),
+    ("--beats of a video", ["@beat.mp4", "--beats"]),
+    ("--beats, a wandering beat", ["@swing.wav", "--beats"]),
+    ("--beats, three to a bar", ["@waltz.wav", "--beats"]),
+    ("--beats of a hiss", ["@hiss.wav", "--beats"]),
+    ("--beats of a tone", ["@tone.wav", "--beats"]),
+    ("--beats without sound", ["@noaudio.mp4", "--beats"]),
+    ("--beats without --json", ["@waltz.wav", "--beats", "NOJSON"]),
+    ("--beats of a missing input, a dry run", ["MISSING.mp4", "--beats", "--dry-run"]),
+    ("--beat-range 60-90", ["@beat.wav", "--beats", "--beat-range", "60-90"]),
+    ("--beat-range 100 - 240", ["@waltz.wav", "--beats", "--beat-range", "100 - 240"]),
+    ("--beat-range 90-60", ["@beat.wav", "--beats", "--beat-range", "90-60"]),
+    ("--beat-range fast", ["@beat.wav", "--beats", "--beat-range", "fast"]),
+    ("--beat-step 0.02", ["@beat.wav", "--beats", "--beat-step", "0.02"]),
+    ("--beat-step 0", ["@beat.wav", "--beats", "--beat-step", "0"]),
+    ("--min-confidence 0.99", ["@swing.wav", "--beats", "--min-confidence", "0.99"]),
+    ("--beats with --audio-peaks and --speech", ["@beat.wav", "--beats", "--audio-peaks", "--speech"]),
+    ("--beats with --highlights", ["@beat.mp4", "--beats", "--highlights", "2"]),
+    ("--find a word", ["@beat.wav", "--find", "hello", *_HI]),
+    ("--find a phrase over broken words", ["@beat.wav", "--find", "Hello world", *_HI]),
+    ("--find --nth 2", ["@beat.wav", "--find", "hello", "--nth", "2", *_HI]),
+    ("--find --nth 5", ["@beat.wav", "--find", "hello", "--nth", "5", *_HI]),
+    ("--find --nth 0", ["@beat.wav", "--find", "hello", "--nth", "0", *_HI]),
+    ("--find what is not said", ["@beat.wav", "--find", "goodbye", *_HI]),
+    ("--find a part of a word", ["@beat.wav", "--find", "hell", *_HI]),
+    ("--find in full-width letters", ["@beat.wav", "--find", "ＨＥＬＬＯ", *_HI]),
+    ("--find marks alone", ["@beat.wav", "--find", "...", *_HI]),
+    ("--find, Japanese", ["@beat.wav", "--find", "金えー", _JA, "--words", "w.json"]),
+    ("--find, how sure", ["@beat.wav", "--find", "a b", "--words", "w.json",
+                          'WRITE:w.json=[{"word": "A", "start": 1, "end": 1.2, "probability": 0.9}, {"word": "b", "start": 1.3, "end": 1.5, "probability": 0.7}]']),
 ]
 
 

@@ -95,6 +95,8 @@ pub fn pages(
         lines: 2,
         liked: 1.5,
         longest: 3.2,
+        rest: 0.6,
+        marks: false,
     };
     let mut wide = spaced(letters, &look.style);
     pages::pages(words, language, &shape, |t| wide(t))

@@ -379,10 +379,7 @@ pub fn support(assets: Option<&str>, fonts_dir: Option<&str>) -> Support {
     } else {
         "none"
     };
-    let own = face.as_ref().filter(|_| libass_color != Some(true));
-    let detail = if let Some(face) = own {
-        format!("{face} is installed: its emoji are laid over the text as pictures")
-    } else if !answered {
+    let detail = if !answered {
         "no fontconfig on this machine; the PNG overlay path needs none".into()
     } else if libass_color == Some(true) {
         format!(

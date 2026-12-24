@@ -3,24 +3,31 @@
 //! envelope, the loud moments, an audio-only file as one scene; --highlights ranked by audio or
 //! duration with --target/--max-scene and the --edl it writes, --shots (static / pan / motion by
 //! block matching), --audio-peaks in dBFS, --speech's zero-crossing ratio, and the --sheet contact
-//! sheet. tests/compare.py runs both on the same inputs.
+//! sheet. --beats measures the beat of the music (beats.rs), --find when a word or a phrase is said, in a
+//! transcript (--words) or, without one, heard by the speech model of this machine. tests/compare.py
+//! runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --beats, --find/--words/--nth, --plan, and the environment
-//! variables listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
+//! runner::refuse_env.
 
 use crate::analysis::{
-    PROBED_VIDEO, decode_gray_frames, decode_pcm_mono, default_font_file, detect_scenes,
-    dry_run_input_pending, guard_sidecar, input_length, rms_envelope, seek_args, square_pixels,
-    write_sidecar,
+    PROBED_VIDEO, decode_gray_frames, decode_pcm_mono, decode_pcm_mono_checked, default_font_file,
+    detect_scenes, dry_run_input_pending, guard_sidecar, input_length, rms_envelope, seek_args,
+    square_pixels, write_sidecar,
 };
-use crate::args::{Opt, Ty, Val, apply_common, choice, common_plain, opt, parse, refuse_unread};
+use crate::args::{
+    Opt, Parsed, Ty, Val, apply_common, choice, common_plain, opt, parse, refuse_unread,
+};
+use crate::beats;
 use crate::decision::{escape_filter_path, is_rgb, truthy};
 use crate::emit::{emit_none, print_json};
+use crate::heard;
 use crate::probe::{Role, probe};
-use crate::py::g;
+use crate::py::{g, py_str, repr};
 use crate::round_to;
 use crate::runner::{ffmpeg_base, ffmpeg_filters, refuse_env, run_ffmpeg};
-use crate::state::{DieOpts, die, die_with, info, not_ported, note, record_fallback, st};
+use crate::state::{DieOpts, die, die_with, info, note, parse_py_float, record_fallback, st};
+use crate::words;
 use serde_json::{Value, json};
 
 const TOOL: &str = "scenes";
@@ -28,6 +35,8 @@ const SHOT_FPS: f64 = 4.0;
 const SHOT_W: usize = 48;
 const SHOT_H: usize = 27;
 const SPEECH_STEP_S: f64 = 1.0;
+/// What the sound is decoded at to find its beat, its peaks and what is speech.
+const BEAT_RATE: i64 = 22050;
 const SHEET_SELECT_TERMS: usize = 64;
 const MOTION_GRID: usize = 4;
 const MOTION_SEARCH: i64 = 3;
@@ -395,21 +404,123 @@ fn bt709_label_filter(meta: &Value) -> Option<String> {
     ))
 }
 
+fn f(v: &Value) -> f64 {
+    v.as_f64().unwrap_or(0.0)
+}
+
+/// `LO-HI` in beats a minute.
+fn beat_range(text: &str) -> (f64, f64) {
+    let plain = text.replace(' ', "");
+    let ends = plain.split_once('-');
+    let ends = ends.and_then(|(a, b)| Some((parse_py_float(a)?, parse_py_float(b)?)));
+    let Some((lo, hi)) = ends else {
+        die(format!(
+            "--beat-range: expected LO-HI in BPM (e.g. 60-200), got {}",
+            repr(text)
+        ));
+    };
+    if !(0.0 < lo && lo < hi) {
+        die(format!(
+            "--beat-range {text}: LO must be above 0 and below HI"
+        ));
+    }
+    (lo, hi)
+}
+
+/// find_run(): when a word or a phrase is said, from a transcript, or heard here where none is given.
+fn find(a: &Parsed, input: &str) -> Vec<(String, Value)> {
+    let given = |k: &str| a.str(k).is_some_and(|s| !s.is_empty());
+    let others: Vec<&str> = [
+        ("--highlights", a.int("highlights").unwrap_or(0) != 0),
+        ("--edl", given("edl")),
+        ("--target", a.float("target").is_some()),
+        ("--sheet", given("sheet")),
+        ("--beats", a.flag("beats")),
+        ("--shots", a.flag("shots")),
+        ("--audio-peaks", a.flag("audio_peaks")),
+        ("--speech", a.flag("speech")),
+    ]
+    .iter()
+    .filter(|o| o.1)
+    .map(|o| o.0)
+    .collect();
+    let Some(text) = a.str("find").filter(|_| others.is_empty()) else {
+        die(if others.is_empty() {
+            "--words (a transcript with word timings) and --nth (which time) go with --find, the word or phrase to look for".to_string()
+        } else {
+            format!(
+                "--find answers from what is said alone: run {} separately",
+                others.join(", ")
+            )
+        });
+    };
+    let nth = a.int("nth");
+    if let Some(n) = nth.filter(|n| *n < 1) {
+        die(format!(
+            "--nth counts from 1 (the first time it is said), got {n}"
+        ));
+    }
+    let meta = probe(input, Role::Input);
+    let file = a.str("words").filter(|w| !w.is_empty());
+    let (said, source, heard) = match &file {
+        Some(path) => (words::read_timed(path, "--words"), path.clone(), None),
+        None => {
+            if !truthy(&meta["audio"]) {
+                die(format!(
+                    "--find looks for what is said, and {input} has no sound; or name a transcript with --words"
+                ));
+            }
+            let ask = heard::Ask {
+                otherwise: "pass a transcript with word timings as --words",
+                ..Default::default()
+            };
+            let h = heard::words(input, &ask);
+            (h.timed(), "what is said".to_string(), Some(h.facts()))
+        }
+    };
+    let found = words::find(&said, &text);
+    let count = found.len();
+    let nth_of = |n: i128| found.iter().skip(n as usize - 1).take(1).cloned().collect();
+    let picked: Vec<Value> = nth.map_or_else(|| found.clone(), nth_of);
+    if picked.is_empty() {
+        note(format!(
+            "--find {}: {}",
+            repr(&text),
+            match nth.filter(|_| count > 0) {
+                Some(n) => format!("said {count} time(s), so there is no --nth {n}"),
+                None => format!("not said in {source}"),
+            }
+        ));
+    }
+    info(&format!("--find {}: said {count} time(s)", repr(&text)));
+    let mut out = json!({"text": text, "words_file": file, "count": count, "nth": nth.map(|n| n as i64), "matches": picked});
+    if let Some(facts) = heard {
+        out["transcription"] = facts;
+    }
+    vec![("file".into(), json!(input)), ("find".into(), out)]
+}
+
 pub fn main() {
     refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
     let input = a.input.clone();
+    let highlights = a.int("highlights").unwrap_or(0);
+    let sheet = a.str("sheet").filter(|s| !s.is_empty());
+    let beats = a.flag("beats");
     if a.str("find").is_some()
         || a.str("words").is_some_and(|w| !w.is_empty())
         || a.int("nth").is_some()
     {
-        not_ported(TOOL, "--find (with --words, --nth)");
+        let result = find(&a, &input);
+        if st().json {
+            emit_none(result);
+        } else {
+            print_json(&Value::Object(result.into_iter().collect()));
+        }
+        return;
     }
-    let highlights = a.int("highlights").unwrap_or(0);
-    let sheet = a.str("sheet").filter(|s| !s.is_empty());
-    let beats = a.flag("beats");
     refuse_unread(
         &a,
         &opts,
@@ -424,9 +535,6 @@ pub fn main() {
             ("max_scene", highlights != 0, "with --highlights N"),
         ],
     );
-    if beats {
-        not_ported(TOOL, "--beats");
-    }
     let target = a.float("target");
     let max_scene = a.float("max_scene").unwrap_or(15.0);
     if highlights < 0 {
@@ -477,6 +585,16 @@ pub fn main() {
             ));
         }
     }
+    let beat_step = a.float("beat_step").unwrap_or(0.01);
+    let range = beats.then(|| beat_range(&a.str("beat_range").unwrap_or_default()));
+    if beats {
+        if !truthy(&meta["audio"]) {
+            die("--beats needs an audio stream; this file has none");
+        }
+        if beat_step <= 0.0 {
+            die("--beat-step must be greater than 0");
+        }
+    }
     let dur = input_length(&meta, &input);
     let cuts = if audio_only || pending {
         vec![0.0]
@@ -495,8 +613,14 @@ pub fn main() {
     let step_s = 0.5;
     let peaks_db = a.flag("audio_peaks");
     let speech = a.flag("speech");
-    let need_fine = peaks_db || speech;
-    let fine: Option<Vec<f64>> = (need_fine && has_audio).then(|| decode_pcm_mono(&input, 22050));
+    let need_fine = peaks_db || speech || beats;
+    let fine: Option<Vec<f64>> = (need_fine && has_audio).then(|| {
+        if beats {
+            decode_pcm_mono_checked(&input, BEAT_RATE)
+        } else {
+            decode_pcm_mono(&input, BEAT_RATE)
+        }
+    });
     let env = match &fine {
         Some(s) => rms_envelope(s, (22050.0 * step_s) as usize),
         None if has_audio => {
@@ -616,7 +740,7 @@ pub fn main() {
     let fine_or_decode = |fine: &Option<Vec<f64>>| -> Vec<f64> {
         match fine {
             Some(s) => s.clone(),
-            None => decode_pcm_mono(&input, 22050),
+            None => decode_pcm_mono(&input, BEAT_RATE),
         }
     };
     if peaks_db {
@@ -638,6 +762,67 @@ pub fn main() {
             info(&format!("--speech: {} one-second windows", s.len()));
             result.push(("speech".into(), json!(s)));
         }
+    }
+
+    if let Some(range) = range {
+        let block = ((BEAT_RATE as f64 * beat_step).round_ties_even() as usize).max(1);
+        let pcm = fine.as_deref().unwrap_or(&[]);
+        let least = a.float("min_confidence").unwrap_or(beats::MIN_CONFIDENCE);
+        let mut grid = beats::grid(
+            &rms_envelope(pcm, block),
+            &beats::Ask {
+                step: block as f64 / BEAT_RATE as f64,
+                range,
+                min_confidence: least,
+                seconds: dur,
+                pcm: Some((pcm, BEAT_RATE)),
+                alternatives: true,
+            },
+        );
+        let points = grid.shift_remove("beats").unwrap_or_default();
+        let count = |v: &Value| v.as_array().map_or(0, Vec::len);
+        let onsets = count(&grid["onsets"]);
+        grid.insert("onsets".into(), json!(onsets));
+        let sure = f(&grid["confidence"]);
+        if pending {
+            info("--beats: [dry-run] the input does not exist yet, nothing measured");
+        } else if grid["tempo_bpm"].is_null() {
+            info(&format!(
+                "--beats: no steady pulse in this audio (confidence {sure:.2}) -- speech, ambience or rubato has no tempo to measure"
+            ));
+        } else {
+            info(&format!(
+                "--beats: {:.1} BPM, {} beats, confidence {sure:.2} ({} of {} grid points have a measured onset){}",
+                f(&grid["tempo_bpm"]),
+                count(&points),
+                grid["supported"],
+                count(&points),
+                if grid["usable"] == true {
+                    String::new()
+                } else {
+                    format!(
+                        " -- below --min-confidence {}, usable: false",
+                        py_str(&json!(least))
+                    )
+                }
+            ));
+            let others = grid["alternatives"].as_array().into_iter().flatten();
+            let others: Vec<String> = others
+                .map(|o| {
+                    let [bpm, phase, strength] =
+                        ["tempo_bpm", "phase", "strength"].map(|k| g(f(&o[k])));
+                    format!("{bpm} BPM from {phase} s ({strength})")
+                })
+                .collect();
+            if !others.is_empty() {
+                info(&format!(
+                    "--beats: also measured, by strength: {}",
+                    others.join(", ")
+                ));
+            }
+        }
+        result.push(("beats".into(), points));
+        result.push(("beat_grid".into(), Value::Object(grid)));
     }
 
     let mut picks: Vec<(f64, f64)> = vec![];

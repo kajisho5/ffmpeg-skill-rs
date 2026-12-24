@@ -5,7 +5,10 @@
 //! size to --max-lines before a cue is split, and with --mode mux adds the cues as soft subtitle
 //! tracks. tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --transcribe (a speech engine), --plan, --hw, a cue time past
+//! --transcribe writes down what is said with the speech model of this machine (heard.rs), where 4.x
+//! called a program somebody had installed.
+//!
+//! Not ported yet (refused, exit 2): --plan, --hw, a cue time past
 //! 1e35 s (Python's integers have no bound), and the environment variables listed in
 //! runner::refuse_env.
 
@@ -28,6 +31,7 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::emoji::{self, Held, Onto, Pictures, Script};
 use crate::fonts::{Asked, script_font_for_text};
+use crate::heard;
 use crate::layers::{kept_audio_args, layer_base_chain, measure_placement};
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use crate::probe::{Role, probe};
@@ -2366,9 +2370,6 @@ pub fn main() {
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;
     let preset = a.str("preset").unwrap();
-    if a.flag("transcribe") {
-        not_ported(TOOL, "--transcribe (a speech-to-text engine)");
-    }
     let input: Option<String> = Some(a.input.clone()).filter(|i| !i.is_empty());
     let mode = a.str("mode").unwrap();
     let nonempty = |k: &str| a.str(k).filter(|s| !s.is_empty());
@@ -2527,8 +2528,8 @@ pub fn main() {
         &[
             ("default_track", mux, "with --mode mux"),
             ("track_title", mux, "with --mode mux"),
-            ("engine", false, "with --transcribe"),
-            ("model", false, "with --transcribe"),
+            ("engine", a.flag("transcribe"), "with --transcribe"),
+            ("model", a.flag("transcribe"), "with --transcribe"),
             ("karaoke_style", karaoke, "with --karaoke"),
             ("karaoke_timing", karaoke, "with --karaoke"),
             ("highlight_color", karaoke, "with --karaoke"),
@@ -2580,7 +2581,10 @@ pub fn main() {
     }
     let srt_list = a.list("srt");
     let text_arg = nonempty("text");
-    if srt_list.is_empty() && ass_arg.is_none() && text_arg.is_none() {
+    let transcribe = a.flag("transcribe");
+    // the cues this run makes itself, from a text or from what is said
+    let own_cues = transcribe || text_arg.is_some();
+    if srt_list.is_empty() && ass_arg.is_none() && !own_cues {
         die("give one of --srt, --ass, --text or --transcribe");
     }
     let max_lines = a.int("max_lines").unwrap_or(2) as i64;
@@ -2660,6 +2664,12 @@ pub fn main() {
         }
         if audio_stream != 0 && n_audio == 0 {
             die("--audio-stream needs an input with audio streams");
+        }
+        if transcribe && n_audio == 0 {
+            die_hint(
+                format!("--transcribe needs speech to transcribe, and {inp} has no audio stream"),
+                "pick the file that carries the sound, or write the cues with --text",
+            );
         }
         if !mux {
             require_filter(
@@ -2922,7 +2932,17 @@ pub fn main() {
     let write_srt_flag = nonempty("write_srt");
     let write_ass_flag = nonempty("write_ass");
     let mut up_front: Vec<(String, &str)> = vec![];
-    if let Some(t) = &text_arg {
+    if transcribe && input.is_none() {
+        die("--transcribe needs the input video");
+    }
+    if transcribe {
+        up_front.push((
+            write_srt_flag.clone().unwrap_or_else(|| {
+                format!("{}.srt", splitext_root(planned_out.as_deref().unwrap()))
+            }),
+            "SRT",
+        ));
+    } else if let Some(t) = &text_arg {
         let p = match (&write_srt_flag, &input) {
             (Some(w), _) => w.clone(),
             (None, Some(_)) => format!("{}.srt", splitext_root(planned_out.as_deref().unwrap())),
@@ -2959,7 +2979,39 @@ pub fn main() {
 
     let dry = st().dry_run;
     let mut cues: Vec<Cue> = vec![];
-    if let Some(t) = &text_arg {
+    let mut transcription = None;
+    if transcribe {
+        let inp = input.as_deref().unwrap();
+        let path = up_front[0].0.clone();
+        if dry {
+            info(&format!(
+                "[dry-run] would transcribe {inp} and write {path}"
+            ));
+        } else {
+            let heard = heard::words(
+                inp,
+                &heard::Ask {
+                    stream: audio_stream,
+                    language: language.as_deref(),
+                    model: nonempty("model").as_deref(),
+                    engine: nonempty("engine").as_deref(),
+                    fillers: false,
+                    otherwise: "write the cues by hand with --text",
+                },
+            );
+            let widest = c.max_line_em().filter(|_| !mux).unwrap_or(26.0);
+            let made = heard.cues(widest, c.max_lines as usize, width_em);
+            c.language.get_or_insert(heard.language.clone());
+            let timed = heard.words.iter();
+            let timed = timed.map(|w| (w.start, w.end, w.text.trim().to_string()));
+            c.word_timings = Some(shift_words(timed.collect(), offset));
+            cues = c.lay_out(&made).0;
+            write_srt(&cues, &path);
+            info(&format!("wrote {path} ({} cues)", cues.len()));
+            transcription = Some(heard.facts());
+        }
+        srt_path = Some(path);
+    } else if let Some(t) = &text_arg {
         let video = &meta["video"];
         let parsed = parse_text_cues(
             t,
@@ -3024,7 +3076,7 @@ pub fn main() {
     let mut side_notes: Vec<String> = vec![];
     let mut ass_counts: Vec<(String, Value)> = vec![];
     let ass_sample_path = ass_arg.clone();
-    if let (Some(srt), None) = (&srt_first, &text_arg)
+    if let (Some(srt), false) = (&srt_first, own_cues)
         && exists(srt_path.as_deref().unwrap_or(""))
     {
         let parsed = parse_srt(srt_path.as_deref().unwrap());
@@ -3118,7 +3170,7 @@ pub fn main() {
 
     if mux {
         let sp = srt_path.clone().unwrap_or_default();
-        if sp.is_empty() || (!exists(&sp) && !planned_only && !(dry && text_arg.is_some())) {
+        if sp.is_empty() || (!exists(&sp) && !planned_only && !(dry && own_cues)) {
             die(format!("SRT file {}: {sp}", absent_word(&sp)));
         }
         let codec = mux_subtitle_codec(&output);
@@ -3455,7 +3507,7 @@ pub fn main() {
         } else {
             String::new()
         }
-    } else if text_arg.is_some() {
+    } else if own_cues {
         cues.iter()
             .map(|c| c.2.clone())
             .collect::<Vec<_>>()
@@ -3477,7 +3529,7 @@ pub fn main() {
     let (_, script_face) = script_font_for_text(
         &sample,
         &Asked {
-            lang: language.as_deref(),
+            lang: c.language.as_deref(),
             font: Some(&c.font),
             explicit: font_explicit,
             bold: c.bold,
@@ -3528,7 +3580,7 @@ pub fn main() {
     // a gap for it and the picture is laid over
     let src_cues: Vec<Cue> = if ass_sample_path.is_some() {
         vec![]
-    } else if text_arg.is_some() {
+    } else if own_cues {
         cues.clone()
     } else if let Some(pc) = &planned_cues {
         pc.clone()
@@ -3557,6 +3609,15 @@ pub fn main() {
         .is_some_and(|p| !p.held.is_empty() || p.mode == "none");
     // any letter of such a script, not the text's main one: a Thai word in a Japanese cue
     let complex = script_in_text(&sample, |s| SHAPING_SCRIPTS.contains(&s)).is_some();
+    if transcribe && dry && language.is_none() {
+        side_notes.push("the words are not known yet: in Thai, Hindi or another script that needs complex shaping they are burned through a generated ASS with shaping=complex (name the language with --lang and the plan shows it)".into());
+    }
+    // a plan knows only the language it is told: the scripts' own codes, and Marathi, Nepali,
+    // Sanskrit (Devanagari) and Assamese (Bengali)
+    let tag = language.as_deref().unwrap_or("").to_lowercase();
+    let spoken = tag.split(['-', '_']).next().unwrap_or("");
+    let shaped = SHAPING_SCRIPTS.contains(&spoken) || ["mr", "ne", "sa", "as"].contains(&spoken);
+    let complex = complex || transcribe && shaped;
     if ass_sample_path.is_none()
         && !force_ass
         && c.animate == "none"
@@ -3579,7 +3640,7 @@ pub fn main() {
     if (c.animate != "none" || c.karaoke || force_ass) && ass_sample_path.is_none() {
         cues_for_ass = if let Some(with_gaps) = emoji_cues {
             with_gaps
-        } else if text_arg.is_some() {
+        } else if own_cues {
             cues.clone()
         } else if let Some(pc) = &planned_cues {
             pc.clone()
@@ -3587,7 +3648,7 @@ pub fn main() {
             parse_srt(srt_path.as_deref().unwrap_or(""))
         };
         if c.karaoke && c.word_timings.as_ref().is_none_or(|w| w.is_empty()) {
-            let src = if srt_first.is_some() && text_arg.is_none() {
+            let src = if srt_first.is_some() && !own_cues {
                 srt_first.clone()
             } else {
                 srt_path.clone()
@@ -3694,7 +3755,7 @@ pub fn main() {
         Some(parsed)
     } else if let Some(pc) = &planned_cues {
         Some(pc.clone())
-    } else if text_arg.is_some() {
+    } else if own_cues {
         (!cues.is_empty()).then(|| cues.clone())
     } else if exists(srt_path.as_deref().unwrap_or("")) {
         Some(parse_srt(srt_path.as_deref().unwrap()))
@@ -3754,7 +3815,7 @@ pub fn main() {
         v
     } else {
         let sp = srt_path.clone().unwrap_or_default();
-        if sp.is_empty() || (!exists(&sp) && !planned_only && !(dry && text_arg.is_some())) {
+        if sp.is_empty() || (!exists(&sp) && !planned_only && !(dry && own_cues)) {
             die(format!("SRT file {}: {sp}", absent_word(&sp)));
         }
         let mut style = vec![
@@ -3862,7 +3923,8 @@ pub fn main() {
     cmd.push(output.clone());
     let unchanged = !c.caption_stats.get("dropped").is_some_and(truthy)
         && !c.caption_stats.get("split").is_some_and(truthy)
-        && emoji_plan.as_ref().is_none_or(|p| p.mode != "none");
+        && emoji_plan.as_ref().is_none_or(|p| p.mode != "none")
+        && !transcribe;
     c.caption_stats
         .insert("text_unchanged".into(), json!(unchanged));
     if unchanged {
@@ -3897,6 +3959,9 @@ pub fn main() {
             "placement".into(),
             measure_placement(&cmd, &meta, &result["video"], &times),
         ));
+    }
+    if let Some(facts) = transcription {
+        extra.push(("transcription".into(), facts));
     }
     if let Some(plan) = emoji_plan {
         extra.push((

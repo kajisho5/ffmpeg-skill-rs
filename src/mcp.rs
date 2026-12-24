@@ -19,9 +19,6 @@ use std::time::{Duration, Instant};
 const NEW: &str = "2026-07-28";
 const OLD: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
-/// A line a child begins with this says what it is doing: it goes to whoever waits, not into the answer.
-pub const STEP: char = '\u{1e}';
-pub const STEPS_ENV: &str = "FFMPEG_SKILL_STEPS";
 
 const HOW: &str = "Edits video and sound on this machine with FFmpeg, and checks every file it writes. \
 Put everything that is asked for into one call of edit; somebody talking becomes a finished clip with \
@@ -299,7 +296,7 @@ impl Server {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut child = Command::new(me)
             .args(words)
-            .env(STEPS_ENV, "1")
+            .env(ffskill::state::STEPS_ENV, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -319,7 +316,7 @@ impl Server {
         let mut rest = String::new();
         for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
             let line = String::from_utf8_lossy(&line);
-            match line.strip_prefix(STEP) {
+            match line.strip_prefix(ffskill::state::STEP) {
                 Some(s) => step(s.trim_end()),
                 None => {
                     rest.push_str(line.trim_end_matches('\r'));

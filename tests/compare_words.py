@@ -67,7 +67,7 @@ EMOJI = {
     "only emoji": "🎉🔥",
     "two lines": "First 🎉 line\nsecond 🔥 line here",
 }
-ASSETS = ["1f389", "1f525", "1f44d-1f3fd", "emoji_u1f1ef_1f1f5", "2764", "1f468-200d-1f469-200d-1f467"]
+ASSETS = ["1f389", "31-20e3", "2728", "1f525", "1f44d-1f3fd", "emoji_u1f1ef_1f1f5", "2764", "1f468-200d-1f469-200d-1f467"]
 V = ["@v.mp4", "-o", "OUT.mp4"]
 SMALL = "-f lavfi -i testsrc2=s=640x360:r=10:d=1.2 -f lavfi -i sine=d=1.2 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac"
 
@@ -112,14 +112,13 @@ def cases():
         yield "graphics", f"mixed: {name}, wrapped as measured", V + ["--template", "title", "--title", text, "--wrap", "measured"]
     dirs = ["COPY:emoji"]
     for name, text in EMOJI.items():
-        for how in ("auto", "png", "mono", "color", "none"):
-            with_dir = [] if how == "color" else dirs + ["--emoji-assets", "emoji"]
+        # without a folder 5.0 draws them from the machine's own colour face, and 4.x does not: not compared
+        for how in ("auto", "png", "mono", "none"):
+            with_dir = dirs + ["--emoji-assets", "emoji"]
             asked = [] if how == "auto" else ["--emoji", how]
             yield "caption", f"emoji {name}: {how}, with pictures", V + [srt(text), "--srt", "s.srt"] + with_dir + asked
             yield "graphics", f"emoji {name}: {how}, with pictures", V + ["--template", "title", "--title", text] + with_dir + asked
             yield "overlay", f"emoji {name}: {how}", V + ["--text", text] + asked
-        yield "caption", f"emoji {name}: no pictures", V + [srt(text), "--srt", "s.srt"]
-        yield "caption", f"emoji {name}: png asked for, no pictures", V + [srt(text), "--srt", "s.srt", "--emoji", "png"]
         pictures = dirs + ["--emoji-assets", "emoji"]
         yield "caption", f"emoji {name}: --animate fade", V + [srt(text, text), "--srt", "s.srt", "--animate", "fade"] + pictures
         yield "caption", f"emoji {name}: --karaoke", V + [srt(text), "--srt", "s.srt", "--karaoke"] + pictures
@@ -127,7 +126,6 @@ def cases():
                                                                               "--position", "top-left"] + pictures
         yield "caption", f"emoji {name}: bottom right, larger", V + [srt(text), "--srt", "s.srt", "--position", "bottom-right", "--emoji-scale", "1.6"] + pictures
         yield "caption", f"emoji {name}: no picture allowed", V + [srt(text), "--srt", "s.srt", "--emoji-max", "0"] + pictures
-        yield "graphics", f"emoji {name}: no pictures", V + ["--template", "chapter", "--title", text]
         yield "graphics", f"emoji {name}: lower-third", V + ["--template", "lower-third", "--name", text, "--title", text] + pictures
         yield "graphics", f"emoji {name}: hook", V + ["--template", "hook", "--title", text, "--emoji-scale", "0.8"] + pictures
         yield "graphics", f"emoji {name}: bug, drawtext asked for", V + ["--template", "bug", "--title", text, "--text-render", "drawtext"] + pictures
@@ -139,7 +137,7 @@ def cases():
 # frames); 4.x reckons both. So the place and the size are left out here, and with them what they move.
 _PLACED = [(re.compile(a), b) for a, b in (
     (r"(\[\d+:v\]format=rgba,scale=)\d+:\d+", r"\1S:S"),
-    (r"overlay=x=(?:'[^']*'|\d+):y=(?:'[^']*'|\d+):enable='between", "overlay=x=X:y=Y:enable='between"),
+    (r"(\[e\d+_\d+\]overlay=)x=.*?:y=.*?(:enable=)", r"\1x=X:y=Y\2"),
     # and the gap itself, which leaves the box of a boxed line whole
     (r"\{\\(?:alpha|1a)&HFF&\\fsp[\d.]+\}\u200b\{[^}]*\\fsp0\}", "<gap>"),
 )]

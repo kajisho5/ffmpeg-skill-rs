@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Writes src/text_tables.rs: what a character is (its category in Unicode, whether it combines), which script it
-belongs to, how wide it is drawn, which fonts are asked for a script, and which characters are emoji.
+belongs to, how wide it is drawn, which fonts are asked for a script, which characters are emoji, and which words are
+fillers.
 
     python3 tests/gen_text_tables.py --py /path/to/ffmpeg-skill [--check]
 
-The scripts, widths, fonts and emoji are 4.x's own (`_common/fonts.py`, `wrap.py`, `emoji.py`), so nothing is typed
-twice; the categories are Unicode's, as Python's unicodedata has them."""
+The scripts, widths, fonts, emoji and fillers are 4.x's own (`_common/fonts.py`, `wrap.py`, `emoji.py`, `decision.py`),
+so nothing is typed twice; the categories are Unicode's, as Python's unicodedata has them."""
 import argparse
 import sys
 import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+# "is" in Portuguese and "this" in Spanish: 4.x takes them out unasked, and with them the meaning of a sentence
+NOT_BY_DEFAULT = {"pt": {"é"}, "es": {"este", "esto"}}
 
 
 def text(s):
@@ -45,7 +50,7 @@ def main() -> int:
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
     sys.path.insert(0, str(Path(args.py) / "scripts"))
-    from _common import drawtext, emoji, fonts, wrap
+    from _common import decision, drawtext, emoji, fonts, wrap
 
     cats = sorted({unicodedata.category(chr(c)) for c in range(0x110000)})
     runs, last = [], None
@@ -87,6 +92,14 @@ def main() -> int:
     out.append(rows("SHAPING_SCRIPTS", "drawtext.SHAPING_SCRIPTS: their marks are put in place by harfbuzz.", "&str", sorted(map(text, drawtext.SHAPING_SCRIPTS))))
     out.append(rows("RIGHT_TO_LEFT", "unicodedata.bidirectional: R or AL.", "(u32, u32)",
                     map(hexed, spans(c for c in range(0x110000) if unicodedata.bidirectional(chr(c)) in ("R", "AL")))))
+    folded = [(c, chr(c).casefold()) for c in range(0x110000) if chr(c).casefold() != chr(c).lower()]
+    out.append(rows("CASEFOLD", "`str.casefold()` where it differs from `str.lower()`.", "(u32, &str)", [f"({c:#x}, {text(t)})" for c, t in folded]))
+    out.append(rows("FILLER_WORDS", "decision.FILLER_WORDS: what `silence --filler` takes out, by language.", "(&str, &[&str])",
+                    [f"({text(k)}, &[{', '.join(map(text, sorted(v - NOT_BY_DEFAULT.get(k, set()))))}])" for k, v in sorted(decision.FILLER_WORDS.items())]))
+    out.append(rows("FILLER_AMBIGUOUS", "decision.FILLER_AMBIGUOUS: words of a list that are ordinary words as well.", "(&str, &[&str])",
+                    [f"({text(k)}, &[{', '.join(map(text, sorted(v)))}])" for k, v in decision.FILLER_AMBIGUOUS.items()]))
+    out.append(rows("FILLER_DISCOURSE_MARKERS", "decision.FILLER_DISCOURSE_MARKERS: words that are asked for by name.", "(&str, &[&str])",
+                    [f"({text(k)}, &[{', '.join(map(text, v))}])" for k, v in decision.FILLER_DISCOURSE_MARKERS.items()]))
     out.append(f"/// emoji.EMOJI_ASSET_HINT.\npub const EMOJI_ASSET_HINT: &str = {text(emoji.EMOJI_ASSET_HINT)};\n")
     new, path = "\n".join(out), ROOT / "src" / "text_tables.rs"
     if args.check:

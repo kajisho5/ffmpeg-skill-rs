@@ -118,7 +118,8 @@ pub fn py_int_clamped(text: &str) -> Option<i128> {
     if let Some(v) = crate::state::parse_py_int(text) {
         return Some(v);
     }
-    let t = text.trim();
+    let plain = crate::chars::plain_digits(text);
+    let t = plain.trim();
     let (neg, body) = match t.strip_prefix('-') {
         Some(d) => (true, d),
         None => (false, t.strip_prefix('+').unwrap_or(t)),

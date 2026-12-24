@@ -17,6 +17,8 @@ const MAX_DEPTH: usize = 64;
 
 struct Scan<'a> {
     c: &'a [char],
+    /// Whether NaN and Infinity are read, as no value.
+    gaps: bool,
 }
 
 /// StopIteration(at) ("Expecting value"), or an error already made.
@@ -243,6 +245,9 @@ impl Scan<'_> {
             Some('n') if word("null") => Ok((Value::Null, at + 4)),
             Some('t') if word("true") => Ok((Value::Bool(true), at + 4)),
             Some('f') if word("false") => Ok((Value::Bool(false), at + 5)),
+            Some('N') if self.gaps && word("NaN") => Ok((Value::Null, at + 3)),
+            Some('I') if self.gaps && word("Infinity") => Ok((Value::Null, at + 8)),
+            Some('-') if self.gaps && word("-Infinity") => Ok((Value::Null, at + 9)),
             Some('N') if word("NaN") => {
                 Err(Stop::Err(JsonError::NotPorted("NaN in a JSON document")))
             }
@@ -267,8 +272,18 @@ fn depth(v: &Value) -> usize {
 
 /// runner.parse_json(text)
 pub fn parse_json(text: &str) -> Result<Value, JsonError> {
+    parse(text, false)
+}
+
+/// What a program wrote, a speech engine for one: Python puts NaN and Infinity where it has no number,
+/// and they are read as null.
+pub fn parse_written(text: &str) -> Result<Value, JsonError> {
+    parse(text, true)
+}
+
+fn parse(text: &str, gaps: bool) -> Result<Value, JsonError> {
     let c: Vec<char> = text.trim_start_matches('\u{feff}').chars().collect();
-    let s = Scan { c: &c };
+    let s = Scan { c: &c, gaps };
     let start = s.ws(0);
     let (v, end) = match s.value(start, 0) {
         Ok(x) => x,

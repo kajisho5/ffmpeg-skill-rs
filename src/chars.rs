@@ -37,6 +37,33 @@ pub fn right_to_left(c: char) -> bool {
     within(RIGHT_TO_LEFT, c)
 }
 
+/// The digit a character of any script stands for, as Python's int() and float() read it: `３` is 3.
+pub fn decimal(c: char) -> Option<char> {
+    if c.is_ascii() || category(c) != "Nd" {
+        return c.is_ascii_digit().then_some(c);
+    }
+    // a script's digits are ten in a row, from its zero
+    let i = CATEGORY.partition_point(|r| r.0 <= c as u32);
+    char::from_digit((c as u32 - CATEGORY[i - 1].0) % 10, 10)
+}
+
+/// `text` with every digit in ASCII.
+pub fn plain_digits(text: &str) -> String {
+    text.chars().map(|c| decimal(c).unwrap_or(c)).collect()
+}
+
+/// str.casefold()
+pub fn casefold(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match CASEFOLD.binary_search_by_key(&(c as u32), |f| f.0) {
+            Ok(i) => out.push_str(CASEFOLD[i].1),
+            Err(_) => out.extend(c.to_lowercase()),
+        }
+    }
+    out
+}
+
 const VS15: char = '\u{FE0E}';
 const VS16: char = '\u{FE0F}';
 const ZWJ: char = '\u{200D}';
@@ -188,4 +215,19 @@ pub fn script_in_text(text: &str, wanted: impl Fn(&str) -> bool) -> Option<&'sta
     std::iter::once(detect_script(text, None))
         .chain(letters)
         .find(|s| wanted(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_digit_of_any_script_is_a_digit() {
+        assert_eq!(plain_digits("０-１２.５ ٣ ९ 𝟗x²"), "0-12.5 3 9 9x²");
+    }
+
+    #[test]
+    fn casefold_goes_further_than_lower_case() {
+        assert_eq!(casefold("Straße ΣΑΣ ﬁ İ"), "strasse σασ fi i̇");
+    }
 }

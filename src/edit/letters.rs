@@ -140,12 +140,7 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
     let mut look = Look::named("plain", size);
     let mut letters = Letters::new("en", &[]);
     if wanted == "auto" {
-        let shape = Shape {
-            widest,
-            lines: 2,
-            liked: 3.2,
-            longest: 6.0,
-        };
+        let shape = Shape::subtitles(widest, 2);
         let (mut out, mut from, mut language) = (vec![], String::new(), String::from("en"));
         {
             let mut width = captions::spaced(&mut letters, &look.style);

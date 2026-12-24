@@ -10,14 +10,20 @@
 //! is (precision, mode, reencode_reason, where the copy landed) and what the written file holds.
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
-//! Not ported yet (refused, exit 2): --smart, --snap beats, --words/--word-segments (and their
-//! --onset-search, --margin*), --audition, --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
+//! --word-segments cuts by the number of a word in a transcript (--words), its start measured in the
+//! sound with --onset-search; --snap beats moves every in and out point to the nearest beat of the music
+//! that something in the sound supports (beats.rs).
+//!
+//! Not ported yet (refused, exit 2): --smart, --audition, --plan, --hw, and the environment variables
+//! listed in runner::refuse_env.
 
-use crate::analysis::{dry_run_input_pending, refuse_still, sound_clock};
-use crate::args::{
-    Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread, usage_error,
+use crate::analysis::{
+    decode_pcm_mono, dry_run_input_pending, refuse_still, rms_envelope, sound_clock,
 };
+use crate::args::{
+    Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread, usage_error,
+};
+use crate::beats;
 use crate::cutting::{
     self as c, COPY_AUDIO_SLACK, COPY_DRIFT_WARN, EDIT_LIST_EXTS, Landing, Plan, TS_EXTS,
     is_audio_output, num,
@@ -29,6 +35,7 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str};
+use crate::pyjson::{JsonError, parse_written};
 use crate::round_to;
 use crate::runner::{
     classify_ffmpeg_failure, declare_time_map, ext_of, fail_if_classified, ffmpeg_base,
@@ -36,11 +43,11 @@ use crate::runner::{
     remove_temp_dir, run_ffmpeg, sibling_temp, subtitle_codec_for, subtitle_container_holds,
     with_mapped_chapters,
 };
-use crate::state::{DieOpts, die, die_with, info, not_ported, st, warn};
-use serde_json::{Value, json};
+use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, st, warn};
+use crate::words;
+use serde_json::{Map, Value, json};
 
 const TOOL: &str = "cut";
-const BEAT_MIN_CONFIDENCE: f64 = 0.5;
 
 fn options() -> Vec<Opt> {
     let mut o = vec![
@@ -121,7 +128,7 @@ fn options() -> Vec<Opt> {
             "min_confidence",
             Ty::Float,
             "refuse to snap below this measured beat confidence (default 0.5)",
-            Val::Float(BEAT_MIN_CONFIDENCE),
+            Val::Float(beats::MIN_CONFIDENCE),
         ),
         opt(&["--words"], "words", Ty::Str, "", Val::None),
         opt(
@@ -788,6 +795,182 @@ fn add_nearest(ks: Vec<f64>) {
     }
 }
 
+/// What a beat is measured at, as in scenes --beats.
+const BEAT_RATE: i64 = 22050;
+
+/// _grid_from_source(): the grid a document of `scenes --beats --json` carries, or the one measured in a
+/// media file.
+fn beat_grid_of(path: &str, least: f64, named: bool) -> Map<String, Value> {
+    let again = "regenerate it with `ffmpeg-skill scenes MUSIC --beats --json`";
+    let doc = std::fs::read(path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok());
+    let doc = doc.and_then(|t| match parse_written(&t) {
+        Ok(v) => Some(v),
+        Err(JsonError::Value(e)) if e.starts_with("nested") => {
+            die(format!("--snap-source {path}: {e}"))
+        }
+        Err(_) => None,
+    });
+    if let Some(doc) = doc {
+        let Some(doc) = doc.as_object() else {
+            die(format!(
+                "--snap-source {path}: this JSON is not a document of ffmpeg-skill scenes (it is {}, not an object with beat_grid) -- produce one with `ffmpeg-skill scenes MUSIC --beats --json`",
+                match doc {
+                    Value::Array(_) => "a list",
+                    Value::String(_) => "a text",
+                    Value::Null => "nothing",
+                    Value::Bool(_) => "true or false",
+                    _ => "a number",
+                }
+            ));
+        };
+        let none = Value::Null;
+        let points = doc.get("beats").filter(|b| truthy(b)).unwrap_or(&none);
+        let Some(grid) = doc.get("beat_grid").filter(|g| truthy(g)) else {
+            die(format!(
+                "--snap-source {path}: this JSON has no beat_grid -- produce one with `ffmpeg-skill scenes MUSIC --beats --json`"
+            ));
+        };
+        let (Some(grid), true) = (grid.as_object(), points.is_null() || points.is_array()) else {
+            die(format!(
+                "--snap-source {path}: beat_grid must be an object and beats a list ({again})"
+            ));
+        };
+        let mut grid = grid.clone();
+        let number = |v: Option<&Value>| match v {
+            None | Some(Value::Null) => Some(None),
+            Some(v) => crate::captions::py_float(v).map(Some),
+        };
+        let sure = grid.get("confidence").filter(|c| truthy(c));
+        let (Some(tempo), Some(sure)) = (number(grid.get("tempo_bpm")), number(sure)) else {
+            die(format!(
+                "--snap-source {path}: beat_grid.tempo_bpm and .confidence must be numbers ({again})"
+            ));
+        };
+        if points.is_array() && tempo.is_none() {
+            die(format!(
+                "--snap-source {path}: this document lists beats but no tempo_bpm, so no grid was actually measured in it. Regenerate it with `ffmpeg-skill scenes MUSIC --beats --json`."
+            ));
+        }
+        let supported = grid.get("supported_beats").filter(|s| !s.is_null());
+        let supported = supported.or(doc.get("supported_beats")).cloned();
+        grid.insert("supported_beats".into(), supported.unwrap_or(Value::Null));
+        grid.insert("beats".into(), points.clone());
+        grid.insert("tempo_bpm".into(), json!(tempo));
+        grid.insert("confidence".into(), json!(sure.unwrap_or(0.0)));
+        return grid;
+    }
+    let pcm = decode_pcm_mono(path, BEAT_RATE);
+    if pcm.is_empty() && named {
+        die_hint(
+            format!(
+                "--snap-source {path}: no audio could be decoded from it, and it is not a document of ffmpeg-skill scenes --beats --json, so no beat grid was measured"
+            ),
+            "pass the music bed (a media file with sound) or the JSON `ffmpeg-skill scenes MUSIC --beats --json` prints",
+        );
+    }
+    let block = (BEAT_RATE as f64 * 0.01).round_ties_even() as usize;
+    let ask = beats::Ask {
+        step: block as f64 / BEAT_RATE as f64,
+        range: (60.0, 200.0),
+        min_confidence: least,
+        seconds: 0.0,
+        pcm: None,
+        alternatives: false,
+    };
+    beats::grid(&rms_envelope(&pcm, block), &ask)
+}
+
+/// snap_segments(): every in and out point at the nearest beat something in the sound supports. No
+/// segment is added, and one that would vanish stays where it was.
+fn snap_segments(
+    a: &Parsed,
+    input: &str,
+    segments: &mut [(f64, f64)],
+    meta: &Value,
+    total: f64,
+) -> Value {
+    let named = a.str("snap_source").filter(|s| !s.is_empty());
+    let source = named.as_deref().unwrap_or(input);
+    let least = a.float("min_confidence").unwrap_or(beats::MIN_CONFIDENCE);
+    let tolerance = a.float("snap_tolerance").unwrap_or(0.12);
+    if named.is_none() && !truthy(&meta["audio"]) {
+        die(
+            "--snap beats needs audio to measure a beat in; this file has none. Cut without it (--snap none), or pass --snap-source with the music bed.",
+        );
+    }
+    if let [(s, e)] = segments
+        && s.abs() < 1e-6
+        && (total == 0.0 || (*e - total).abs() < 1e-6)
+    {
+        die(
+            "--snap beats has no in or out point to move: this run copies the whole file. Give --start/--end (or --segments), or drop --snap.",
+        );
+    }
+    if least <= 0.0 {
+        die(
+            "--min-confidence must be greater than 0: at 0 every grid is 'reliable', including one measured from noise, which is exactly what --snap beats must not cut to. Use --snap none if you do not want the points moved at all.",
+        );
+    }
+    let grid = beat_grid_of(source, least, named.is_some());
+    let sure = grid["confidence"].as_f64().unwrap_or(0.0);
+    let count = grid["beats"].as_array().map_or(0, Vec::len);
+    if sure < least || count == 0 {
+        die(format!(
+            "no reliable beat grid in this audio (confidence {sure:.2}, needs {least:.2}): cutting to invented beats would move your in/out points to times nothing in the audio supports. Re-run with --snap none, or pass --snap-source from a music bed."
+        ));
+    }
+    let Some(supported) = grid["supported_beats"].as_array() else {
+        die(format!(
+            "--snap-source {source}: this document does not say which grid points a measured onset supports, so there is no way to tell a beat from a gap in it. Regenerate it with `ffmpeg-skill scenes MUSIC --beats --json`."
+        ));
+    };
+    let supported: Vec<f64> = supported.iter().filter_map(Value::as_f64).collect();
+    if supported.is_empty() {
+        die(format!(
+            "no measured onset supports any point of this beat grid (confidence {sure:.2}): the grid is regular but nothing in the audio marks it, so every move would be to an invented time. Re-run with --snap none, or pass --snap-source from a music bed."
+        ));
+    }
+    let points: Vec<f64> = segments.iter().flat_map(|(s, e)| [*s, *e]).collect();
+    let mut moved = beats::snap(&points, &supported, tolerance);
+    for (pair, segment) in moved.chunks_mut(2).zip(segments.iter_mut()) {
+        if pair[1].to <= pair[0].to {
+            for p in pair.iter_mut() {
+                (p.to, p.beat) = (p.from, None);
+            }
+        }
+        *segment = (pair[0].to, pair[1].to);
+    }
+    let gone = moved.iter().filter(|m| m.beat.is_some()).count();
+    for m in moved.iter().filter(|m| m.beat.is_some()) {
+        let off = round_to(m.to - m.from, 6) * 1000.0;
+        info(&format!(
+            "--snap beats: {:.3}s -> {:.3}s ({}{:.0} ms)",
+            m.from,
+            m.to,
+            if off < 0.0 { "-" } else { "+" },
+            off.abs()
+        ));
+    }
+    info(&format!(
+        "--snap beats: {:.1} BPM, confidence {sure:.2}; {gone} of {} point(s) moved, within {tolerance:.3}s, onto {} of {count} grid point(s) a measured onset supports",
+        grid["tempo_bpm"].as_f64().unwrap_or(0.0),
+        moved.len(),
+        supported.len()
+    ));
+    let told: Vec<Value> = moved
+        .iter()
+        .map(|m| {
+            json!({"from": m.from, "to": m.to, "delta": round_to(m.to - m.from, 6),
+                   "snapped": m.beat.is_some(), "beat_index": m.beat})
+        })
+        .collect();
+    json!({"mode": "beats", "tolerance": tolerance, "confidence": sure, "tempo_bpm": grid["tempo_bpm"],
+           "grid": "supported", "grid_points": supported.len(), "moved": told, "snapped": gone,
+           "unchanged": moved.len() - gone, "source": named.as_deref().unwrap_or("measured")})
+}
+
 pub fn main() {
     refuse_env(TOOL);
     let opts = options();
@@ -849,6 +1032,15 @@ pub fn main() {
     let mut segments_spec = s("segments");
     let (start_s, end_s, dur_s) = (s("start"), s("end"), s("duration"));
     let nonempty = |v: &Option<String>| v.as_deref().is_some_and(|x| !x.is_empty());
+    let out_arg = s("output").filter(|o| !o.is_empty());
+    let out_for_check = out_arg.clone().unwrap_or_default();
+    let grid_rate =
+        if is_audio_output(&out_for_check) || truthy(&video["variable_frame_rate_suspected"]) {
+            0.0
+        } else {
+            frame_rate(&meta)
+        };
+    let mut word_ranges = vec![];
     if word_given {
         if !(nonempty(&s("words")) && nonempty(&s("word_segments"))) {
             die(
@@ -892,10 +1084,23 @@ pub fn main() {
                 }
             ));
         }
-        not_ported(TOOL, "--words/--word-segments");
+        let said = words::read_timed(&s("words").unwrap(), "--words");
+        let ranges = words::ranges(&s("word_segments").unwrap(), said.len());
+        let margin = a.float("margin").unwrap_or(0.0);
+        let room = words::Room {
+            lead: a.float("margin_lead").unwrap_or(margin),
+            tail: a.float("margin_tail").unwrap_or(margin),
+            search: a.float("onset_search"),
+            first: stream_starts(&meta).0,
+            rate: grid_rate,
+            total,
+        };
+        word_ranges = words::plan_ranges(&input, &said, &ranges, &room);
+        let spec = word_ranges
+            .iter()
+            .map(|(_, (s, e))| format!("{s:.6}-{e:.6}"));
+        segments_spec = Some(spec.collect::<Vec<_>>().join(","));
     }
-    let out_arg = s("output").filter(|o| !o.is_empty());
-    let out_for_check = out_arg.clone().unwrap_or_default();
     if nonempty(&s("remove")) {
         if nonempty(&segments_spec) || nonempty(&end_s) || nonempty(&dur_s) || start_s.is_some() {
             die(
@@ -976,8 +1181,10 @@ pub fn main() {
         }
         vec![(start, end)]
     };
-    if s("snap").as_deref() == Some("beats") {
-        not_ported(TOOL, "--snap beats");
+    let snapping = s("snap").as_deref() == Some("beats");
+    let mut snap_result = Value::Null;
+    if snapping {
+        snap_result = snap_segments(&a, &input, &mut segments, &meta, total);
     }
     for (s0, _) in &segments {
         if total != 0.0 && *s0 >= total {
@@ -990,12 +1197,6 @@ pub fn main() {
         .iter()
         .map(|(s0, e)| (*s0, if total != 0.0 { e.min(total) } else { *e }))
         .collect();
-    let grid_rate =
-        if is_audio_output(&out_for_check) || truthy(&video["variable_frame_rate_suspected"]) {
-            0.0
-        } else {
-            frame_rate(&meta)
-        };
     let v0 = stream_starts(&meta).0;
     let cap = if total != 0.0 { total } else { f64::INFINITY };
     segments = requested
@@ -1897,7 +2098,24 @@ pub fn main() {
             },
         ),
         ("snapped_segments".into(), snapped_segments),
-        ("word_segments".into(), Value::Null),
+        (
+            "word_segments".into(),
+            if word_ranges.is_empty() {
+                Value::Null
+            } else {
+                let cut = |((mut doc, _), (s, e)): ((Map<String, Value>, _), &(f64, f64))| {
+                    doc.insert("cut".into(), json!([r6(*s), r6(*e)]));
+                    Value::Object(doc)
+                };
+                json!(
+                    word_ranges
+                        .into_iter()
+                        .zip(&segments)
+                        .map(cut)
+                        .collect::<Vec<_>>()
+                )
+            },
+        ),
         ("requested_duration".into(), json!(r6(expected))),
         (
             "output_duration".into(),
@@ -1950,7 +2168,7 @@ pub fn main() {
         },
     ));
     extra.push(("lossless_alternative".into(), lossless_alternative));
-    extra.push(("snap".into(), Value::Null));
+    extra.push(("snap".into(), snap_result));
     extra.push(("verification".into(), json!(verification)));
     extra.push(("audition".into(), Value::Null));
     emit(&output, extra);

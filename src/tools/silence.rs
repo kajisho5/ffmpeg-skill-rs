@@ -7,12 +7,14 @@
 //! --audition writes a small clip of each join; --speech-aware keeps the breaths inside a
 //! sentence. Every run measures the level at each cut (cut_points, cut_warnings), tells digital
 //! silence from quiet sound, and with no silence found says what --threshold would find one.
+//! --filler takes the filler words out as well, and the sentence flags treat a pause after the end of
+//! a sentence differently, both from measured words: a whisper JSON (--words), or what the speech
+//! model of this machine hears (--transcribe, heard.rs; 4.x called a program somebody had installed).
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
-//! Not ported yet (refused, exit 2): --filler and the sentence flags (--sentence-min-silence,
-//! --sentence-margin-tail) once they have word timings to read (--words, or --transcribe, which
-//! runs a speech engine); the pacing profiles (--profile, --protect-ranges, --extract-profile,
-//! --references); --plan, --hw, and the environment variables listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): the pacing profiles (--profile, --protect-ranges,
+//! --extract-profile, --references); --plan, --hw, and the environment variables listed in
+//! runner::refuse_env.
 
 use crate::analysis::{
     PROBED_AUDIO, display_size, guard_sidecar, input_length, probe_soft, run_analysis, sound_clock,
@@ -37,6 +39,8 @@ use crate::silence_plan::{is_audio_output, join_from_source, os_path_join, own_e
 use crate::state::{die, die_with, info, not_ported, parse_py_float, refuse, st, warn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
+
+mod spoken;
 
 const TOOL: &str = "silence";
 const CUT_LEVEL_WINDOW: f64 = 0.05;
@@ -463,7 +467,11 @@ fn write_time_map(path: &str, tm: &TimeMap) {
 }
 
 /// cut_levels(): the RMS level around every cut, in dBFS; None when the decode fails.
-fn cut_levels(path: &str, tm: &TimeMap, duration: f64) -> Option<Vec<Value>> {
+fn cut_levels(path: &str, tm: &TimeMap, duration: f64, fillers: &[Span]) -> Option<Vec<Value>> {
+    let on_word = |t: f64| {
+        let w = CUT_LEVEL_WINDOW;
+        fillers.iter().any(|(s, e)| s - w <= t && t <= e + w)
+    };
     let mut points: Vec<(f64, f64, &str)> = vec![];
     for r in &tm.removed {
         for (t, edge) in [(f(&r["source_start"]), "out"), (f(&r["source_end"]), "in")] {
@@ -540,9 +548,12 @@ fn cut_levels(path: &str, tm: &TimeMap, duration: f64) -> Option<Vec<Value>> {
                 level = json!(round_to(20.0 * peak.log10(), 1));
             }
         }
-        res.push(
-            json!({"source_time": r3(t), "output_time": r3(ot), "edge": edge, "rms_dbfs": level}),
-        );
+        let mut entry =
+            json!({"source_time": r3(t), "output_time": r3(ot), "edge": edge, "rms_dbfs": level});
+        if on_word(t) {
+            entry["filler"] = json!(true);
+        }
+        res.push(entry);
     }
     remove_temp_dir(&tmp);
     Some(res)
@@ -994,40 +1005,88 @@ pub fn main() {
     }
     refuse_unread(&a, &opts, &reads);
     let meta = probe(&input, Role::Input);
-    if filler || by_sentence {
-        if filler && words.is_none() && !transcribe {
-            if !truthy(&meta["audio"]) {
-                die("input has no audio stream to analyse");
-            }
-            input_length(&meta, &input);
-            die(
-                "--filler needs word timings: pass --words transcript.json (a whisper JSON with word timestamps) or --transcribe. There is no way to find a filler word without them -- cutting the short quiet blips instead would remove real speech.",
-            );
-        }
-        not_ported(
-            TOOL,
-            "--filler and the sentence flags (word timings from --words or --transcribe)",
-        );
-    }
     if !truthy(&meta["audio"]) {
         die("input has no audio stream to analyse");
     }
     let duration = input_length(&meta, &input);
     let sound = sound_span(&meta, duration);
+    let sentence_min = a.float("sentence_min_silence").unwrap_or(min_silence);
+    let sentence_tail = a.float("sentence_margin_tail").unwrap_or(tail);
+    // --filler alone takes no pause out
+    let filler_only = filler && !speech_aware && !by_sentence;
     let mut breaths: Vec<Span> = vec![];
-    let silences: Vec<Span> = if speech_aware {
+    let mut silences: Vec<Span> = if speech_aware {
         let (s, b) = speech_aware_silences(&input, threshold, min_silence);
         breaths = b;
         s
+    } else if filler_only {
+        vec![]
     } else {
-        crate::analysis::detect_silences(&input, threshold, min_silence)
+        let least = if by_sentence {
+            pmin(min_silence, sentence_min)
+        } else {
+            min_silence
+        };
+        crate::analysis::detect_silences(&input, threshold, least)
     };
-    let removals = merge_spans(&inside_margin(&silences, duration, tail, lead, sound));
-    let keeps = keep_ranges(&removals, duration, min_keep);
+    let (fillers, said) = filler.then(|| spoken::fillers(&a, &input, &meta)).unzip();
+    let filler_spans = fillers.as_ref().map_or(&[][..], |x| &x.spans[..]);
+    let mut positions: Vec<&str> = vec![];
+    let mut sentence = None;
+    if by_sentence {
+        let said = spoken::for_sentences(&a, &input, said);
+        let ends = said.words.iter().filter(|w| spoken::ends_sentence(&w.word));
+        let marked = ends.count();
+        let found = spoken::positions(&silences, &said.words, duration);
+        let long = |((s, e), at): &(&Span, &str)| {
+            let least = if *at == "sentence_end" {
+                sentence_min
+            } else {
+                min_silence
+            };
+            (if *e == INF { duration } else { *e }) - s >= least
+        };
+        (silences, positions) = silences.iter().zip(found).filter(long).unzip();
+        sentence = Some(json!({
+            "min_silence": sentence_min, "margin_tail": sentence_tail, "source": said.source,
+            "word_timings": said.words.len(), "sentence_end_words": marked,
+            "silences": positions.iter().filter(|p| **p == "sentence_end").count(),
+        }));
+        if marked == 0 {
+            warn(
+                "the transcript has no sentence-final punctuation, so no silence was taken as a sentence end: every silence used --min-silence and --margin-tail",
+                "sentence_ends_not_found",
+                vec![],
+            );
+        }
+    }
+    let quiet: Vec<Span> = if by_sentence {
+        let own = |(span, at): (&Span, &&str)| {
+            let tail = if *at == "sentence_end" {
+                sentence_tail
+            } else {
+                tail
+            };
+            inside_margin(&[*span], duration, tail, lead, sound)
+        };
+        silences.iter().zip(&positions).flat_map(own).collect()
+    } else {
+        inside_margin(&silences, duration, tail, lead, sound)
+    };
     let video_out = truthy(&meta["video"]) && !is_audio_output(output_arg.as_deref().unwrap_or(""));
-    let held = rendered_ranges(&keeps, &meta, duration, video_out);
-    let kept: f64 = held.iter().fold(0.0, |acc, (s, e)| acc + (e - s));
+    let kept_of = |out: &[Span]| {
+        let keeps = keep_ranges(&merge_spans(out), duration, min_keep);
+        let held = rendered_ranges(&keeps, &meta, duration, video_out);
+        let kept: f64 = held.iter().fold(0.0, |acc, (s, e)| acc + (e - s));
+        (keeps, held, kept)
+    };
+    let (keeps, held, kept) = kept_of(&[&quiet[..], filler_spans].concat());
     let removed = pmax(0.0, duration - kept);
+    let silence_only = if filler {
+        pmax(0.0, duration - kept_of(&quiet).2)
+    } else {
+        removed
+    };
     let kinds = silence_kinds(&input, &silences, duration, threshold);
     let mut summary = Map::new();
     summary.insert(
@@ -1049,8 +1108,14 @@ pub fn main() {
     );
     summary.insert("input_duration".into(), json!(r3(duration)));
     summary.insert("kept_duration".into(), json!(r3(kept)));
-    summary.insert("removed_seconds".into(), json!(r3(removed)));
-    summary.insert("margins".into(), json!({"lead": lead, "tail": tail}));
+    summary.insert("removed_seconds".into(), json!(r3(silence_only)));
+    if !filler_only {
+        summary.insert("margins".into(), json!({"lead": lead, "tail": tail}));
+    }
+    if let Some(s) = sentence {
+        summary.insert("silence_positions".into(), json!(positions));
+        summary.insert("sentence".into(), s);
+    }
     for (k, v) in kinds {
         summary.insert(k, v);
     }
@@ -1072,14 +1137,36 @@ pub fn main() {
             silences.len()
         ));
     }
-    info(&format!(
-        "{} silences, keeping {} ranges: {kept:.2}s of {duration:.2}s (removing {removed:.2}s)",
-        silences.len(),
-        keeps.len()
-    ));
+    if let Some(x) = &fillers {
+        summary.insert("filler".into(), Value::Object(x.block.clone()));
+        summary.insert("removed_seconds_total".into(), json!(r3(removed)));
+        info(&format!(
+            "--filler: {} filler word(s), {:.2}s, from {} word timings ({}, list {})",
+            x.block["removed_count"],
+            f(&x.block["removed_seconds"]),
+            x.block["word_timings"],
+            x.block["lang"].as_str().unwrap_or(""),
+            x.block["list"].as_str().unwrap_or("")
+        ));
+        for w in x.block["warnings"].as_array().into_iter().flatten() {
+            warn(w.as_str().unwrap_or(""), "filler_removal_caution", vec![]);
+        }
+    }
+    if filler_only {
+        info(&format!(
+            "--filler only (no --speech-aware): skipping generic silence detection, keeping {} range(s): {kept:.2}s of {duration:.2}s (removing {removed:.2}s, filler only)",
+            keeps.len()
+        ));
+    } else {
+        info(&format!(
+            "{} silences, keeping {} ranges: {kept:.2}s of {duration:.2}s (removing {removed:.2}s)",
+            silences.len(),
+            keeps.len()
+        ));
+    }
     let dry = st().dry_run;
     let input_pending = dry && !Path::new(&input).exists();
-    if silences.is_empty() && !input_pending {
+    if silences.is_empty() && !filler_only && !input_pending {
         let hint = no_silence_hint(&input, &meta, threshold, min_silence);
         info(&format!("hint: {hint}"));
         summary.insert("hint".into(), json!(hint));
@@ -1175,7 +1262,7 @@ pub fn main() {
 
     // false: not measured (a dry run over a pending input); None: the decode failed
     if !input_pending {
-        match cut_levels(&input, &tm, duration) {
+        match cut_levels(&input, &tm, duration, filler_spans) {
             None => {
                 warn(
                     "could not decode the source to measure the level at each cut; cut_points and cut_warnings are null (unmeasured, not silent): listen at the cuts",
@@ -1189,9 +1276,10 @@ pub fn main() {
                 let near: Vec<Value> = points
                     .iter()
                     .filter(|c| {
-                        c["rms_dbfs"]
-                            .as_f64()
-                            .is_some_and(|r| r > threshold - CUT_SOUND_MARGIN_DB)
+                        c.get("filler").is_none()
+                            && c["rms_dbfs"]
+                                .as_f64()
+                                .is_some_and(|r| r > threshold - CUT_SOUND_MARGIN_DB)
                     })
                     .cloned()
                     .collect();
@@ -1268,7 +1356,7 @@ pub fn main() {
                 "nothing would be kept: the sound of {input} could not be measured"
             ));
         };
-        if peak > threshold {
+        if filler_only || peak > threshold {
             die(format!(
                 "nothing would be kept: every piece left is shorter than --min-keep {} s; see what is removed with --list",
                 g(min_keep)
@@ -1288,7 +1376,14 @@ pub fn main() {
         ));
     }
     if removed < 0.05 {
-        info("no removable silence found; output would equal the input");
+        let what = match (filler_only, filler) {
+            (true, _) => "filler",
+            (_, true) => "silence or filler",
+            _ => "silence",
+        };
+        info(&format!(
+            "no removable {what} found; output would equal the input"
+        ));
     }
     let output = media_out.unwrap();
     refuse_output_is_input(

@@ -15,7 +15,7 @@ use crate::runner::{
     Lock, Output, capture_plain, check_output_path, fail, guard_input_names, limit_for, realpath,
     refuse_existing_outputs, refuse_url_media, require_tool, same_file, sibling_temp, timed_out,
 };
-use crate::state::{die_hint, parse_py_float, record_skip, refuse, st};
+use crate::state::{DieOpts, die_hint, die_with, parse_py_float, record_skip, refuse, st};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -260,8 +260,24 @@ pub fn decode_pcm_mono(path: &str, rate: i64) -> Vec<f64> {
     decode_pcm_mono_at(path, rate, None, 0.0)
 }
 
+/// decode_pcm_mono(path, rate): a file that cannot be decoded ends the run.
+pub fn decode_pcm_mono_checked(path: &str, rate: i64) -> Vec<f64> {
+    decoded(path, rate, None, 0.0).unwrap_or_else(|stderr| {
+        die_with(
+            "ffmpeg",
+            format!("could not decode audio from {path}:\n{}", stderr.trim()),
+            DieOpts::default(),
+        )
+    })
+}
+
 /// decode_pcm_mono(path, rate, seconds=, start=, check=False)
 pub fn decode_pcm_mono_at(path: &str, rate: i64, seconds: Option<f64>, start: f64) -> Vec<f64> {
+    decoded(path, rate, seconds, start).unwrap_or_default()
+}
+
+/// The samples, or what ffmpeg says when there are none.
+fn decoded(path: &str, rate: i64, seconds: Option<f64>, start: f64) -> Result<Vec<f64>, String> {
     let ffmpeg = require_tool("ffmpeg");
     let origin = num(&probe_soft(path)["start_time"]).unwrap_or(0.0) + start;
     let mut cmd: Vec<String> = [
@@ -302,14 +318,12 @@ pub fn decode_pcm_mono_at(path: &str, rate: i64, seconds: Option<f64>, start: f6
     );
     let out = run_analysis(cmd, false, false);
     if out.code != 0 || out.raw.is_empty() {
-        return vec![];
+        return Err(out.stderr);
     }
-    out.raw
-        .as_chunks::<2>()
-        .0
-        .iter()
+    let samples = out.raw.as_chunks::<2>().0.iter();
+    Ok(samples
         .map(|b| i16::from_le_bytes(*b) as f64 / 32768.0)
-        .collect()
+        .collect())
 }
 
 /// rms_envelope(samples, step): RMS per block of `step` samples, the short tail block kept.

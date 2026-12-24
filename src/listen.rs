@@ -1,9 +1,9 @@
 //! Who said what, and when: from the caller's own cue file, or heard by the program itself with a
 //! speech model that was fetched once (`ffmpeg-skill setup speech`).
 
+use crate::captions::{parse_srt, strip_markup, whisper_word_timings};
+use crate::state::{die_hint, going_on};
 use editing::breaks;
-use ffskill::captions::{parse_srt, strip_markup, whisper_word_timings};
-use ffskill::state::die_hint;
 use senses::whisper::{FILES, Listener, Word};
 use std::path::{Path, PathBuf};
 
@@ -130,11 +130,22 @@ pub fn from_file(path: &str, language: &str) -> Said {
 /// Listen to `pcm` with the model that is here. `told`: the seconds done and the words so far.
 pub fn hear(
     pcm: &[f32],
-    (name, folder): &(String, PathBuf),
+    model: &(String, PathBuf),
     language: Option<&str>,
     told: impl FnMut(f64, &[Word]),
 ) -> Said {
-    super::going_on(&format!("listening with {name} ..."));
+    hear_after(pcm, model, language, |_| String::new(), told)
+}
+
+/// [`hear`], as if the text `before` gives for the language had been said just before.
+pub fn hear_after(
+    pcm: &[f32],
+    (name, folder): &(String, PathBuf),
+    language: Option<&str>,
+    before: impl Fn(&str) -> String,
+    told: impl FnMut(f64, &[Word]),
+) -> Said {
+    going_on(&format!("listening with {name} ..."));
     let opened = Listener::open(folder).unwrap_or_else(|e| {
         die_hint(
             format!(
@@ -144,7 +155,8 @@ pub fn hear(
             "fetch it again with ffmpeg-skill setup speech --overwrite",
         )
     });
-    let heard = opened.listen(pcm, language, told).unwrap_or_else(|e| {
+    let heard = opened.listen_after(pcm, language, before, told);
+    let heard = heard.unwrap_or_else(|e| {
         die_hint(
             format!("listening failed: {e}"),
             "give the words with --captions FILE.srt, or leave them out with --captions off",

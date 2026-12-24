@@ -1,14 +1,12 @@
 //! `make`: whole jobs in one call. A job looks at and listens to the source, decides what an editor
 //! would, does all of it in one encode, and checks what it made.
 
-pub(crate) mod cache;
 pub(crate) mod captions;
 pub(crate) mod checks;
 pub(crate) mod clean;
 pub(crate) mod facts;
 pub(crate) mod graph;
 pub(crate) mod level;
-pub(crate) mod listen;
 pub mod page;
 mod picture;
 pub(crate) mod render;
@@ -18,6 +16,8 @@ pub(crate) mod sound;
 pub(crate) mod source;
 
 use ffskill::args::{argv, set_call, usage_error};
+pub(crate) use ffskill::state::going_on;
+pub(crate) use ffskill::{cache, listen};
 
 const JOBS: &[(&str, &str)] = &[(
     "short",
@@ -56,16 +56,6 @@ pub fn main() {
                 ),
             );
         }
-    }
-}
-
-/// What is going on, for somebody who waits at a terminal. An agent only pays for reading it.
-pub(crate) fn going_on(what: &str) {
-    use std::io::IsTerminal;
-    if std::env::var_os(crate::mcp::STEPS_ENV).is_some() {
-        eprintln!("{}{what}", crate::mcp::STEP);
-    } else if std::io::stderr().is_terminal() {
-        ffskill::state::info(what);
     }
 }
 

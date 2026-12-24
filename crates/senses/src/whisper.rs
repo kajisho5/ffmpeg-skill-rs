@@ -58,6 +58,8 @@ pub struct Listener {
     end: i32,
     transcribe: i32,
     no_times: i32,
+    /// begins what is said before a window
+    previous: i32,
 }
 
 /// A window's tokens: which, how sure, and when each begins and ends.
@@ -84,12 +86,36 @@ fn byte_of_char() -> HashMap<char, u8> {
         .collect()
 }
 
-/// The first and the last row of a turn's logits.
-fn end_rows(v: Value) -> Result<(Vec<f32>, Vec<f32>), String> {
+/// The row `at` and the last row of a turn's logits.
+fn end_rows(v: Value, at: usize) -> Result<(Vec<f32>, Vec<f32>), String> {
     let t: NdTensor<f32, 3> = v.try_into().map_err(|e| format!("logits: {e}"))?;
     let [_, rows, width] = t.shape();
     let all = t.to_vec();
-    Ok((all[..width].to_vec(), all[(rows - 1) * width..].to_vec()))
+    let row = |i: usize| all[i * width..(i + 1) * width].to_vec();
+    Ok((row(at.min(rows - 1)), row(rows - 1)))
+}
+
+/// `text` in the pieces of a word list, the longest that fits each time.
+fn in_pieces(text: &str, pieces: &[Vec<u8>]) -> Vec<i32> {
+    let known: HashMap<&[u8], i32> = pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.is_empty())
+        .map(|(i, p)| (p.as_slice(), i as i32))
+        .collect();
+    let longest = pieces.iter().map(Vec::len).max().unwrap_or(0);
+    let (mut out, mut rest) = (vec![], text.as_bytes());
+    while !rest.is_empty() {
+        let fits = (1..=longest.min(rest.len())).rev();
+        let found = fits.filter_map(|n| Some((n, *known.get(&rest[..n])?)));
+        let (n, id) = found
+            .into_iter()
+            .next()
+            .map_or((1, None), |(n, i)| (n, Some(i)));
+        out.extend(id);
+        rest = &rest[n..];
+    }
+    out
 }
 
 fn best(row: &[f32]) -> usize {
@@ -317,6 +343,7 @@ impl Listener {
             end: end as i32,
             transcribe: number(&how["task_to_id"]["transcribe"], "task_to_id")? as i32,
             no_times: number(&how["no_timestamps_token_id"], "no_timestamps_token_id")? as i32,
+            previous: how["prev_sot_token_id"].as_i64().unwrap_or(0) as i32,
         })
     }
 
@@ -382,7 +409,10 @@ impl Listener {
     /// The chance of each language for an encoded window.
     fn language_chances(&self, sound: &Value) -> Result<Vec<f32>, String> {
         let logits = self.decoder.node_id("logits").map_err(|e| e.to_string())?;
-        let (_, row) = end_rows(self.turn(&[self.start], sound, None, &[logits])?.remove(0))?;
+        let (_, row) = end_rows(
+            self.turn(&[self.start], sound, None, &[logits])?.remove(0),
+            0,
+        )?;
         let of: Vec<f32> = self
             .languages
             .iter()
@@ -391,8 +421,15 @@ impl Listener {
         Ok((0..of.len()).map(|i| chance(&of, i)).collect())
     }
 
-    /// What is said in one window. `voiced`: whether each of its 20 ms columns holds a voice.
-    fn decode(&self, sound: &Value, language: i32, voiced: &[bool]) -> Result<Tokens, String> {
+    /// What is said in one window. `before`: tokens said before it, `voiced`: whether each of its 20 ms
+    /// columns holds a voice.
+    fn decode(
+        &self,
+        sound: &Value,
+        language: i32,
+        before: &[i32],
+        voiced: &[bool],
+    ) -> Result<Tokens, String> {
         let columns = voiced.len();
         let id = |n: &str| self.decoder.node_id(n).map_err(|e| format!("{n}: {e}"));
         let mut layers: Vec<usize> = self.align.iter().map(|a| a.0).collect();
@@ -410,13 +447,20 @@ impl Listener {
         let mut memory: Vec<Value> = vec![];
         let (mut ids, mut sure): (Vec<i32>, Vec<f32>) = (vec![], vec![]);
         let mut silent = 0.0;
-        let mut say = vec![self.start, language, self.transcribe, self.no_times];
+        let mut say = vec![];
+        if !before.is_empty() && self.previous > 0 {
+            say.push(self.previous);
+            say.extend(before);
+        }
+        let begins = say.len();
+        say.extend([self.start, language, self.transcribe, self.no_times]);
         loop {
             let first = memory.is_empty();
             let mut out = self
                 .turn(&say, sound, (!first).then_some(&memory[..]), &wanted)?
                 .into_iter();
-            let (opening, mut row) = end_rows(out.next().ok_or("no logits")?)?;
+            let at = if first { begins } else { 0 };
+            let (opening, mut row) = end_rows(out.next().ok_or("no logits")?, at)?;
             if first {
                 // the token before "no timestamps" says "nobody speaks here"
                 silent = chance(&opening, self.no_times as usize - 1);
@@ -581,6 +625,19 @@ impl Listener {
         &self,
         pcm: &[f32],
         language: Option<&str>,
+        told: impl FnMut(f64, &[Word]),
+    ) -> Result<Heard, String> {
+        self.listen_after(pcm, language, |_| String::new(), told)
+    }
+
+    /// [`Listener::listen`], every window as if a text had been said just before it: whisper goes on in
+    /// its manner, and writes down the "um" it would leave out. `before` is asked for the text once the
+    /// language is known.
+    pub fn listen_after(
+        &self,
+        pcm: &[f32],
+        language: Option<&str>,
+        before: impl Fn(&str) -> String,
         mut told: impl FnMut(f64, &[Word]),
     ) -> Result<Heard, String> {
         let chances = voice::chances(pcm);
@@ -600,6 +657,7 @@ impl Listener {
             ),
             None => None,
         };
+        let mut manner: Option<Vec<i32>> = None;
         let mut hear = |from: f64, to: f64| -> Result<Vec<Word>, String> {
             let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());
             let part = &pcm[sample(from)..sample(to)];
@@ -622,7 +680,12 @@ impl Listener {
                     (a..=b).any(|i| speaking.get(i) == Some(&true))
                 })
                 .collect();
-            let tokens = self.decode(&sound, lang, &voiced)?;
+            let manner = manner.get_or_insert_with(|| {
+                let mut ids = in_pieces(&before(&heard.language), &self.pieces);
+                ids.truncate(MOST_TOKENS / 2);
+                ids
+            });
+            let tokens = self.decode(&sound, lang, manner, &voiced)?;
             let mut words = self.words(&tokens, &heard.language);
             for w in &mut words {
                 w.start += from;
@@ -735,6 +798,15 @@ mod tests {
         assert_eq!(loops(&ids), Some(6));
         // "no no no" is something people say
         assert_eq!(loops(&[4, 5, 5, 5]), None);
+    }
+
+    #[test]
+    fn a_text_is_written_in_the_longest_pieces_there_are() {
+        let list = ["", "U", "m", " u", " um", ",", " umbrella", "é"];
+        let list = list.map(|p| p.as_bytes().to_vec());
+        assert_eq!(in_pieces("Um, um", &list), [1, 2, 5, 4]);
+        // what is in no list is left out
+        assert_eq!(in_pieces("é?m", &list), [7, 2]);
     }
 
     #[test]

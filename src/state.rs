@@ -190,9 +190,11 @@ pub fn env_timeout() -> (f64, Option<String>) {
     }
 }
 
-/// float(text) as Python reads it: surrounding whitespace, underscores between digits, inf/nan.
+/// float(text) as Python reads it: surrounding whitespace, underscores between digits, the digits of
+/// any script, inf/nan.
 pub fn parse_py_float(text: &str) -> Option<f64> {
-    let t = text.trim();
+    let plain = crate::chars::plain_digits(text);
+    let t = plain.trim();
     if t.is_empty() {
         return None;
     }
@@ -225,9 +227,11 @@ pub fn parse_py_float(text: &str) -> Option<f64> {
     clean.parse::<f64>().ok()
 }
 
-/// int(text) as Python reads it (whitespace, a sign, underscores between digits).
+/// int(text) as Python reads it (whitespace, a sign, underscores between digits, the digits of any
+/// script).
 pub fn parse_py_int(text: &str) -> Option<i128> {
-    let t = text.trim();
+    let plain = crate::chars::plain_digits(text);
+    let t = plain.trim();
     let b = t.as_bytes();
     for (i, c) in b.iter().enumerate() {
         if *c == b'_'
@@ -484,6 +488,20 @@ pub fn record_fallback(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value
 /// A step that was asked for, or would normally run, did not (`diagnostics.skipped`).
 pub fn record_skip(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value {
     record("skipped", msg, code, data, "")
+}
+
+/// A line a child begins with this says what it is doing: it goes to whoever waits, not into the answer.
+pub const STEP: char = '\u{1e}';
+pub const STEPS_ENV: &str = "FFMPEG_SKILL_STEPS";
+
+/// What is going on, for somebody who waits at a terminal. An agent only pays for reading it.
+pub fn going_on(what: &str) {
+    use std::io::IsTerminal;
+    if std::env::var_os(STEPS_ENV).is_some() {
+        eprintln!("{STEP}{what}");
+    } else if std::io::stderr().is_terminal() {
+        info(what);
+    }
 }
 
 /// A line on stderr; under --dry-run a "wrote ..." line says what would be written.

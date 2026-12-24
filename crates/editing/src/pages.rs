@@ -57,6 +57,25 @@ pub struct Shape {
     /// How long a page likes to stay, and at most.
     pub liked: f64,
     pub longest: f64,
+    /// A rest longer than this ends the page.
+    pub rest: f64,
+    /// Whether a page keeps the comma or the full stop it ends with. Japanese and Chinese captions
+    /// carry neither, wherever they stand.
+    pub marks: bool,
+}
+
+impl Shape {
+    /// Subtitles in the usual sense: a sentence where there is room for one, with its marks.
+    pub fn subtitles(widest: f32, lines: usize) -> Shape {
+        Shape {
+            widest,
+            lines,
+            liked: 3.2,
+            longest: 6.0,
+            rest: 1.0,
+            marks: true,
+        }
+    }
 }
 
 /// The words of `words` as units. In a language without spaces they are put together to the
@@ -257,7 +276,7 @@ pub fn pages(
             // a page never runs over the end of a sentence or a rest
             let runs_over = (a + 1..b).any(|k| {
                 ends_sentence(units[k - 1].text.trim_end())
-                    || units[k].start - units[k - 1].end > 0.6
+                    || units[k].start - units[k - 1].end > shape.rest
             });
             if runs_over {
                 break;
@@ -319,14 +338,14 @@ pub fn pages(
         };
     }
     for p in &mut out {
-        tidy(p, breaks::unspaced(language));
+        tidy(p, breaks::unspaced(language), shape.marks);
     }
     out
 }
 
-/// Marks as captions carry them: none at the end of a page but `?`, `!` and `…`; in Japanese and
-/// Chinese the comma and the full stop inside a line give way to a space.
-fn tidy(page: &mut Page, unspaced: bool) {
+/// Marks as captions carry them: none at the end of a page but `?`, `!` and `…`, unless they are
+/// kept; in Japanese and Chinese the comma and the full stop inside a line give way to a space.
+fn tidy(page: &mut Page, unspaced: bool, kept: bool) {
     let lines = page.lines.len();
     for (i, line) in page.lines.iter_mut().enumerate() {
         let units = line.len();
@@ -343,7 +362,7 @@ fn tidy(page: &mut Page, unspaced: bool) {
                 }
                 t = t.replace(['、', '，'], "\u{2002}");
             } else {
-                if end && i + 1 == lines && !t.ends_with("...") && !t.ends_with("..") {
+                if !kept && end && i + 1 == lines && !t.ends_with("...") && !t.ends_with("..") {
                     t = t.trim_end_matches(['.', ',', ';', ':']).to_string();
                 }
                 if !end {
@@ -375,6 +394,8 @@ mod tests {
         lines: 2,
         liked: 1.5,
         longest: 3.5,
+        rest: 0.6,
+        marks: false,
     };
     fn letters(t: &str) -> f32 {
         t.chars().count() as f32
@@ -404,6 +425,33 @@ mod tests {
             .flat_map(|p| p.units().map(|u| u.text.trim()))
             .collect();
         assert_eq!(all.len(), 16);
+    }
+
+    #[test]
+    fn subtitles_keep_their_marks_and_go_over_a_short_rest() {
+        let said = [
+            ("Hey,", 0.59, 0.78),
+            ("hello", 1.63, 1.98),
+            ("there.", 2.04, 2.34),
+            ("Well,", 4.03, 4.22),
+            ("good", 5.01, 5.28),
+            ("morning.", 5.33, 5.64),
+        ];
+        let w = said.map(|(t, start, end)| Word {
+            text: t.into(),
+            start,
+            end,
+            sure: 1.0,
+        });
+        let shown = |shape: &Shape| -> Vec<String> {
+            pages(&w, "en", shape, letters)
+                .iter()
+                .map(Page::text)
+                .collect()
+        };
+        let own = Shape::subtitles(40.0, 2);
+        assert_eq!(shown(&own), ["Hey, hello there.", "Well, good morning."]);
+        assert_eq!(shown(&REEL), ["Hey", "hello there", "Well", "good morning"]);
     }
 
     #[test]

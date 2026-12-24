@@ -2,7 +2,7 @@
 //! look again. One small JSON file per question, named after the file it is about (its path, size
 //! and the moment it was last written) and after everything the answer depends on.
 
-use ffskill::py::sha256_hex;
+use crate::py::sha256_hex;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
