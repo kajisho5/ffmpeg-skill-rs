@@ -4,7 +4,7 @@
 use crate::captions::{parse_srt, strip_markup, whisper_word_timings};
 use crate::state::{die_hint, going_on};
 use editing::breaks;
-use senses::whisper::{FILES, Listener, Word};
+use senses::whisper::{FILES, Listener, Manner, Word};
 use std::path::{Path, PathBuf};
 
 pub struct Said {
@@ -134,15 +134,15 @@ pub fn hear(
     language: Option<&str>,
     told: impl FnMut(f64, &[Word]),
 ) -> Said {
-    hear_after(pcm, model, language, |_| String::new(), told)
+    hear_so(pcm, model, language, |_| Manner::default(), told)
 }
 
-/// [`hear`], as if the text `before` gives for the language had been said just before.
-pub fn hear_after(
+/// [`hear`], in the manner `how` gives for the language.
+pub fn hear_so(
     pcm: &[f32],
     (name, folder): &(String, PathBuf),
     language: Option<&str>,
-    before: impl Fn(&str) -> String,
+    how: impl Fn(&str) -> Manner,
     told: impl FnMut(f64, &[Word]),
 ) -> Said {
     going_on(&format!("listening with {name} ..."));
@@ -155,7 +155,7 @@ pub fn hear_after(
             "fetch it again with ffmpeg-skill setup speech --overwrite",
         )
     });
-    let heard = opened.listen_after(pcm, language, before, told);
+    let heard = opened.listen_so(pcm, language, how, told);
     let heard = heard.unwrap_or_else(|e| {
         die_hint(
             format!("listening failed: {e}"),

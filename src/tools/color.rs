@@ -6,16 +6,19 @@
 //! removed (--strip-dovi).
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
-//! Not ported yet (refused, exit 2): --keep-alpha (the alpha line), a source that stores an alpha
-//! plane on a run that would measure it (a re-encode outside --dry-run), --plan, --hw, and the
-//! environment variables listed in runner::refuse_env.
+//! --keep-alpha grades the colour and leaves the alpha of the source as it is (`alpha.rs`).
+//!
+//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
+//! runner::refuse_env.
 
-use crate::analysis::{dry_run_input_pending, run_analysis};
+use crate::alpha::{self, Done};
+use crate::analysis::run_analysis;
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread};
 use crate::color::{bt2020_sdr_to_bt709_chain, hdr_to_sdr_chain, is_bt2020_sdr, keeps_source_tags};
 use crate::decision::{
-    X264_PRESETS, aac_args, cfr_args, default_output, escape_filter_path, fmt_secs, truthy,
-    video_args_for_source, with_cfr, x264_args_untagged,
+    X264_PRESETS, aac_args, cfr_args, cfr_at_input, default_output, default_output_ext,
+    escape_filter_path, fmt_secs, is_rgb, rgb_to_bt709_filter, truthy, video_args_for_source,
+    with_cfr, x264_args_untagged,
 };
 use crate::emit::emit;
 use crate::levels::{LEGAL_RANGE_CHOICES, analyze_levels, legal_limits, measure_signal_range};
@@ -25,9 +28,7 @@ use crate::runner::{
     absent_word, carried_stream_maps, ext_of, fail_if_classified, ffmpeg_base, refuse_env,
     require_tool, run_ffmpeg, run_keeping_subtitles, run_quiet,
 };
-use crate::state::{
-    DieOpts, die, die_with, info, not_ported, parse_py_float, py_crash, refuse, st, warn,
-};
+use crate::state::{DieOpts, die, die_with, info, parse_py_float, py_crash, refuse, st, warn};
 use serde_json::{Value, json};
 
 const TOOL: &str = "color";
@@ -224,64 +225,6 @@ fn options() -> Vec<Opt> {
     ];
     o.extend(common(18));
     o
-}
-
-/// alpha.vp9_alpha_tagged(path): a VP9 stream stored with an alpha layer (ALPHA_MODE=1).
-fn vp9_alpha_tagged(path: &str) -> bool {
-    let out = run_quiet(
-        [
-            require_tool("ffprobe").as_str(),
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=codec_name:stream_tags",
-            "-of",
-            "json",
-            path,
-        ]
-        .map(String::from)
-        .to_vec(),
-    );
-    let doc: Value = serde_json::from_str(if out.stdout.is_empty() {
-        "{}"
-    } else {
-        &out.stdout
-    })
-    .unwrap_or(json!({}));
-    let s = &doc["streams"][0];
-    s["codec_name"] == "vp9"
-        && s["tags"].as_object().is_some_and(|t| {
-            t.iter().any(|(k, v)| {
-                k.to_lowercase() == "alpha_mode" && v.as_str().is_some_and(|x| x.trim() == "1")
-            })
-        })
-}
-
-/// alpha.has_alpha_plane(meta, path)
-fn has_alpha_plane(meta: &Value, path: &str) -> bool {
-    let v = &meta["video"];
-    let pix = v["pix_fmt"].as_str().unwrap_or("");
-    let alpha_pix = ["yuva", "gbrap", "rgba", "bgra", "argb", "abgr"]
-        .iter()
-        .any(|p| pix.starts_with(p))
-        || (pix.starts_with("ya") && pix.as_bytes().get(2).is_some_and(u8::is_ascii_digit));
-    alpha_pix || pix == "pal8" || (v["codec"] == "vp9" && vp9_alpha_tagged(path))
-}
-
-/// alpha.source_alpha(): nothing to measure unless the source stores an alpha plane and this is
-/// not a dry run; measuring and reporting that alpha is not ported.
-fn source_alpha(meta: &Value, path: &str) {
-    if st().dry_run && dry_run_input_pending(path) {
-        return;
-    }
-    if has_alpha_plane(meta, path) && !st().dry_run {
-        not_ported(
-            TOOL,
-            "a source with an alpha plane (its alpha measured and reported)",
-        );
-    }
 }
 
 fn ffmpeg_bsfs() -> Vec<String> {
@@ -533,7 +476,6 @@ fn retag(
                 },
             );
         }
-        source_alpha(meta, input);
     }
     info(&format!("wrote {output} (tags -> {target})"));
     let check = if dry {
@@ -547,6 +489,11 @@ fn retag(
         ("dropped_non_av_streams".into(), json!(dropped)),
         ("verification".into(), check),
     ];
+    if reencoded {
+        // that re-encode is H.264, which holds no alpha
+        let source = alpha::of_source(false, meta, input);
+        alpha::report(&Done::default(), source.as_ref(), &output, &mut extra);
+    }
     if !notes.is_empty() {
         extra.push(("notes".into(), json!(notes)));
     }
@@ -576,10 +523,7 @@ fn refuse_bad_cube(path: &str) {
             && words.len() > 1
             && words[1].chars().all(|c| c.is_ascii_digit())
         {
-            if words[1].trim_start_matches('0').len() > 12 {
-                not_ported(TOOL, "a LUT_3D_SIZE of more than twelve digits");
-            }
-            size = words[1].parse().unwrap();
+            size = words[1].parse().unwrap_or(u128::MAX);
         } else if words[0] == "LUT_1D_SIZE" {
             one_d = true;
         } else if words.len() >= 3
@@ -589,15 +533,15 @@ fn refuse_bad_cube(path: &str) {
             rows += 1;
         }
     }
-    if size < 2 || rows < size * size * size {
+    let needed = size.saturating_pow(3);
+    if size < 2 || rows < needed {
         let what = if one_d && size < 2 {
             "it is a 1D LUT (LUT_1D_SIZE), and --lut applies a 3D one".to_string()
         } else if size < 2 {
             "it has no LUT_3D_SIZE line".to_string()
         } else {
             format!(
-                "it has {rows} rows of three numbers, and a LUT_3D_SIZE {size} table has {}",
-                size * size * size
+                "it has {rows} rows of three numbers, and a LUT_3D_SIZE {size} table has {needed}"
             )
         };
         die_with(
@@ -611,12 +555,25 @@ fn refuse_bad_cube(path: &str) {
     }
 }
 
-/// _rgb_stage(filters, out_fmt, matrix): RGB-only filters between matching YUV<->RGB legs.
-fn rgb_stage(filters: &[String], out_fmt: &str, matrix: &str) -> String {
+/// A run of filters that take RGB between two matching conversions, or their matrices would differ.
+/// `rgb_in`: the picture comes in as RGB, so the way in has no matrix.
+fn rgb_stage(filters: &[String], out_fmt: &str, matrix: &str, rgb_in: bool) -> String {
+    let way_in = match rgb_in {
+        true => String::new(),
+        false => format!("scale=in_color_matrix={matrix},"),
+    };
     format!(
-        "scale=in_color_matrix={matrix},format=gbrpf32le,{},scale=out_color_matrix={matrix},format={out_fmt}",
+        "{way_in}format=gbrpf32le,{},scale=out_color_matrix={matrix},format={out_fmt}",
         filters.join(",")
     )
+}
+
+/// More checks for a result that may have some.
+fn verified(extra: &mut Vec<(String, Value)>, steps: Value) {
+    match extra.iter_mut().find(|(k, _)| k == "verification") {
+        Some((_, Value::Array(all))) => all.extend(steps.as_array().cloned().unwrap_or_default()),
+        _ => extra.push(("verification".into(), steps)),
+    }
 }
 
 pub fn main() {
@@ -730,14 +687,9 @@ pub fn main() {
             "--drop-alpha applies to the re-encodes (--correct, --lut, --to-sdr); --retag and --strip-dovi copy the stream, alpha included",
         );
     }
-    // check_alpha_args()
-    if keep_alpha {
-        not_ported(TOOL, "--keep-alpha (the alpha line)");
-    }
-    if a.str("alpha_codec").is_some() || a.str("alpha_mode").is_some() {
-        die("--alpha-codec and --alpha-mode apply with --keep-alpha");
-    }
-    if a.str("source_alpha_mode").is_some() {
+    let line = alpha::line(&a, "--keep-alpha", output_arg.as_deref());
+    let source_mode = a.str("source_alpha_mode");
+    if source_mode.is_some() && line.is_none() {
         refuse(
             "input",
             "source_alpha_mode_needs_keep_alpha",
@@ -746,10 +698,20 @@ pub fn main() {
             json!({}),
         );
     }
-    if correct || lut.is_some() || to_sdr {
-        source_alpha(&meta, &input);
-    }
-    let out_fmt = "yuv420p";
+    let multiplied = source_mode.as_deref() == Some("premultiplied");
+    // multiplied in, multiplied out, unless --alpha-mode straight asks otherwise
+    let alpha_mode = a
+        .str("alpha_mode")
+        .or_else(|| multiplied.then(|| "premultiplied".into()));
+    let src_alpha = (correct || lut.is_some() || to_sdr)
+        .then(|| alpha::of_source(keep_alpha, &meta, &input))
+        .flatten();
+    // a line with an alpha plane is graded at 4:4:4
+    let out_fmt = if line.is_some() { "yuv444p" } else { "yuv420p" };
+    let named = |suffix: &str| match line {
+        Some(l) => default_output_ext(&input, suffix, l.default_ext()),
+        None => default_output(&input, suffix),
+    };
 
     if strip_dovi {
         let output = output_arg.unwrap_or_else(|| default_output(&input, "nodv"));
@@ -859,9 +821,9 @@ pub fn main() {
         vf = if legalize.is_some() && identity {
             String::new()
         } else {
-            correction_chain(&fv, &iv, a.str("curves"), out_fmt)
+            correction_chain(&fv, &iv, a.str("curves"), out_fmt, working_matrix(&meta))
         };
-        output = output_arg.unwrap_or_else(|| default_output(&input, "correct"));
+        output = output_arg.unwrap_or_else(|| named("correct"));
         tag = "correct";
         measurements = if dry {
             None
@@ -886,19 +848,12 @@ pub fn main() {
             die(format!("--lut-strength {} is outside 0..1", g(strength)));
         }
         let lut3d = format!("lut3d=file={}:interp=tetrahedral", escape_filter_path(&lut));
-        let matrix = if keeps_source_tags() {
-            match v["color_space"].as_str().unwrap_or("") {
-                "smpte170m" | "bt470bg" => "bt601",
-                "smpte240m" => "smpte240m",
-                "fcc" => "fcc",
-                _ => "bt709",
-            }
-        } else {
-            "bt709"
-        };
-        let to_rgb = format!("scale=in_color_matrix={matrix},format=gbrpf32le");
-        let to_yuv = format!("scale=out_color_matrix={matrix}:out_range=tv,format={out_fmt}");
-        vf = if strength == 0.0 {
+        let (to_rgb, to_yuv) = lut_legs(&meta, out_fmt);
+        vf = if strength == 0.0 && alpha::rgb_to_bt709_line(&meta, None) {
+            let palette = v["pix_fmt"] == "pal8";
+            let first = if palette { "format=rgb24," } else { "" };
+            format!("{first}{}", rgb_to_bt709_filter(out_fmt))
+        } else if strength == 0.0 {
             format!("format={out_fmt}")
         } else if strength < 1.0 {
             format!(
@@ -908,7 +863,7 @@ pub fn main() {
         } else {
             format!("{to_rgb},{lut3d},{to_yuv}")
         };
-        output = output_arg.unwrap_or_else(|| default_output(&input, "lut"));
+        output = output_arg.unwrap_or_else(|| named("lut"));
         tag = "lut";
     }
 
@@ -927,24 +882,45 @@ pub fn main() {
         );
     }
     let mut cmd = ffmpeg_base();
-    cmd.extend([
-        "-i".into(),
-        input.clone(),
-        "-vf".into(),
-        with_cfr(&vf, &meta, None),
-        "-map".into(),
-        "0:v:0".into(),
-        "-map".into(),
-        format!("0:a:{}?", ctx.audio_stream),
-    ]);
-    cmd.extend(video_args_for_source(
-        ctx.crf,
-        &ctx.preset,
-        if to_sdr { &Value::Null } else { &meta },
-    ));
-    cmd.extend(cfr_args(&meta, None));
-    if has_audio {
-        cmd.extend(aac_args());
+    let sound = format!("0:a:{}?", ctx.audio_stream);
+    if let Some(line) = line {
+        // the grade works on the colour alone: the alpha is split off, kept as it is and put back
+        let straight = match multiplied {
+            true => alpha::unpremultiply_leg(&meta),
+            false => String::new(),
+        };
+        let merge = match multiplied && line.name == "prores4444" {
+            true => alpha::wide_merge_leg(line, &meta),
+            false => "[ka_a]alphaextract[ka_m];[ka_g][ka_m]alphamerge".into(),
+        };
+        let graph = format!(
+            "[0:v]split[ka_c][ka_a];[ka_c]{straight}{vf}{}[ka_g];{merge},{}[ka_v]",
+            alpha::matrix_label(&meta),
+            alpha::finish_chain(line, alpha_mode.as_deref(), &meta, multiplied)
+        );
+        cmd.extend(alpha::decoder_args(&meta, &input));
+        cmd.extend(["-i".into(), input.clone(), "-filter_complex".into()]);
+        cmd.push(cfr_at_input(&graph, &meta, None, "[0:v]", None));
+        cmd.extend(["-map", "[ka_v]", "-map", &sound].map(String::from));
+        cmd.extend(line.video_args());
+        cmd.extend(alpha::tag_args(&meta));
+        cmd.extend(cfr_args(&meta, None));
+        if has_audio {
+            cmd.extend(line.audio_args());
+        }
+    } else {
+        cmd.extend(["-i".into(), input.clone()]);
+        cmd.extend(["-vf".into(), with_cfr(&vf, &meta, None)]);
+        cmd.extend(["-map", "0:v:0", "-map", &sound].map(String::from));
+        cmd.extend(video_args_for_source(
+            ctx.crf,
+            &ctx.preset,
+            if to_sdr { &Value::Null } else { &meta },
+        ));
+        cmd.extend(cfr_args(&meta, None));
+        if has_audio {
+            cmd.extend(aac_args());
+        }
     }
     let dropped = run_keeping_subtitles(cmd, &output);
     let r = probe(&output, Role::Output);
@@ -966,24 +942,64 @@ pub fn main() {
         m["output"] = analyze_levels(&output);
         extra.push(("measurements".into(), m));
     }
+    let done = Done {
+        line,
+        mode: alpha_mode.as_deref(),
+        source_mode: source_mode.as_deref(),
+        dropped: drop_alpha,
+        ..Default::default()
+    };
+    alpha::report(&done, src_alpha.as_ref(), &output, &mut extra);
     if let Some(standard) = &legalize
         && !dry
     {
         let (doc, check) = legalize_report(standard, &output);
         extra.push(("legalize".into(), doc));
-        extra.push(("verification".into(), check));
+        verified(&mut extra, check);
     }
     emit(&output, extra);
 }
 
-/// correction_chain(args, out_fmt, "bt601", False): the always-present stages, then colorlevels
-/// and curves when asked for.
+/// working_matrix(): the matrix of the YUV that the grade of an RGB source writes on a line with an
+/// alpha plane; None everywhere else. A line that stores RGB takes the grade's own YUV back by FFmpeg's
+/// BT.601.
+fn working_matrix(meta: &Value) -> Option<&'static str> {
+    if alpha::rgb_to_bt709_line(meta, None) {
+        return Some("bt709");
+    }
+    (alpha::rgb_line() && is_rgb(meta)).then_some("bt601")
+}
+
+/// lut_legs(): to RGB and back to YUV around a LUT, in the matrix the picture has there.
+fn lut_legs(meta: &Value, out_fmt: &str) -> (String, String) {
+    let own = working_matrix(meta).filter(|_| keeps_source_tags());
+    let kept = match meta["video"]["color_space"].as_str() {
+        _ if !keeps_source_tags() => "bt709",
+        Some("smpte170m" | "bt470bg") => "bt601",
+        Some("smpte240m") => "smpte240m",
+        Some("fcc") => "fcc",
+        _ => "bt709",
+    };
+    let matrix = own.unwrap_or(kept);
+    // a picture that is RGB already has no matrix to name on the way in
+    let to_rgb = match own {
+        Some(_) => "format=gbrpf32le".to_string(),
+        None => format!("scale=in_color_matrix={matrix},format=gbrpf32le"),
+    };
+    let to_yuv = format!("scale=out_color_matrix={matrix}:out_range=tv,format={out_fmt}");
+    (to_rgb, to_yuv)
+}
+
+/// correction_chain(args, out_fmt, matrix, rgb_in): the always-present stages, then colorlevels
+/// and curves when asked for. `own`: [`working_matrix`].
 fn correction_chain(
     fv: &dyn Fn(&str) -> f64,
     iv: &dyn Fn(&str) -> i128,
     curves: Option<String>,
     out_fmt: &str,
+    own: Option<&str>,
 ) -> String {
+    let matrix = own.unwrap_or("bt601");
     let mut vals = std::collections::HashMap::new();
     for (k, _, lo, hi, unit) in CORRECTION {
         let x = fv(k);
@@ -1042,7 +1058,7 @@ fn correction_chain(
         num(bm)
     ));
     let mut terms = vec![
-        rgb_stage(&rgb, out_fmt, "bt601"),
+        rgb_stage(&rgb, out_fmt, matrix, own.is_some()),
         format!(
             "eq=contrast={}:saturation={}:gamma={}",
             g(vals["contrast"]),
@@ -1062,14 +1078,14 @@ fn correction_chain(
         rgb2.push(format!("curves=preset={c}"));
     }
     if !rgb2.is_empty() {
-        terms.push(rgb_stage(&rgb2, out_fmt, "bt601"));
+        terms.push(rgb_stage(&rgb2, out_fmt, matrix, false));
     }
     terms.join(",")
 }
 
 /// legalize_report(standard, output): the written file measured against `standard`.
 fn legalize_report(standard: &str, output: &str) -> (Value, Value) {
-    let Some(doc) = measure_signal_range(output, standard, 8) else {
+    let Some(doc) = measure_signal_range(output, standard, 0.0, 8) else {
         return (
             json!({"standard": standard, "output": null}),
             json!([{"step": "legal_levels", "ok": false, "reason": "the written file did not decode for the measurement"}]),

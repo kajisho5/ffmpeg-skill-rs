@@ -7,8 +7,11 @@
 use serde_json::{Map, Value};
 use std::process::{Command, exit};
 
+pub mod alpha;
 pub mod analysis;
 pub mod args;
+pub mod audition;
+pub mod bands;
 pub mod batch;
 pub mod beats;
 pub mod bounds;
@@ -46,7 +49,7 @@ pub mod pyjson;
 pub mod runner;
 pub mod see;
 pub mod signals;
-pub mod silence_plan;
+pub mod smart;
 pub mod stage;
 pub mod stagecache;
 pub mod state;

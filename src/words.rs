@@ -164,8 +164,6 @@ pub fn read(path: &str, flag: &str) -> Value {
 const LONGEST_FILLER: f64 = 1.2;
 /// Spans closer than this become one.
 const NEAR: f64 = 0.05;
-/// Trimmed on either side of the word.
-pub const FILLER_PAD: f64 = 0.02;
 /// A listed word may be written in this many pieces: "えー" + "と", "you" + "know".
 const MOST_PIECES: usize = 4;
 /// A pause this long between two pieces is the boundary of a word.
@@ -186,6 +184,31 @@ pub struct Fillers {
     pub untimed: usize,
     /// They last longer than anybody says a filler.
     pub too_long: usize,
+    /// They are shorter than what is sure to be one.
+    pub too_short: usize,
+}
+
+/// How much of a filler goes.
+#[derive(Clone, Copy, Debug)]
+pub struct Trim {
+    /// Seconds taken on either side of the word.
+    pub pad: f64,
+    /// A shorter word stays.
+    pub least: f64,
+}
+
+impl Trim {
+    /// For a transcript, whose times are a little too narrow.
+    pub const WRITTEN: Trim = Trim {
+        pad: 0.02,
+        least: 0.0,
+    };
+    /// For words this program heard: their edges are those of the sound. On meetings of six speakers
+    /// a filler of under 0.15 s was as often a part of a word as not.
+    pub const HEARD: Trim = Trim {
+        pad: 0.0,
+        least: 0.15,
+    };
 }
 
 /// decision.normalise_filler_token(): what a word is compared by.
@@ -200,7 +223,7 @@ pub fn plain(word: &str) -> String {
 /// [`MOST_PIECES`] words goes when it is in the list, every one of them has a time, and it is no longer
 /// than [`LONGEST_FILLER`]; the longest run wins. In a script without spaces it also needs a boundary
 /// on each side, or it is a part of a longer word.
-pub fn fillers(words: &[Timed], untimed: &[String], list: &[String], pad: f64) -> Fillers {
+pub fn fillers(words: &[Timed], untimed: &[String], list: &[String], trim: Trim) -> Fillers {
     struct Piece {
         plain: String,
         start: f64,
@@ -248,7 +271,8 @@ pub fn fillers(words: &[Timed], untimed: &[String], list: &[String], pad: f64) -
     let mut i = 0;
     while i < all.len() {
         let mut found = 0;
-        let mut kept: Option<bool> = None;
+        // which count a listed word goes to that stays
+        let mut kept: Option<fn(&mut Fillers) -> &mut usize> = None;
         for k in (1..=MOST_PIECES.min(all.len() - i)).rev() {
             let run = &all[i..i + k];
             if run.iter().any(|p| p.plain.is_empty()) {
@@ -270,25 +294,31 @@ pub fn fillers(words: &[Timed], untimed: &[String], list: &[String], pad: f64) -
             }
             let (from, to) = (run[0].start, run[k - 1].end);
             if run.iter().any(|p| !p.timed) || to <= from {
-                kept = kept.or(Some(false));
+                kept = kept.or(Some(|f| &mut f.untimed));
                 continue;
             }
             if to - from > LONGEST_FILLER {
-                kept = kept.or(Some(true));
+                kept = kept.or(Some(|f| &mut f.too_long));
+                continue;
+            }
+            if to - from < trim.least {
+                kept = kept.or(Some(|f| &mut f.too_short));
                 continue;
             }
             hits.push(Filler {
-                start: if from - pad > 0.0 { from - pad } else { 0.0 },
-                end: to + pad,
+                start: if from - trim.pad > 0.0 {
+                    from - trim.pad
+                } else {
+                    0.0
+                },
+                end: to + trim.pad,
                 word: joined,
             });
             found = k;
             break;
         }
-        match kept.filter(|_| found == 0) {
-            Some(true) => out.too_long += 1,
-            Some(false) => out.untimed += 1,
-            None => {}
+        if let Some(count) = kept.filter(|_| found == 0) {
+            *count(&mut out) += 1;
         }
         i += found.max(1);
     }
@@ -522,7 +552,7 @@ mod tests {
     }
     fn gone(words: &[(&str, f64, f64)], list: &[&str]) -> Vec<String> {
         let list: Vec<String> = list.iter().map(|w| w.to_string()).collect();
-        let found = fillers(&timed(words), &[], &list, FILLER_PAD);
+        let found = fillers(&timed(words), &[], &list, Trim::WRITTEN);
         found.spans.into_iter().map(|s| s.word).collect()
     }
 
@@ -557,8 +587,13 @@ mod tests {
     #[test]
     fn what_cannot_be_cut_is_counted() {
         let list = ["um".to_string()];
-        let long = fillers(&timed(&[("um", 0.0, 1.5)]), &["um".into()], &list, 0.02);
-        assert_eq!((long.spans.len(), long.too_long, long.untimed), (0, 1, 1));
+        let said = timed(&[("um", 0.0, 1.5), ("um", 3.0, 3.1)]);
+        let written = fillers(&said, &["um".into()], &list, Trim::WRITTEN);
+        assert_eq!((written.too_long, written.untimed), (1, 1));
+        assert_eq!((written.spans[0].start, written.spans[0].end), (2.98, 3.12));
+        let heard = fillers(&said, &[], &list, Trim::HEARD);
+        assert_eq!((heard.too_long, heard.too_short), (1, 1));
+        assert!(heard.spans.is_empty());
     }
 
     #[test]

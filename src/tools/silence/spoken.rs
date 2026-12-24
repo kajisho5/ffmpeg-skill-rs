@@ -10,7 +10,7 @@ use crate::heard;
 use crate::py::{g, py_str};
 use crate::state::{die, warn};
 use crate::text_tables::{FILLER_AMBIGUOUS, FILLER_DISCOURSE_MARKERS, FILLER_WORDS};
-use crate::words::{self, FILLER_PAD, Timed};
+use crate::words::{self, Timed, Trim};
 use serde_json::{Map, Value, json};
 
 /// The words of a run and where they come from.
@@ -24,6 +24,8 @@ pub(super) struct Fillers {
     /// The result's `filler`.
     pub block: Map<String, Value>,
     pub spans: Vec<Span>,
+    /// Whether this program heard them itself, so that the spans end right beside the next word.
+    pub heard: bool,
 }
 
 const SENTENCE_END: [char; 9] = ['.', '!', '?', '。', '！', '？', '…', '।', '؟'];
@@ -227,8 +229,13 @@ pub(super) fn fillers(a: &Parsed, input: &str, meta: &Value) -> (Fillers, Said) 
     list.retain(|w| !keep.contains(w));
     list.sort();
     list.dedup();
-    let pad = a.float("filler_pad").unwrap_or(FILLER_PAD);
-    let found = words::fillers(&said.words, &untimed, &list, pad);
+    let heard = transcription.is_some();
+    let trim = if heard { Trim::HEARD } else { Trim::WRITTEN };
+    let trim = Trim {
+        pad: a.float("filler_pad").unwrap_or(trim.pad),
+        ..trim
+    };
+    let found = words::fillers(&said.words, &untimed, &list, trim);
     let mut gone: Vec<String> = found.spans.iter().map(|s| s.word.clone()).collect();
     gone.sort();
     gone.dedup();
@@ -285,6 +292,9 @@ pub(super) fn fillers(a: &Parsed, input: &str, meta: &Value) -> (Fillers, Said) 
     put("warnings", json!(warnings));
     put("matched_untimed", json!(found.untimed));
     put("matched_too_long", json!(found.too_long));
+    if heard {
+        put("matched_too_short", json!(found.too_short));
+    }
     if found.untimed > 0 {
         warn(
             &format!(
@@ -296,5 +306,10 @@ pub(super) fn fillers(a: &Parsed, input: &str, meta: &Value) -> (Fillers, Said) 
         );
     }
     let spans = found.spans.iter().map(|s| (s.start, s.end)).collect();
-    (Fillers { block, spans }, said)
+    let fillers = Fillers {
+        block,
+        spans,
+        heard,
+    };
+    (fillers, said)
 }

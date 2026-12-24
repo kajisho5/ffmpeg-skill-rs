@@ -11,6 +11,7 @@
 //! vp9-alpha, hap-alpha, key-fill, png-sequence), --plan, --hw, a VideoToolbox line in place of a
 //! missing libx264/libx265, and the environment variables listed in runner::refuse_env.
 
+use crate::alpha::{self, Stats};
 use crate::analysis::{
     display_size, input_length, own_length, py_splitlines, refuse_still, run_analysis,
     square_pixels, square_pixels_note,
@@ -833,167 +834,6 @@ fn loudness_unmeasured(
     );
 }
 
-const ALPHA_TOLERANCE: f64 = 2.0;
-const OPAQUE: f64 = 254.5;
-
-/// alpha.ALPHA_PIX: a pixel format with an alpha plane.
-fn alpha_pix(pix: &str) -> bool {
-    if [
-        "yuva", "gbrap", "rgba", "bgra", "argb", "abgr", "rgba64", "bgra64",
-    ]
-    .iter()
-    .any(|p| pix.starts_with(p))
-    {
-        return true;
-    }
-    pix.starts_with("ya") && pix[2..].starts_with(|c: char| c.is_ascii_digit())
-}
-
-/// alpha.vp9_alpha_tagged(path): VP9 stored with an alpha layer (ALPHA_MODE=1).
-fn vp9_alpha_tagged(path: &str) -> bool {
-    let cmd = sv(&[
-        &require_tool("ffprobe"),
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_entries",
-        "stream=codec_name:stream_tags",
-        "-of",
-        "json",
-        path,
-    ]);
-    let out = run_quiet(cmd);
-    let text = if out.stdout.is_empty() {
-        "{}"
-    } else {
-        out.stdout.as_str()
-    };
-    let Ok(doc) = serde_json::from_str::<Value>(text) else {
-        return false;
-    };
-    let s = doc["streams"].get(0).cloned().unwrap_or(json!({}));
-    s["codec_name"] == "vp9"
-        && s["tags"].as_object().is_some_and(|t| {
-            t.iter()
-                .any(|(k, v)| k.to_lowercase() == "alpha_mode" && py_str(v).trim() == "1")
-        })
-}
-
-fn libvpx_vp9_decoder() -> bool {
-    let d = crate::runner::ffmpeg_decoders();
-    d.is_empty() || d.contains("libvpx-vp9")
-}
-
-/// alpha.decoder_args_for(meta, path)
-fn decoder_args_for(meta: &Value, path: &str) -> Vec<String> {
-    if meta["video"]["codec"] != "vp9" || !vp9_alpha_tagged(path) {
-        return vec![];
-    }
-    if !libvpx_vp9_decoder() {
-        die_with(
-            "missing_tool",
-            format!(
-                "{path} is VP9 with an alpha layer, and this ffmpeg build has no libvpx-vp9 decoder to read it (FFmpeg's own VP9 decoder drops the alpha)"
-            ),
-            DieOpts {
-                hint: Some(
-                    "use an ffmpeg built with libvpx, or a ProRes 4444 / qtrle / PNG source".into(),
-                ),
-                reason: Some("decoder_missing".into()),
-                details: Some(json!({"name": "libvpx-vp9"})),
-                ..Default::default()
-            },
-        );
-    }
-    sv(&["-c:v", "libvpx-vp9"])
-}
-
-/// alpha.frame_means()/alpha_stats(): every frame's alpha on a 64x36 copy.
-struct Stats {
-    mean: f64,
-    min: f64,
-    frames: usize,
-    per_frame: Vec<f64>,
-}
-
-fn alpha_stats(path: &str, codec: Option<&str>) -> Option<Stats> {
-    let mut cmd = sv(&[
-        &require_tool("ffmpeg"),
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-    ]);
-    if codec == Some("vp9") && libvpx_vp9_decoder() {
-        cmd.extend(sv(&["-c:v", "libvpx-vp9"]));
-    }
-    cmd.extend(sv(&[
-        "-i",
-        path,
-        "-map",
-        "0:v:0",
-        "-vf",
-        "format=rgba,alphaextract,scale=64:36:flags=area,format=gray",
-        "-f",
-        "rawvideo",
-        "-",
-    ]));
-    let out = run_analysis(cmd, false, false);
-    let size = 64 * 36;
-    let frames: Vec<f64> = out
-        .raw
-        .chunks_exact(size)
-        .map(|c| c.iter().map(|b| *b as i64).sum::<i64>() as f64 / size as f64)
-        .collect();
-    if out.code != 0 || frames.is_empty() {
-        return None;
-    }
-    let mut total = 0.0;
-    for f in &frames {
-        total += f;
-    }
-    Some(Stats {
-        mean: total / frames.len() as f64,
-        min: frames.iter().cloned().fold(f64::INFINITY, f64::min),
-        frames: frames.len(),
-        per_frame: frames,
-    })
-}
-
-fn alpha_compare(written: Option<&Stats>, source: Option<&Stats>) -> Value {
-    let (Some(w), Some(s)) = (written, source) else {
-        return json!({"ok": false, "paired": null, "worst_delta": null, "worst_frame": null});
-    };
-    if !w.per_frame.is_empty() && w.per_frame.len() == s.per_frame.len() {
-        let deltas: Vec<f64> = w
-            .per_frame
-            .iter()
-            .zip(&s.per_frame)
-            .map(|(a, b)| (a - b).abs())
-            .collect();
-        let mut worst = 0;
-        for (i, d) in deltas.iter().enumerate() {
-            if *d > deltas[worst] {
-                worst = i;
-            }
-        }
-        return json!({"ok": deltas[worst] <= ALPHA_TOLERANCE, "paired": true,
-            "worst_delta": round_to(deltas[worst], 2), "worst_frame": worst});
-    }
-    let delta = (w.mean - s.mean).abs().max((w.min - s.min).abs());
-    json!({"ok": delta <= ALPHA_TOLERANCE, "paired": false, "worst_delta": round_to(delta, 2), "worst_frame": null})
-}
-
-fn rounded(s: Option<&Stats>) -> Value {
-    match s {
-        None => Value::Null,
-        Some(s) => {
-            json!({"mean": round_to(s.mean, 2), "min": round_to(s.min, 2), "frames": s.frames})
-        }
-    }
-}
-
 /// A float as the document holds it: Python's json_safe() writes a value that is not finite as
 /// its str() ("-inf").
 fn json_float(f: f64) -> Value {
@@ -1631,42 +1471,6 @@ fn sha256_file(path: &str) -> String {
     crate::py::sha256_hex(&std::fs::read(path).unwrap_or_default())
 }
 
-/// alpha.frame_means(head, path, chain) on a 64x36 grey copy.
-fn frame_means(head: Vec<String>, path: &str, chain: &str) -> Option<Stats> {
-    let mut cmd = head;
-    cmd.extend(sv(&[
-        "-i",
-        path,
-        "-map",
-        "0:v:0",
-        "-vf",
-        &format!("{chain},scale=64:36:flags=area,format=gray"),
-        "-f",
-        "rawvideo",
-        "-",
-    ]));
-    let out = run_analysis(cmd, false, false);
-    let size = 64 * 36;
-    let frames: Vec<f64> = out
-        .raw
-        .chunks_exact(size)
-        .map(|c| c.iter().map(|b| *b as i64).sum::<i64>() as f64 / size as f64)
-        .collect();
-    if out.code != 0 || frames.is_empty() {
-        return None;
-    }
-    let mut total = 0.0;
-    for f in &frames {
-        total += f;
-    }
-    Some(Stats {
-        mean: total / frames.len() as f64,
-        min: frames.iter().cloned().fold(f64::INFINITY, f64::min),
-        frames: frames.len(),
-        per_frame: frames,
-    })
-}
-
 /// export._key_fill(): the fill and the key, one decode, both ProRes 422 HQ.
 fn key_fill(k: &KeyFill) {
     let output = k.output;
@@ -1823,24 +1627,14 @@ fn key_fill(k: &KeyFill) {
         json!({"step": "key_fill_pair", "property": "frames_size_rate_length",
         "ok": same, "measured": pair}),
     ];
-    let key_level = frame_means(
-        sv(&[
-            &require_tool("ffmpeg"),
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-        ]),
-        &key,
-        "format=gray",
-    );
-    let level = alpha_compare(key_level.as_ref(), k.source_alpha);
+    let key_level = alpha::frame_means(&[], &key, "format=gray");
+    let level = alpha::compare(key_level.as_ref(), k.source_alpha);
     steps.push(
         json!({"step": "key_level", "property": "key_mean_vs_source_alpha",
         "ok": level["ok"], "comparison": level,
         "expected": k.source_alpha.map(|s| round_to(s.mean, 2)),
-        "measured": key_level.as_ref().map(|s| round_to(s.mean, 2)), "tolerance": ALPHA_TOLERANCE,
-        "frames": {"expected": rounded(k.source_alpha), "measured": rounded(key_level.as_ref())},
+        "measured": key_level.as_ref().map(|s| round_to(s.mean, 2)), "tolerance": alpha::TOLERANCE,
+        "frames": {"expected": alpha::rounded(k.source_alpha), "measured": alpha::rounded(key_level.as_ref())},
         "provenance": "input_premeasurement"}),
     );
     set(
@@ -2099,13 +1893,8 @@ fn png_sequence(
     } else {
         String::new()
     };
-    let written_alpha = frame_means(
-        sv(&[
-            &require_tool("ffmpeg"),
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
+    let written_alpha = alpha::frame_means(
+        &[
             "-f",
             "image2",
             "-pattern_type",
@@ -2114,20 +1903,20 @@ fn png_sequence(
             "1",
             "-framerate",
             if fps.is_empty() { "25" } else { &fps },
-        ]),
+        ],
         &pattern,
         "format=rgba,alphaextract",
     );
-    let cmp = alpha_compare(written_alpha.as_ref(), source_alpha);
+    let cmp = alpha::compare(written_alpha.as_ref(), source_alpha);
     let steps = vec![
         json!({"step": "frames", "property": "frame_count",
-            "ok": source_alpha.is_some_and(|s| frames.len() == s.frames),
-            "expected": source_alpha.map(|s| s.frames), "measured": frames.len(),
+            "ok": source_alpha.is_some_and(|s| frames.len() == s.per_frame.len()),
+            "expected": source_alpha.map(|s| s.per_frame.len()), "measured": frames.len(),
             "provenance": "input_premeasurement"}),
         json!({"step": "alpha", "property": "alpha_mean", "ok": cmp["ok"], "comparison": cmp,
             "expected": source_alpha.map(|s| round_to(s.mean, 2)),
             "measured": written_alpha.as_ref().map(|s| round_to(s.mean, 2)),
-            "tolerance": ALPHA_TOLERANCE, "provenance": "input_premeasurement"}),
+            "tolerance": alpha::TOLERANCE, "provenance": "input_premeasurement"}),
     ];
     let files: Vec<Value> = frames
         .iter()
@@ -2412,12 +2201,12 @@ pub fn main() {
             );
         }
         let pix = v["pix_fmt"].as_str().unwrap_or("");
-        let has_alpha_plane = alpha_pix(pix) || vp9_alpha_tagged(&input);
-        dec_args = decoder_args_for(&meta, &input);
+        let has_alpha_plane = alpha::in_pixels(pix) || alpha::in_vp9(&input);
+        dec_args = alpha::decoder_args(&meta, &input);
         if !dry {
-            source_alpha = alpha_stats(&input, v["codec"].as_str());
+            source_alpha = alpha::stats(&input, v["codec"].as_str());
         }
-        if !has_alpha_plane && (dry || source_alpha.as_ref().is_none_or(|s| s.min >= OPAQUE)) {
+        if !has_alpha_plane && (dry || source_alpha.as_ref().is_none_or(|s| !s.seen_through())) {
             die(format!(
                 "--preset {preset_name} keeps an alpha channel and this source has none ({}, fully opaque): use prores or dnxhr-* for an opaque master",
                 py_str(&v["pix_fmt"])
@@ -2867,15 +2656,15 @@ pub fn main() {
             json!(alpha_mode.clone().unwrap_or_else(|| "straight".into())),
         );
         if !dry {
-            let written_alpha = alpha_stats(&output, rv["codec"].as_str());
-            let cmp = alpha_compare(written_alpha.as_ref(), source_alpha.as_ref());
+            let written_alpha = alpha::stats(&output, rv["codec"].as_str());
+            let cmp = alpha::compare(written_alpha.as_ref(), source_alpha.as_ref());
             append_step(
                 &mut extra,
                 json!({"step": "alpha", "property": "alpha_mean", "ok": cmp["ok"], "comparison": cmp,
                     "expected": source_alpha.as_ref().map(|s| round_to(s.mean, 2)),
                     "measured": written_alpha.as_ref().map(|s| round_to(s.mean, 2)),
-                    "tolerance": ALPHA_TOLERANCE,
-                    "frames": {"expected": rounded(source_alpha.as_ref()), "measured": rounded(written_alpha.as_ref())},
+                    "tolerance": alpha::TOLERANCE,
+                    "frames": {"expected": alpha::rounded(source_alpha.as_ref()), "measured": alpha::rounded(written_alpha.as_ref())},
                     "provenance": "input_premeasurement"}),
             );
         }

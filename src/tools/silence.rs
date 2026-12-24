@@ -23,6 +23,8 @@ use crate::analysis::{
 use crate::args::{
     Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread,
 };
+use crate::audition::{self, Audition, write_auditions, write_staged};
+use crate::cutting::{self, is_audio_output, join_from_source, os_path_join, own_end};
 use crate::decision::{
     X264_PRESETS, default_output, file_origin, fmt_secs, frame_rate, grid_at_or_after,
     stream_starts, truthy,
@@ -35,8 +37,7 @@ use crate::runner::{
     check_existing_output, check_output_path, make_temp_dir, refuse_env, refuse_output_is_input,
     refuse_unwritten_output, remove_temp_dir, require_tool, same_file,
 };
-use crate::silence_plan::{is_audio_output, join_from_source, os_path_join, own_end};
-use crate::state::{die, die_with, info, not_ported, parse_py_float, refuse, st, warn};
+use crate::state::{die, info, not_ported, parse_py_float, refuse, st, warn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -46,8 +47,6 @@ const TOOL: &str = "silence";
 const CUT_LEVEL_WINDOW: f64 = 0.05;
 const CUT_SOUND_MARGIN_DB: f64 = 10.0;
 const CUT_LEVEL_RATE: i64 = 8000;
-const AUDITION_HEIGHT: i64 = 360;
-const AUDITION_CRF: i64 = 30;
 const CUT_LEVEL_CHANNELS: usize = 2;
 const DIGITAL_SILENCE_DB: f64 = -90.0;
 const BREATH_FLOOR: f64 = 0.12;
@@ -162,8 +161,8 @@ fn options() -> Vec<Opt> {
             &["--filler-pad"],
             "filler_pad",
             Ty::Float,
-            "seconds trimmed either side of a filler word (default 0.02)",
-            Val::Float(0.02),
+            "seconds trimmed either side of a filler word (default 0.02; 0 with --transcribe, whose words end where their sound does)",
+            Val::None,
         ),
         opt(&["--words"], "words", Ty::Str, "", Val::None),
         opt(
@@ -411,33 +410,6 @@ fn f(v: &Value) -> f64 {
     v.as_f64().unwrap_or(0.0)
 }
 
-/// write_time_map(path, text): staged beside the path and swapped in.
-fn write_staged(path: &str, text: &str) {
-    let full = crate::runner::abspath(path);
-    let dir = crate::runner::dirname(&full);
-    let tmp = crate::os::path_join(&dir, &format!(".tm{}.tmp", crate::os::temp_name()));
-    if let Err(e) = crate::os::write_text(&tmp, text) {
-        let _ = std::fs::remove_file(&tmp);
-        die_with(
-            "output",
-            format!("could not write {path}: {e}"),
-            Default::default(),
-        );
-    }
-    // under the map's lock, and only while it is the file the output check decided about
-    let _lock = crate::runner::Lock::take(path);
-    crate::bounds::refuse_changed_output(path, Some(&tmp));
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        die_with(
-            "output",
-            format!("could not write {path}: {e}"),
-            Default::default(),
-        );
-    }
-    crate::bounds::remember(path);
-}
-
 fn write_time_map(path: &str, tm: &TimeMap) {
     let text = if crate::runner::ext_of(path).to_lowercase() == ".csv" {
         let mut rows = vec!["type,source_start,source_end,output_start,output_end".to_string()];
@@ -680,11 +652,6 @@ fn no_silence_hint(input: &str, meta: &Value, threshold: f64, min_silence: f64) 
     }
 }
 
-struct Audition {
-    entry: Map<String, Value>,
-    source: Vec<Span>,
-}
-
 fn audition_plan(
     held: &[Span],
     tm: &TimeMap,
@@ -730,73 +697,6 @@ fn audition_plan(
         out.push(Audition { entry, source });
     }
     out
-}
-
-/// write_auditions(): each clip cut by the join the cut itself is made with, at `low` lines and
-/// a fast encode, then measured; the index written last.
-fn write_auditions(
-    src: &str,
-    cuts: &mut [Audition],
-    index: &str,
-    meta: &Value,
-    low: Option<i64>,
-    doc: &Map<String, Value>,
-) {
-    let codec = st().codec.take();
-    let dry = st().dry_run;
-    for c in cuts.iter_mut() {
-        let clip = c.entry["clip"].as_str().unwrap().to_string();
-        let tmp = make_temp_dir("ffskill_audition_");
-        join_from_source(
-            src,
-            &c.source,
-            &clip,
-            meta,
-            AUDITION_CRF,
-            "ultrafast",
-            &tmp,
-            low,
-        );
-        remove_temp_dir(&tmp);
-        c.entry.insert(
-            "clip_source".into(),
-            json!(
-                c.source
-                    .iter()
-                    .map(|(a, b)| json!([r3(*a), r3(*b)]))
-                    .collect::<Vec<_>>()
-            ),
-        );
-        if !dry {
-            // a failed run leaves no part of the set it was writing
-            st().temp_files.push(clip.clone());
-            let r = probe(&clip, Role::Output);
-            c.entry.insert("duration".into(), r["duration"].clone());
-            c.entry.insert("audio".into(), json!(truthy(&r["audio"])));
-        }
-    }
-    st().codec = codec;
-    if !dry {
-        let made: Vec<String> = cuts
-            .iter()
-            .map(|c| c.entry["clip"].as_str().unwrap().to_string())
-            .collect();
-        st().temp_files.retain(|p| !made.contains(p));
-        let mut full = doc.clone();
-        full.insert(
-            "cuts".into(),
-            json!(
-                cuts.iter()
-                    .map(|c| Value::Object(c.entry.clone()))
-                    .collect::<Vec<_>>()
-            ),
-        );
-        write_staged(index, &(crate::pretty(&Value::Object(full)) + "\n"));
-        info(&format!(
-            "wrote {} audition clip(s) and {index}",
-            cuts.len()
-        ));
-    }
 }
 
 fn arg_str(a: &Parsed, k: &str) -> Option<String> {
@@ -1179,6 +1079,9 @@ pub fn main() {
             "{cuts} removal ranges is above --max-cuts {max_cuts}: that many cuts usually means --threshold, --min-silence or the filler list is catching speech. Check them with --list, then raise --max-cuts if you mean it, or use --min-silence/--filler-pad to merge the short ones."
         ));
     }
+    // the joins sit in the quiet that --margin keeps, but the next word begins where a filler ended
+    let soft = fillers.as_ref().is_some_and(|x| x.heard);
+    cutting::g().declick = if soft { 0.008 } else { 0.0 };
     let mut auditions: Vec<Audition> = vec![];
     let mut audition_doc: Option<(Map<String, Value>, String, Option<i64>)> = None;
     if let Some(adir) = &audition {
@@ -1216,7 +1119,7 @@ pub fn main() {
             guard_sidecar(p, &guard_inputs, &sides);
         }
         let low = if video_out {
-            let h = AUDITION_HEIGHT.min(display_size(&meta["video"]).1) / 2 * 2;
+            let h = audition::HEIGHT.min(display_size(&meta["video"]).1) / 2 * 2;
             (h != 0).then_some(h)
         } else {
             None

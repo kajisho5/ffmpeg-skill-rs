@@ -6,7 +6,9 @@
 //! --expect-removed, --change-grid and --change-floor (changecheck.rs), --expect-identity, the PASS/WARN/FAIL table without --json and the result or failure document
 //! with it. tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --levels, --plan, and the environment variables listed in
+//! --levels counts the luma and chroma outside a broadcaster's legal range (levels.rs).
+//!
+//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
 //! runner::refuse_env.
 
 use crate::analysis::{display_size, dry_run_input_pending, own_length, run_analysis};
@@ -15,10 +17,11 @@ use crate::changecheck::{self, Asked};
 use crate::contentcheck;
 use crate::decision::truthy;
 use crate::emit::emit_none;
+use crate::levels::{component_depth, measure_signal_range};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr};
 use crate::runner::{file_identity, refuse_env, require_tool};
-use crate::state::{DieOpts, die, die_with, not_ported, parse_py_float, parse_py_int, st};
+use crate::state::{DieOpts, die, die_with, parse_py_float, parse_py_int, st};
 use serde_json::{Value, json};
 
 const TOOL: &str = "check";
@@ -471,6 +474,86 @@ impl Rows {
     }
 }
 
+const YUV_PREFIXES: [&str; 12] = [
+    "yuv", "yuvj", "nv", "p01", "p21", "p41", "y21", "uyvy", "yuyv", "ayuv", "vuya", "xv",
+];
+
+/// levels_row(): the share of luma and chroma outside the standard's legal range, in every picture.
+fn levels_row(
+    input: &str,
+    v: &Value,
+    (standard, window, tolerance): (&str, f64, f64),
+    notes: &mut Vec<String>,
+    row: &mut impl FnMut(&str, &str, Value, &str, &str, &str),
+) -> Option<Value> {
+    if !truthy(v) {
+        return None;
+    }
+    let expect = format!(
+        "every frame <= {}% of luma and of chroma samples outside {standard}",
+        g(tolerance)
+    );
+    let pix = v["pix_fmt"].as_str().unwrap_or("");
+    if !YUV_PREFIXES.iter().any(|p| pix.starts_with(p)) {
+        row(
+            "legal levels",
+            "WARN",
+            json!(format!(
+                "not measured: {} is not a Y'CbCr picture",
+                if pix.is_empty() { "unknown" } else { pix }
+            )),
+            &expect,
+            "legal levels are measured on the Y'CbCr file a broadcaster receives: check the encoded delivery, not an RGB master",
+            "an RGB or grey picture has no luma and chroma codes to count",
+        );
+        return None;
+    }
+    let depth = component_depth(pix);
+    let Some(doc) = measure_signal_range(input, standard, window, depth) else {
+        row(
+            "legal levels",
+            "WARN",
+            json!("could not measure"),
+            &expect,
+            "re-run ffmpeg-skill check --levels, or ffmpeg-skill look the picture",
+            "the decode failed or stopped part-way, so the signal range of the whole file is unknown",
+        );
+        return None;
+    };
+    let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let (share, worst) = (&doc["out_of_range_pct"], &doc["worst_frame"]);
+    let over = f(&worst["y_pct"]) > tolerance || f(&worst["chroma_pct"]) > tolerance;
+    let at = worst["time"].as_f64();
+    let at = at.map_or(String::new(), |t| format!(" at {t:.2}s"));
+    let span = |p: &str| format!("{}-{}", py_str(&doc["min"][p]), py_str(&doc["max"][p]));
+    let value = format!(
+        "luma {:.3}%, chroma {:.3}% out of range (worst frame{at}: luma {:.3}%, chroma {:.3}%); Y {}, U {}, V {}",
+        f(&share["y"]),
+        f(&share["chroma"]),
+        f(&worst["y_pct"]),
+        f(&worst["chroma_pct"]),
+        span("y"),
+        span("u"),
+        span("v")
+    );
+    if v["color_range"] == "pc" || pix.starts_with("yuvj") {
+        notes.push("--levels: the picture is tagged full range (0-255 codes by design), so it was counted against the limited-range limits a broadcast file uses; convert it to limited range before judging the row".into());
+    }
+    let fix = format!(
+        "ffmpeg-skill color {input} --legalize {standard} (clamps after the 4:2:0 conversion and measures the result), or pull the highlights and shadows in with a soft clip in the grade and check again"
+    );
+    let (status, fix, why) = match over {
+        true => (
+            "FAIL",
+            fix.as_str(),
+            "a broadcaster's QC rejects or clips a picture whose levels leave the legal range",
+        ),
+        false => ("PASS", "", ""),
+    };
+    row("legal levels", status, json!(value), &expect, fix, why);
+    Some(doc)
+}
+
 pub fn main() {
     refuse_env(TOOL);
     let opts = options();
@@ -524,10 +607,6 @@ pub fn main() {
         a.int("change_grid"),
         a.int("change_floor"),
     );
-    if a.str("levels").is_some() {
-        not_ported(TOOL, "--levels");
-    }
-
     let mut expected_identity: Option<(i128, i128)> = None;
     if let Some(e) = a.str("expect_identity") {
         let parts: Vec<&str> = e.split(':').collect();
@@ -979,6 +1058,11 @@ pub fn main() {
     if a.flag("content") {
         contentcheck::rows(&input, &meta, dur, &mut row);
     }
+    let mut levels = None;
+    if let Some(standard) = a.str("levels").filter(|_| !dry_run_input_pending(&input)) {
+        let ask = (standard.as_str(), levels_window, levels_tolerance);
+        levels = levels_row(&input, &meta["video"], ask, &mut notes, &mut row);
+    }
     // each asks for itself, so a dry run's skipped measurement is said once a row
     let there = |asked: bool| asked && !dry_run_input_pending(&ask.reference);
     let (mut scope, mut audio_scope) = (None, None);
@@ -1085,7 +1169,11 @@ pub fn main() {
     if !all_notes.is_empty() {
         extra.push(("notes".into(), json!(all_notes)));
     }
-    for (key, doc) in [("change_scope", scope), ("audio_change_scope", audio_scope)] {
+    for (key, doc) in [
+        ("levels", levels),
+        ("change_scope", scope),
+        ("audio_change_scope", audio_scope),
+    ] {
         if let Some(d) = doc {
             extra.push((key.into(), d));
         }

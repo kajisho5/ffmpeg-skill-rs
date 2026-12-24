@@ -53,8 +53,55 @@ def now(text: str) -> str:
     return text
 
 
+# what an option means where 5.0 does it another way: it hears for itself and calls no other program
+_LISTENS = "ffmpeg-skill hears it by itself; `ffmpeg-skill setup speech` fetches the model once"
+_MODEL = "which speech model of this machine listens for --transcribe: small, base, or a folder that holds one (default: the best one there is)"
+_ENGINE = "taken so that a call written for 4.x runs, and not used: ffmpeg-skill listens by itself"
+_OWN = (
+    # caption --transcribe
+    ("generate the SRT from the audio with a local speech-to-text engine if one is installed (parakeet-mlx / parakeet.cpp / whisper-cli / whisper / faster-whisper); never required",
+     f"write the captions from what is said ({_LISTENS})"),
+    # caption --model
+    ("speech model for --transcribe: a whisper model name/path (default: $FFMPEG_SKILL_ASR_MODEL, else base), or a Parakeet model (an mlx-community/parakeet-* repo or a .gguf) for the Parakeet engines",
+     _MODEL),
+    # caption --engine
+    ("speech engine for --transcribe (default: $FFMPEG_SKILL_ASR_ENGINE, else auto = Parakeet for English speech when installed, else whisper.cpp / faster-whisper / openai-whisper)",
+     _ENGINE),
+    # cut --words
+    ("whisper JSON with word timings, for --word-segments",
+     "a transcript with word timings (whisper JSON), for --word-segments"),
+    # scenes --find
+    ("when a word or phrase is said, from --words; nothing else runs",
+     "when a word or phrase is said, in --words or as ffmpeg-skill hears it; nothing else runs"),
+    # scenes --words
+    ("--find: whisper JSON with word timings, as ffmpeg-skill cut --words",
+     "--find: a transcript with word timings (whisper JSON), as ffmpeg-skill cut --words, instead of listening"),
+    # silence --filler
+    ("also remove filler words. Needs measured word timings: pass --words or --transcribe. There is no heuristic fallback -- a word is cut only where a speech engine timed it.",
+     "also take filler words out: um, uh, えー. Their times come from --words or --transcribe; without either nothing says where one is"),
+    # silence --filler-pad
+    ("seconds trimmed either side of a filler word (default 0.02)",
+     "seconds trimmed either side of a filler word (default 0.02; 0 with --transcribe, whose words end where their sound does)"),
+    # silence --words
+    ("a whisper JSON with word-level timings, for --filler and the sentence flags",
+     "a transcript with word timings (whisper JSON), for --filler and the sentence flags"),
+    # silence --transcribe
+    ("produce the word timings with a local speech engine, Parakeet or whisper (never required; the same bridge ffmpeg-skill caption uses)",
+     f"get the word timings from what is said ({_LISTENS})"),
+    # silence --model
+    ("speech model for --transcribe, as caption's: a whisper model name/path (default: $FFMPEG_SKILL_ASR_MODEL, else base), or a Parakeet model for the Parakeet engines",
+     _MODEL),
+    # silence --engine
+    ("speech engine for --transcribe (default: $FFMPEG_SKILL_ASR_ENGINE, else auto = Parakeet for English speech when installed, else whisper)",
+     _ENGINE),
+)
+
+
 def help_now(text: str) -> str:
     """A help text of 4.x in 5.0's words, without its history."""
     for a, b in _HISTORY:
         text = text.replace(a, b)
-    return now(text)
+    text = now(text)
+    for a, b in _OWN:
+        text = text.replace(a, b)
+    return text

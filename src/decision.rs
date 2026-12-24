@@ -572,15 +572,17 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
 /// decision.video_args(meta, crf, preset): the encoder line that keeps what the source is.
 pub fn video_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     let codec = st().codec.clone();
+    let alpha = st().alpha_line.is_some();
     let v = video(meta);
-    let keeps_tags = codec.as_deref() == Some("prores");
-    let mut fix = if keeps_tags {
+    let mut fix = if crate::color::keeps_source_tags() {
         vec![]
     } else {
         bt709_matrix_args(meta)
     };
     let rgb_hdr = hdr_rgb_matrix_args(meta);
-    fix = if !rgb_hdr.is_empty() {
+    fix = if alpha {
+        fix
+    } else if !rgb_hdr.is_empty() {
         rgb_hdr
     } else if truthy(&v["bt2020_or_hdr"]) {
         vec![]
@@ -1696,7 +1698,8 @@ pub fn boxblur_chroma_radius(want: i64) -> String {
 /// overlay_format(meta): ":format=yuvNNNp10" for an overlay over a deep picture on a deep line.
 pub fn overlay_format(meta: &Value) -> String {
     let v = video(meta);
-    if v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8) <= 8 {
+    // a line with an alpha plane keeps the format its tool chose
+    if st().alpha_line.is_some() || v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8) <= 8 {
         return String::new();
     }
     if !(truthy(&v["bt2020_or_hdr"]) || crate::color::keeps_source_tags()) {
@@ -1750,8 +1753,16 @@ pub fn hdr_rgb_matrix_filter(meta: &Value) -> Option<String> {
     ))
 }
 
+/// The same for a line that holds an alpha plane.
+pub fn hdr_rgb_matrix_filter_alpha(meta: &Value) -> Option<String> {
+    hdr_rgb_matrix_filter(meta).map(|f| f.replace("format=yuv444p10le", "format=yuva444p10le"))
+}
+
 /// line_matrix_filter(meta): the conversion video_args(meta)'s line ends with, as a filter.
 pub fn line_matrix_filter(meta: &Value) -> Option<String> {
+    if st().alpha_line.is_some() {
+        return None;
+    }
     hdr_rgb_matrix_filter(meta).or_else(|| {
         if crate::color::keeps_source_tags() || truthy(&video(meta)["bt2020_or_hdr"]) {
             None
@@ -1987,7 +1998,7 @@ pub fn video_args_mixed(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
 /// with that line's matrix.
 pub fn matrix_chain_line(meta: &Value, line: &Value) -> String {
     let lv = video(line);
-    if truthy(&lv["bt2020_or_hdr"]) {
+    if truthy(&lv["bt2020_or_hdr"]) && st().alpha_line.is_none() {
         let v = video(meta);
         if !truthy(&v["bt2020_or_hdr"]) || !is_rgb(meta) {
             return String::new();

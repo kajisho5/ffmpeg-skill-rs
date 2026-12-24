@@ -101,8 +101,8 @@ def letters(raw, x0, y0, x1, y1):
 def look(shown, hidden):
     """What is wrong with the pictures' places. `shown` has squares for the emoji, `hidden` nothing."""
     wrong = []
-    for name, (r, g, b) in SQUARES.items():
-        found = box(mask(shown, (max(0, r - 60), max(0, g - 60), max(0, b - 60)), (min(255, r + 60), min(255, g + 60), min(255, b + 60))))
+    where = {name: box(mask(shown, [max(0, v - 60) for v in c], [min(255, v + 60) for v in c])) for name, c in SQUARES.items()}
+    for name, found in where.items():
         if found is None:
             wrong.append(f"{name} is not there")
             continue
@@ -110,7 +110,9 @@ def look(shown, hidden):
         side = max(x1 - x0, y1 - y0)
         ink = letters(hidden, x0, y0, x1, y1)
         part = lambda y, a, b, ink=ink: ink[y * W + max(0, a):y * W + min(W, b)]
-        if min(x1 - x0, y1 - y0) < side * 0.85 - 2:
+        # one in the next line may be drawn over the edge of this one
+        met = any(o and o != found and o[0] <= x1 and x0 <= o[2] and o[1] <= y1 and y0 <= o[3] for o in where.values())
+        if min(x1 - x0, y1 - y0) < side * 0.85 - 2 and not met:
             wrong.append(f"{name} is cut off: {found}")
         under = sum(part(y, x0 + 2, x1 - 2).count(1) for y in range(y0 + 2, y1 - 2))
         if under > side * side * 0.015:
@@ -124,9 +126,16 @@ def look(shown, hidden):
             wrong.append(f"no letter is near {name}: {beside} px away")
         if len(beside) == 2 and max(beside) > side * 1.3:
             wrong.append(f"{name} is off its gap: {beside[0]} px on one side, {beside[1]} on the other")
-        # the middle and the height of the letters around it
-        run = [y for y in range(max(0, y0 - side // 2), min(H, y1 + side // 2)) if part(y, x0 - 2 * side, x0).count(1) + part(y, x1, x1 + 2 * side).count(1) > 1]  # not the edge of a box
-        run = [y for y in run if y0 - side * 0.35 <= y <= y1 + side * 0.35]
+        # the middle and the height of the letters around it: the rows with ink from its middle on, no upright bar
+        # and no edge of a box
+        near = range(max(0, y0 - side // 2), min(H, y1 + side // 2))
+        columns = [x for x in (*range(max(0, x0 - 2 * side), x0), *range(x1, min(W, x1 + 2 * side))) if sum(ink[y * W + x] for y in near) < side * 1.5]
+        inked = {y for y in near if sum(ink[y * W + x] for x in columns) > 1}
+        run = [y for y in range((y0 + y1) // 2, near.stop)]
+        run = run[:next((i for i, y in enumerate(run) if y not in inked and y > y0 + side * 0.65), len(run))]
+        up = list(range((y0 + y1) // 2, near.start - 1, -1))
+        up = up[:next((i for i, y in enumerate(up) if y not in inked and y < y0 + side * 0.35), len(up))]
+        run = sorted(inked.intersection(run + up))
         if run:
             tall, off = run[-1] + 1 - run[0], (run[0] + run[-1] + 1 - y0 - y1) / 2
             if abs(off) > side * 0.38:

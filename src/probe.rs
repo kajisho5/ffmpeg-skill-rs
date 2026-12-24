@@ -50,7 +50,7 @@ pub fn track_layouts(streams: &Value) -> String {
 
 /// ffprobe's words for a picture stored as two fields. "progressive", "unknown" and none at all
 /// are whole frames as far as the file says.
-pub const INTERLACED_ORDERS: [&str; 4] = ["tt", "bb", "tb", "bt"];
+const INTERLACED_ORDERS: [&str; 4] = ["tt", "bb", "tb", "bt"];
 
 /// What is said of a file marked interlaced: by the tool asked about the file itself and, for every
 /// other tool, by the runner when a command encodes its picture.
@@ -61,12 +61,15 @@ pub fn interlaced_advice(path: &str) -> String {
     )
 }
 
+/// Whether a probed picture is marked interlaced.
+pub fn interlaced(video: &Value) -> bool {
+    let order = video["field_order"].as_str();
+    order.is_some_and(|f| INTERLACED_ORDERS.contains(&f))
+}
+
 /// probe(..., advise_deinterlace=True): the file is what was asked about, so it is said here.
 pub fn advise_if_interlaced(path: &str, meta: &Value) {
-    if meta["video"]["field_order"]
-        .as_str()
-        .is_some_and(|f| INTERLACED_ORDERS.contains(&f))
-    {
+    if interlaced(&meta["video"]) {
         let real = realpath(path);
         st().interlaced_inputs.retain(|(p, _)| *p != real);
         note(interlaced_advice(path));
@@ -887,11 +890,7 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         {
             s.source_timecode = Some((tc.to_string(), duration));
         }
-        if out["video"]["field_order"]
-            .as_str()
-            .is_some_and(|f| INTERLACED_ORDERS.contains(&f))
-            && !s.interlaced_inputs.iter().any(|(p, _)| *p == real)
-        {
+        if interlaced(&out["video"]) && !s.interlaced_inputs.iter().any(|(p, _)| *p == real) {
             s.interlaced_inputs
                 .push((real.clone(), interlaced_advice(path)));
         }

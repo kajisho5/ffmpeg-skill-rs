@@ -2388,6 +2388,15 @@ fn note_interlaced_sources(cmd: &[String]) {
 /// --dry-run, written beside an existing output, retried at an even size. `check`: a failure ends
 /// the run; otherwise it is returned.
 pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
+    run_told(cmd, check, true)
+}
+
+/// The same for a command that only measures: recorded, not echoed, and its failure returned.
+pub fn run_ffmpeg_quiet(cmd: Vec<String>) -> Output {
+    run_told(cmd, false, false)
+}
+
+fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
     refuse_url_media(&cmd);
     let cmd = guard_input_names(cmd);
     let cmd = crate::stage::stage_command(pin_aac_coder(fold_matrix(cmd)));
@@ -2405,7 +2414,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
         s.commands.push(line.clone());
         s.dry_run
     };
-    if !matches!(crate::args::tool().split(' ').next(), Some("make" | "edit")) {
+    if echo && !matches!(crate::args::tool().split(' ').next(), Some("make" | "edit")) {
         info(&format!(
             "{}{line}",
             if dry { "[dry-run] $ " } else { "$ " }

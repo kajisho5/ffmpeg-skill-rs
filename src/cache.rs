@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 /// Answers nobody asked for again in this long are thrown away.
 const KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 /// Bumped when a model or a rule changes what an answer means.
-const EDITION: u32 = 1;
+const EDITION: u32 = 2;
 
 pub struct Cache {
     folder: Option<PathBuf>,

@@ -12,21 +12,23 @@
 //!
 //! --word-segments cuts by the number of a word in a transcript (--words), its start measured in the
 //! sound with --onset-search; --snap beats moves every in and out point to the nearest beat of the music
-//! that something in the sound supports (beats.rs).
+//! that something in the sound supports (beats.rs); --smart encodes only the broken groups of pictures at
+//! each cut point (smart.rs); --audition writes a small clip of each join, cut from the written cut.
 //!
-//! Not ported yet (refused, exit 2): --smart, --audition, --plan, --hw, and the environment variables
-//! listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
+//! runner::refuse_env.
 
 use crate::analysis::{
-    decode_pcm_mono, dry_run_input_pending, refuse_still, rms_envelope, sound_clock,
+    decode_pcm_mono, dry_run_input_pending, guard_sidecar, refuse_still, rms_envelope, sound_clock,
 };
 use crate::args::{
     Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread, usage_error,
 };
+use crate::audition::{self, Audition, write_auditions};
 use crate::beats;
 use crate::cutting::{
     self as c, COPY_AUDIO_SLACK, COPY_DRIFT_WARN, EDIT_LIST_EXTS, Landing, Plan, TS_EXTS,
-    is_audio_output, num,
+    is_audio_output, num, os_path_join,
 };
 use crate::decision::{
     PAD_SOUND_FROM_ZERO, X264_PRESETS, audio_codec_for, default_output, delivered_rate, fmt_secs,
@@ -34,16 +36,17 @@ use crate::decision::{
 };
 use crate::emit::emit;
 use crate::probe::{Role, probe};
-use crate::py::{g, py_str};
+use crate::py::{g, py_str, repr};
 use crate::pyjson::{JsonError, parse_written};
 use crate::round_to;
 use crate::runner::{
-    classify_ffmpeg_failure, declare_time_map, ext_of, fail_if_classified, ffmpeg_base,
-    make_temp_dir, place_output_move, refuse_env, refuse_output_is_input, refuse_unwritten_output,
-    remove_temp_dir, run_ffmpeg, sibling_temp, subtitle_codec_for, subtitle_container_holds,
-    with_mapped_chapters,
+    check_existing_output, classify_ffmpeg_failure, declare_time_map, ext_of, fail_if_classified,
+    ffmpeg_base, make_temp_dir, place_output_move, refuse_env, refuse_output_is_input,
+    refuse_unwritten_output, remove_temp_dir, run_ffmpeg, sibling_temp, subtitle_codec_for,
+    subtitle_container_holds, with_mapped_chapters,
 };
-use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, st, warn};
+use crate::smart::{self, Fallback};
+use crate::state::{DieOpts, die, die_hint, die_with, info, record_fallback, refuse, st, warn};
 use crate::words;
 use serde_json::{Map, Value, json};
 
@@ -971,6 +974,121 @@ fn snap_segments(
            "unchanged": moved.len() - gone, "source": named.as_deref().unwrap_or("measured")})
 }
 
+struct SmartJob<'a> {
+    input: &'a str,
+    segments: &'a [(f64, f64)],
+    output: &'a str,
+    ext: &'a str,
+    meta: &'a Value,
+    crf: i64,
+    preset: &'a str,
+    forced: &'a [String],
+    hold_needed: bool,
+    total: f64,
+}
+
+/// run_smart(): the keyframe-aware cut, written beside the output and moved into place once checked; or
+/// why the whole cut has to be encoded.
+fn run_smart(j: &SmartJob) -> Result<Map<String, Value>, Fallback> {
+    let no = |reason: &str, code| {
+        Err(Fallback {
+            reason: reason.into(),
+            code,
+        })
+    };
+    // an existing output is refused before the parts are made, not at the end
+    check_existing_output(&[j.output.to_string()]);
+    if !truthy(&j.meta["video"]) || is_audio_output(j.output) {
+        return no(
+            "the cut has no picture to copy (an audio output or an audio-only source)",
+            "no_video",
+        );
+    }
+    if dry_run_input_pending(j.input) {
+        return no(
+            "the input does not exist yet, so its keyframes cannot be read",
+            "pending_input",
+        );
+    }
+    for why in j.forced {
+        match why.as_str() {
+            "vfr" | "vfr_inconclusive" => {
+                return no(
+                    "the source's frame timing is variable or could not be measured; a copy of it cannot be placed frame-accurately",
+                    "vfr",
+                );
+            }
+            "codec" => {
+                return no(
+                    "--codec asks for another codec, so nothing can be copied",
+                    "codec",
+                );
+            }
+            _ => {}
+        }
+    }
+    if j.hold_needed {
+        return no(
+            "a segment runs past the end of the video, and only a re-encode can hold its last frame",
+            "hold",
+        );
+    }
+    if truthy(&j.meta["audio"]) && j.segments.len() > c::JOIN_CHUNK {
+        return no(
+            &format!(
+                "{} segments with sound: the smart join takes at most {}, the full re-encode joins them in chunks",
+                j.segments.len(),
+                c::JOIN_CHUNK
+            ),
+            "segments",
+        );
+    }
+    let params = smart::params(j.input);
+    if let Some(why) = smart::ineligible(params.as_ref(), j.meta, j.ext) {
+        return Err(why);
+    }
+    let total = Some(j.total).filter(|t| *t != 0.0);
+    let packets = c::video_packets(j.input, Some(j.segments), 0.5, total);
+    let Some(packets) = packets.filter(|p| !p.list.is_empty()) else {
+        return no("the source's video packets could not be read", "packets");
+    };
+    let dry = st().dry_run;
+    let tmp = make_temp_dir("ffskill_cut_");
+    let dst = match dry {
+        true => j.output.to_string(),
+        false => sibling_temp(j.output, "smart"),
+    };
+    if !dry {
+        st().temp_files.push(dst.clone());
+    }
+    let done = smart::cut(&smart::Job {
+        src: j.input,
+        segments: j.segments,
+        dst: &dst,
+        meta: j.meta,
+        params: params.as_ref().unwrap(),
+        packets: &packets,
+        crf: j.crf,
+        preset: j.preset,
+        tmp: &tmp,
+        vend: c::video_end(j.input, j.meta),
+        declick: c::g().declick,
+    });
+    if !dry {
+        if done.is_ok() {
+            place_output_move(&dst, j.output);
+        }
+        // `dst` is the file beside the output here, and gone when it was moved
+        let _ = std::fs::remove_file(&dst);
+        st().temp_files.retain(|x| *x != dst);
+    }
+    remove_temp_dir(&tmp);
+    if done.is_ok() && (truthy(&j.meta["subtitle_streams"]) || truthy(&j.meta["data_streams"])) {
+        c::g().dropped.push(j.output.to_string());
+    }
+    done
+}
+
 pub fn main() {
     refuse_env(TOOL);
     let opts = options();
@@ -1250,11 +1368,41 @@ pub fn main() {
         let e = ext_of(&output).to_lowercase();
         if e.is_empty() { ".mp4".to_string() } else { e }
     };
-    if a.float("audition_seconds").is_some() && s("audition").is_none() {
+    if a.float("audition_seconds").is_some() && !nonempty(&s("audition")) {
         die("--audition-seconds sizes the --audition clips: pass --audition DIR as well");
     }
-    if s("audition").is_some() {
-        not_ported(TOOL, "--audition");
+    let adir = s("audition").filter(|d| !d.is_empty());
+    let mut clips: Vec<String> = vec![];
+    if let Some(dir) = &adir {
+        if segments.len() < 2 {
+            die(
+                "--audition writes a clip of each join, and one range has none: keep two or more with --segments, --remove or --word-segments",
+            );
+        }
+        if !std::path::Path::new(dir).is_dir() {
+            refuse(
+                "input",
+                "output_dir_missing",
+                format!(
+                    "--audition {} is not an existing directory; create it first (this tool never creates directories)",
+                    repr(dir)
+                ),
+                None,
+                json!({"output": dir, "directory": dir}),
+            );
+        }
+        let ext = match truthy(&video) && !is_audio_output(&output) {
+            true => ".mp4",
+            false => ".m4a",
+        };
+        clips = (0..segments.len() - 1)
+            .map(|k| os_path_join(dir, &format!("cut_{k:03}{ext}")))
+            .collect();
+        let from: Vec<&str> = others.iter().map(String::as_str).collect();
+        guard_sidecar(&os_path_join(dir, "index.json"), &from, &[&output]);
+        for clip in &clips {
+            guard_sidecar(clip, &from, &[&output]);
+        }
     }
     let mut join_notes: Vec<String> = remove_notes.clone();
     let mut hold_needed = false;
@@ -1389,9 +1537,40 @@ pub fn main() {
         declick_ms / 1000.0
     };
     c::g().declick = declick;
+    let mut smart_doc: Option<Map<String, Value>> = None;
     if a.flag("smart") {
-        not_ported(TOOL, "--smart");
+        let job = SmartJob {
+            input: &input,
+            segments: &segments,
+            output: &output,
+            ext: &ext,
+            meta: &meta,
+            crf,
+            preset: &preset,
+            forced: &forced,
+            hold_needed,
+            total,
+        };
+        smart_doc = Some(match run_smart(&job) {
+            Ok(doc) => doc,
+            Err(f) => {
+                record_fallback(
+                    &format!("--smart: {}; re-encoding the whole cut instead", f.reason),
+                    "smart_fallback",
+                    vec![("reason_code", json!(f.code))],
+                );
+                join_notes.push(format!(
+                    "--smart fell back to a full re-encode: {}",
+                    f.reason
+                ));
+                accurate = true;
+                forced.push("smart_fallback".into());
+                let doc = json!({"applied": false, "reason": f.reason, "reason_code": f.code});
+                doc.as_object().cloned().unwrap_or_default()
+            }
+        });
     }
+    let applied = smart_doc.as_ref().filter(|d| d["applied"] == true);
 
     let cf = Cfg {
         src: &input,
@@ -1406,7 +1585,18 @@ pub fn main() {
     let mut plans: Option<Vec<Plan>> = None;
     let mut packets: Option<c::Packets> = None;
     let dry = st().dry_run;
-    if segments.len() == 1 {
+    if let Some(doc) = applied {
+        let again = doc["reencoded_frames"] != 0 || truthy(&meta["audio"]);
+        let reasons = if again {
+            vec!["smart".to_string()]
+        } else {
+            vec![]
+        };
+        outcomes = segments
+            .iter()
+            .map(|_| outcome(&meta, &output, again, reasons.clone()))
+            .collect();
+    } else if segments.len() == 1 {
         outcomes.push(cut_one(
             &cf,
             segments[0].0,
@@ -1419,7 +1609,7 @@ pub fn main() {
         ));
     } else if hold_needed || accurate {
         let tmp = make_temp_dir("ffskill_cut_");
-        c::join_from_source(&input, &segments, &output, &meta, crf, &preset, &tmp);
+        c::join_from_source(&input, &segments, &output, &meta, crf, &preset, &tmp, None);
         remove_temp_dir(&tmp);
         join_reencoded = hold_needed;
         outcomes = segments
@@ -1649,7 +1839,7 @@ pub fn main() {
             }
         }
         if !compatible {
-            c::join_from_source(&input, &segments, &output, &meta, crf, &preset, &tmp);
+            c::join_from_source(&input, &segments, &output, &meta, crf, &preset, &tmp, None);
             join_reencoded = true;
             outcomes = outcomes
                 .iter()
@@ -1706,7 +1896,9 @@ pub fn main() {
         Some(gv) if !dry => Some(round_to((gv - expected) * 1000.0, 3)),
         _ => None,
     };
-    let mode = if !reencoded {
+    let mode = if applied.is_some() {
+        "smart"
+    } else if !reencoded {
         "copy"
     } else if accurate {
         "accurate"
@@ -1718,7 +1910,7 @@ pub fn main() {
     for o in &outcomes {
         notes.extend(o.notes.iter().cloned());
     }
-    let mut verification: Vec<Value> = vec![];
+    let mut verification: Vec<Value> = applied.map(smart::steps).unwrap_or_default();
     if !dry && mode == "copy" && requested.len() > 1 {
         let mut tol = if tolerance >= 0.0 {
             expected.min(tolerance)
@@ -1862,8 +2054,82 @@ pub fn main() {
             ],
         );
     }
+    let mut auditioned = Value::Null;
+    if let Some(dir) = &adir {
+        let spans = land.as_ref().map_or(&segments, |l| &l.0);
+        let seconds = a.float("audition_seconds").filter(|s| *s != 0.0);
+        let seconds = seconds.unwrap_or(2.0);
+        let picture = clips[0].ends_with(".mp4");
+        let rate = match picture && !truthy(&video["variable_frame_rate_suspected"]) {
+            true => frame_rate(&meta),
+            false => 0.0,
+        };
+        let shown = if truthy(&result["video"]) {
+            &result["video"]
+        } else {
+            &video
+        };
+        let height = shown["height"].as_i64().unwrap_or(0);
+        let height = Some(audition::HEIGHT.min(height) / 2 * 2).filter(|h| picture && *h != 0);
+        let index = os_path_join(dir, "index.json");
+        let mut doc = Map::new();
+        for (k, v) in [
+            ("dir", json!(dir)),
+            ("index", json!(index)),
+            ("seconds", json!(seconds)),
+            ("path", json!(mode)),
+            ("made_from", json!(output)),
+            ("height", json!(height)),
+            ("count", json!(clips.len())),
+        ] {
+            doc.insert(k.into(), v);
+        }
+        let mut at = 0.0;
+        let mut cuts: Vec<Audition> = vec![];
+        for (k, clip) in clips.iter().enumerate() {
+            let ((a0, b0), (a1, b1)) = (spans[k], spans[k + 1]);
+            at += b0 - a0;
+            let [lead, tail] = [b0 - a0, b1 - a1].map(|long| {
+                let long = seconds.min(long);
+                match rate != 0.0 {
+                    true => (long * rate + 1e-6).floor() / rate,
+                    false => long,
+                }
+            });
+            let entry = json!({"cut_index": k, "source_out": round_to(b0, 3), "source_in": round_to(a1, 3),
+                "output_t": round_to(at, 3), "clip": clip, "clip_source": [[at - lead, at + tail]],
+                "join_at": round_to(lead, 3), "duration": null, "audio": null});
+            cuts.push(Audition {
+                entry: entry.as_object().cloned().unwrap_or_default(),
+                source: vec![(at - lead, at + tail)],
+            });
+        }
+        let mut commands = None;
+        if !dry {
+            let first = st().commands.len();
+            let mut index_doc = Map::new();
+            index_doc.insert("source".into(), json!(output));
+            index_doc.extend(
+                doc.iter()
+                    .filter(|(k, _)| *k != "index")
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+            // what is heard at a join is the cut's own sound
+            c::g().declick = 0.0;
+            write_auditions(&output, &mut cuts, &index, &result, height, &index_doc);
+            commands = Some(st().commands.split_off(first));
+        }
+        let entries: Vec<Value> = cuts.into_iter().map(|c| Value::Object(c.entry)).collect();
+        doc.insert("cuts".into(), json!(entries));
+        if let Some(commands) = commands {
+            doc.insert("commands".into(), json!(commands));
+        }
+        auditioned = Value::Object(doc);
+    }
     // possible_reencode_reason
-    let possible: Vec<String> = if !dry || mode != "copy" {
+    let possible: Vec<String> = if dry && mode == "smart" {
+        strs(&["smart_fallback"])
+    } else if !dry || mode != "copy" {
         vec![]
     } else {
         let mut p = strs(&["copy_failed", "stream_lost"]);
@@ -1875,7 +2141,9 @@ pub fn main() {
         }
         p
     };
-    if !possible.is_empty() {
+    if mode == "smart" && !possible.is_empty() {
+        notes.push("planned as a smart cut: a real run checks the written cut against the source and re-encodes the whole cut instead (mode accurate, reencode_reason smart_fallback) when a check fails".into());
+    } else if !possible.is_empty() {
         let mut why = format!(
             "planned as a stream copy: a real run may re-encode it instead (mode hybrid, reencode_reason {})",
             possible.join(", ")
@@ -2148,7 +2416,10 @@ pub fn main() {
         ("segment_end_snap_seconds".into(), end_snaps),
         (
             "declick_ms".into(),
-            if segments.len() > 1 && truthy(&meta["audio"]) && (join_reencoded || accurate) {
+            if segments.len() > 1
+                && truthy(&meta["audio"])
+                && (join_reencoded || accurate || mode == "smart")
+            {
                 json!(declick * 1000.0)
             } else {
                 Value::Null
@@ -2169,7 +2440,10 @@ pub fn main() {
     ));
     extra.push(("lossless_alternative".into(), lossless_alternative));
     extra.push(("snap".into(), snap_result));
+    if let Some(doc) = smart_doc {
+        extra.push(("smart".into(), Value::Object(doc)));
+    }
     extra.push(("verification".into(), json!(verification)));
-    extra.push(("audition".into(), Value::Null));
+    extra.push(("audition".into(), auditioned));
     emit(&output, extra);
 }

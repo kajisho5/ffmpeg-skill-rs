@@ -29,6 +29,8 @@ pub struct State {
     /// seconds per ffmpeg run, 0 = none
     pub timeout: f64,
     pub codec: Option<String>,
+    /// The line with an alpha plane this run writes (`--keep-alpha`, `--transparent`).
+    pub alpha_line: Option<&'static crate::alpha::Line>,
     /// --no-hw: the CPU encoders were asked for
     pub no_hw: bool,
     pub commands: Vec<String>,
@@ -105,6 +107,7 @@ impl Default for State {
             overwrite: false,
             timeout: env_timeout().0,
             codec: None,
+            alpha_line: None,
             no_hw: false,
             commands: vec![],
             notes: vec![],

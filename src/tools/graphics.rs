@@ -10,9 +10,10 @@
 //! at each line break) writes the same layout as an ASS file drawn by the ass filter; an emoji with
 //! a picture in --emoji-assets leaves a gap there, and the picture is laid over it.
 //!
-//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, and the environment variables
+//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables
 //! listed in runner::refuse_env.
 
+use crate::alpha::{self, Done};
 use crate::analysis::{
     display_size, guard_sidecar, input_length, square_pixels, square_pixels_note,
 };
@@ -28,15 +29,14 @@ use crate::color::{drawn_chain_full, draws_chroma, rgb_chain_to_bt709};
 use crate::cuetimes::ws;
 use crate::decision::source_rate;
 use crate::decision::{
-    X264_PRESETS, cfr_args, cfr_at_input, default_output, escape_filter_path, fmt_secs,
-    overlay_format, time_arg, truthy, video_args, windowed_overlay_x, with_cfr,
+    X264_PRESETS, cfr_args, cfr_at_input, default_output, default_output_ext, escape_filter_path,
+    fmt_secs, overlay_format, time_arg, truthy, video_args, windowed_overlay_x, with_cfr,
 };
 use crate::emit::emit;
 use crate::emoji::{self, Held, Onto, Pictures, Script, Support};
 use crate::fonts::{Asked, language_name, script_font_for_text};
 use crate::layers::{
-    alpha_report, kept_audio_args, layer_base_chain, measure_placement, safe_margins_px,
-    source_alpha, window_expr_checked,
+    kept_audio_args, layer_base_chain, measure_placement, safe_margins_px, window_expr_checked,
 };
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use crate::probe::{Role, probe};
@@ -582,9 +582,6 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     let crf = a.int("crf").unwrap_or(18) as i64;
     let preset = a.str("preset").unwrap();
     let template = a.str("template").unwrap();
-    if a.flag("keep_alpha") {
-        not_ported(TOOL, "--keep-alpha");
-    }
     let text_render = a.str("text_render").unwrap();
     let on = |names: &[&str]| -> (bool, String) {
         (
@@ -747,14 +744,9 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     if !truthy(&meta["video"]) {
         die("input has no video stream");
     }
-    if a.str("alpha_codec").is_some() || a.str("alpha_mode").is_some() {
-        die_with(
-            "input",
-            "--alpha-codec and --alpha-mode apply with --keep-alpha",
-            DieOpts::default(),
-        );
-    }
-    let src_alpha = source_alpha(&meta, &input);
+    let given = a.str("output").filter(|o| !o.is_empty());
+    let line = alpha::line(a, "--keep-alpha", given.as_deref());
+    let src_alpha = alpha::of_source(line.is_some(), &meta, &input);
     let audio_stream = a.int("audio_stream").unwrap_or(0);
     let n_audio = meta["audio_streams"].as_array().map(Vec::len).unwrap_or(0) as i128;
     if n_audio > 0 && !(0..n_audio).contains(&audio_stream) {
@@ -829,7 +821,6 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     let mut boxes: Vec<Boxed> = vec![];
     let mut layers: Vec<(String, String)> = vec![];
     let mut converted: Vec<String> = vec![];
-    let alpha_codec = false;
 
     let layer_at = |x: &str, y: i64, enable: &str| -> String {
         let window = enable["enable=".len()..].trim_matches('\'');
@@ -846,7 +837,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
                      left: i64,
                      top: i64|
      -> String {
-        let conv = if alpha_codec || draws_chroma(&[colour], &meta) {
+        let conv = if line.is_some() || draws_chroma(&[colour], &meta) {
             rgb_chain_to_bt709(&meta, "yuva420p")
         } else {
             String::new()
@@ -1327,7 +1318,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
                 "{}[pb]",
                 layer_src(&mut converted, &primary, 1.0, w, bh, 0, 0)
             ));
-            if draws_chroma(&[&bg], &meta) || alpha_codec || !overlay_format(&meta).is_empty() {
+            if draws_chroma(&[&bg], &meta) || line.is_some() || !overlay_format(&meta).is_empty() {
                 fc.push(format!(
                     "{}[pbg]",
                     layer_src(&mut converted, &bg, 0.5, w, bh, 0, (h - bh).rem_euclid(2))
@@ -1582,7 +1573,10 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     let output = a
         .str("output")
         .filter(|o| !o.is_empty())
-        .unwrap_or_else(|| default_output(&input, "gfx"));
+        .unwrap_or_else(|| match line {
+            Some(l) => default_output_ext(&input, "gfx", l.default_ext()),
+            None => default_output(&input, "gfx"),
+        });
     let guarded: Vec<String> = [brand_path.clone(), font_file.clone()]
         .into_iter()
         .flatten()
@@ -1654,7 +1648,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         ass_path = Some(path);
     }
 
-    let as_layers = alpha_codec
+    let as_layers = line.is_some()
         || !overlay_format(&meta).is_empty()
         || boxes.iter().any(|b| draws_chroma(&[&b.colour], &meta));
     let mut drawboxes = vec![];
@@ -1744,12 +1738,31 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         n.extend(fc.iter().map(|c| c.replace("[0:v]", "[gsq]")));
         fc = n;
     }
-    let of = overlay_format(&meta);
+    // drawn on an alpha plane at 4:4:4, and otherwise as deep as the picture is
+    let of = match line {
+        Some(_) => ":format=yuv444".to_string(),
+        None => overlay_format(&meta),
+    };
     if !of.is_empty() {
         fc = fc
             .iter()
             .map(|c| c.replace(":eof_action=pass", &format!(":eof_action=pass{of}")))
             .collect();
+    }
+    let mut finish = String::new();
+    let mut square = square;
+    if let Some(l) = line {
+        let first = alpha::source_format(&meta);
+        if !fc.is_empty() {
+            let mut n = vec![format!("[0:v]{first}[ka0]")];
+            n.extend(fc.iter().map(|c| c.replace("[0:v]", "[ka0]")));
+            fc = n;
+        }
+        square = match square.is_empty() {
+            true => first,
+            false => format!("{first},{square}"),
+        };
+        finish = alpha::finish_chain(l, a.str("alpha_mode").as_deref(), &meta, false);
     }
 
     let layers = emoji::laid(
@@ -1762,6 +1775,9 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         },
     );
     let mut cmd = ffmpeg_base();
+    if line.is_some() {
+        cmd.extend(alpha::decoder_args(&meta, &input));
+    }
     cmd.extend(["-i".into(), input.clone()]);
     let mut last = "vtxt";
     if let Some(path) = &ass_path {
@@ -1780,6 +1796,9 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         let mut vf = format!("ass=filename={}", escape_filter_path(path));
         if let Some(d) = &ass_fonts_dir {
             vf.push_str(&format!(":fontsdir={}", escape_filter_path(d)));
+        }
+        if line.is_some() {
+            vf.push_str(":alpha=1");
         }
         let mut colours: Vec<&str> = vec![];
         for el in &elements {
@@ -1815,6 +1834,10 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             chains.extend(laid);
             last = "vfinal";
         }
+        if !finish.is_empty() {
+            chains.push(format!("[{last}]{finish}[ka_v]"));
+            last = "ka_v";
+        }
         cmd.extend([
             "-filter_complex".into(),
             cfr_at_input(&chains.join(";"), &meta, None, "[0:v]", None),
@@ -1824,19 +1847,30 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             format!("0:a:{audio_stream}?"),
         ]);
     } else if !fc.is_empty() {
+        let mut out = "[vout]";
+        if !finish.is_empty() {
+            fc.push(format!("[vout]{finish}[ka_v]"));
+            out = "[ka_v]";
+        }
         cmd.extend([
             "-filter_complex".into(),
             cfr_at_input(&fc.join(";"), &meta, None, "[0:v]", None),
             "-map".into(),
-            "[vout]".into(),
+            out.into(),
             "-map".into(),
             format!("0:a:{audio_stream}?"),
         ]);
     } else {
-        let vf = if square.is_empty() {
-            text.clone()
-        } else {
-            format!("{square},{text}")
+        let mut parts = vec![&square, &text, &finish];
+        parts.retain(|p| !p.is_empty());
+        let vf = match (square.is_empty(), finish.is_empty()) {
+            (_, false) => parts
+                .iter()
+                .map(|p| p.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            (true, _) => text.clone(),
+            _ => format!("{square},{text}"),
         };
         cmd.extend([
             "-vf".into(),
@@ -1847,12 +1881,18 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             format!("0:a:{audio_stream}?"),
         ]);
     }
-    cmd.extend(video_args(&meta, crf, &preset));
+    match line {
+        Some(l) => {
+            cmd.extend(l.video_args());
+            cmd.extend(alpha::tag_args(&meta));
+        }
+        None => cmd.extend(video_args(&meta, crf, &preset)),
+    }
     cmd.extend(cfr_args(&meta, None));
-    if truthy(&meta["audio"]) {
-        cmd.extend(kept_audio_args(&meta, &output, audio_stream));
-    } else {
-        cmd.push("-an".into());
+    match line {
+        _ if !truthy(&meta["audio"]) => cmd.push("-an".into()),
+        Some(l) => cmd.extend(l.audio_args()),
+        None => cmd.extend(kept_audio_args(&meta, &output, audio_stream)),
     }
     let dropped = run_keeping_subtitles(cmd.clone(), &output);
     let r = probe(&output, Role::Output);
@@ -1904,7 +1944,16 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             measure_placement(&cmd, &meta, &r["video"], &times),
         ));
     }
-    alpha_report(a.flag("drop_alpha"), &src_alpha, &output, &mut extra);
+    // what is drawn adds to the alpha
+    let mode = a.str("alpha_mode");
+    let done = Done {
+        line,
+        mode: mode.as_deref(),
+        dropped: a.flag("drop_alpha"),
+        composite: true,
+        ..Default::default()
+    };
+    alpha::report(&done, src_alpha.as_ref(), &output, &mut extra);
     let _ = py_str;
     emit(&output, extra);
 }

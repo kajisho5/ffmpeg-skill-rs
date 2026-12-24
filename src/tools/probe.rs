@@ -146,6 +146,9 @@ fn compact_line(r: &Value) -> String {
         if v["variable_frame_rate_suspected"] == true {
             line += " (VFR?)";
         }
+        if crate::probe::interlaced(v) {
+            line += " (interlaced)";
+        }
         if v["bt2020_or_hdr"] == true {
             line += &format!(" [{}]", s(&v["hdr_format"]));
         }

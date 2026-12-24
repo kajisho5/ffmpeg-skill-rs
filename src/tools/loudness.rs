@@ -7,8 +7,10 @@
 //! writes one file per target.
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
-//! Not ported yet (refused, exit 2): --bands and --stereo-width (the level per band and the stereo
-//! width), --plan, and the environment variables listed in runner::refuse_env.
+//! With --measure-only, --bands gives the level per band and --stereo-width how wide it is (bands.rs).
+//!
+//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
+//! runner::refuse_env.
 
 use crate::analysis::{dry_run_input_pending, loudnorm_pass, own_length, py_strip, sound_clock};
 use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_opts};
@@ -24,7 +26,7 @@ use crate::runner::{
     classify_ffmpeg_failure, ext_of, ffmpeg_base, probed_maps, refuse_env, refuse_unwritten_output,
     run_ffmpeg, run_keeping_subtitles,
 };
-use crate::state::{DieOpts, die, die_with, info, not_ported, note, parse_py_float, refuse, st};
+use crate::state::{DieOpts, die, die_with, info, note, parse_py_float, refuse, st};
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "loudness";
@@ -621,10 +623,15 @@ fn versions(args: &Args, meta: &Value, plan: &[(String, f64, f64)]) {
     }
 }
 
-fn print_measured(measured: Value) {
+fn print_measured(mut measured: Value, more: Vec<(String, Value)>) {
     if st().json {
-        emit_none_with(vec![("measured".into(), measured)], &[]);
+        let mut doc = vec![("measured".to_string(), measured)];
+        doc.extend(more);
+        emit_none_with(doc, &[]);
     } else {
+        if let Some(m) = measured.as_object_mut() {
+            m.extend(more);
+        }
         println!("{}", crate::pretty(&measured));
     }
 }
@@ -718,8 +725,16 @@ pub fn main() {
             g(e)
         ));
     }
-    if asked {
-        not_ported(TOOL, "--bands/--stereo-width");
+    let mut more = vec![];
+    if asked && !dry_run_input_pending(&args.input) {
+        let ask = crate::bands::Ask {
+            grid: bands.as_deref(),
+            stereo: stereo_width,
+            per_channel,
+            start,
+            end,
+        };
+        more = crate::bands::measure(&args.input, &ask, &meta);
     }
     let default_out = default_output(&args.input, "loudnorm");
     let target = output_arg.clone().unwrap_or(default_out.clone());
@@ -747,8 +762,9 @@ pub fn main() {
             py_str(get(&stats, "input_tp"))
         ));
         if measure_only {
-            print_measured(json!({"silent": false, "too_short": true, "input_i": null,
-                                  "input_tp": get(&stats, "input_tp")}));
+            let measured = json!({"silent": false, "too_short": true, "input_i": null,
+                                  "input_tp": get(&stats, "input_tp")});
+            print_measured(measured, more);
             return;
         }
         refuse_too_short(&stats);
@@ -756,7 +772,7 @@ pub fn main() {
     if silent(&stats) {
         info("audio is silent (integrated loudness -inf); nothing to normalise");
         if measure_only {
-            print_measured(json!({"silent": true, "input_i": "-inf"}));
+            print_measured(json!({"silent": true, "input_i": "-inf"}), more);
             return;
         }
         die(
@@ -772,7 +788,7 @@ pub fn main() {
         ));
     }
     if measure_only {
-        print_measured(pick(&stats, &STAT_KEYS));
+        print_measured(pick(&stats, &STAT_KEYS), more);
         return;
     }
     let doc = normalize(&args, &meta, &stats, lufs, tp, &target);

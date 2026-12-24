@@ -63,9 +63,14 @@ PROBE_FIXTURES = [
     ("flv.flv", "-i h264_aac.mp4 -c copy"),
     ("vfr.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -vf \"setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'\" -fps_mode vfr "
                 "-c:v libx264 -preset veryfast"),
+    ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                       "-vf setfield=tff -flags +ilme+ildct"),
+    # codes under 255 in a 10-bit picture: dark, and not a Log one
+    ("dark10.mkv", "-f lavfi -i color=c=0x080808:s=320x240:r=10:d=1 -c:v ffv1 -pix_fmt yuv420p10le"),
 ]
 
 PROBE_CASES = [[f] for f, _ in PROBE_FIXTURES] + [
+    ["interlaced.mp4", "--compact"], ["dark10.mkv", "--analyze", "--json"], ["dark10.mkv", "--analyze", "--compact"],
     ["h264_aac.mp4", "--json"], ["h264_aac.mp4", "tone.wav"], ["h264_aac.mp4", "tone.wav", "still.png", "hdr10.mp4", "sar.mp4", "--compact"],
     ["stream.ts", "flv.flv", "vfr.mkv", "rotated.mp4", "--compact"],
     ["h264_aac.mp4", "--field", "video.fps"], ["h264_aac.mp4", "--field", "nope"], ["h264_aac.mp4", "--field", "format"],
@@ -235,6 +240,13 @@ WRITE_FIXTURES = [
                    "-c:v libvpx-vp9 -pix_fmt yuva420p -deadline realtime -cpu-used 8 -auto-alt-ref 0"),
     ("rgba.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -vf \"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(Y,60),255,0)'\" "
                  "-c:v qtrle -pix_fmt argb"),
+    ("canvas.mov", "-f lavfi -i color=c=black@0:s=320x180:r=10:d=2,format=rgba -c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -alpha_bits 16"),
+    ("canvas709.mov", "-i canvas.mov -c copy -colorspace bt709 -color_primaries bt709 -color_trc bt709"),
+    ("yuva601.mov", "-i alpha.mov -vf scale=out_color_matrix=bt601,format=yuva444p10le -c:v prores_ks -profile:v 4 -alpha_bits 16 "
+                    "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -c:a copy"),
+    ("yuva709.mov", "-i alpha.mov -vf scale=out_color_matrix=bt709,format=yuva444p10le -c:v prores_ks -profile:v 4 -alpha_bits 16 "
+                    "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a copy"),
+    ("vfralpha.mov", "-i alpha.mov -vf \"select='not(eq(n,3))*not(eq(n,4))'\" -fps_mode vfr -c:v qtrle -pix_fmt argb -an"),
     # cut: 5 s with a keyframe every second, with B-frames (frames that reorder), without, an open GOP
     ("gop.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=5 -f lavfi -i sine=f=440:d=5 -c:v libx264 -preset veryfast "
                 "-g 30 -keyint_min 30 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -shortest"),
@@ -1576,6 +1588,22 @@ LOUDNESS_CASES = [
     ("--end before --start", ["@tone.wav", "--measure-only", "--stereo-width", "--start", "1", "--end", "0.5"]),
     ("--start -1", ["@tone.wav", "--measure-only", "--stereo-width", "--start=-1"]),
     ("--bands bogus", ["@tone.wav", "--measure-only", "--bands", "bogus"]),
+    ("--bands octave", ["@stereo.wav", "--measure-only", "--bands", "octave"]),
+    ("--bands third_octave --per-channel", ["@stereo.wav", "--measure-only", "--bands", "third_octave", "--per-channel"]),
+    ("--bands of a hiss", ["@hiss.wav", "--measure-only", "--bands", "octave"]),
+    ("--bands of a video, text", ["@sdr.mp4", "--measure-only", "--bands", "octave", "NOJSON"]),
+    ("--bands of music with a rest", ["@beat.wav", "--measure-only", "--bands", "octave", "--stereo-width"]),
+    ("--bands with a window", ["@beat.wav", "--measure-only", "--bands", "octave", "--start", "2", "--end", "0:05.5"]),
+    ("--bands past the end", ["@tone.wav", "--measure-only", "--bands", "octave", "--start", "9"]),
+    ("--bands, the end past the sound", ["@tone.wav", "--measure-only", "--bands", "octave", "--start", "1", "--end", "90"]),
+    ("--bands of a window shorter than a block", ["@tone.wav", "--measure-only", "--bands", "octave", "--start", "1", "--end", "1.02"]),
+    ("--bands of silence", ["@silence.wav", "--measure-only", "--bands", "octave", "--stereo-width"]),
+    ("--bands of a short sound", ["@shorttone.wav", "--measure-only", "--bands", "octave"]),
+    ("--bands of a missing input, a dry run", ["MISSING.mp4", "--measure-only", "--bands", "octave", "--dry-run"]),
+    ("--stereo-width", ["@stereo.wav", "--measure-only", "--stereo-width"]),
+    ("--stereo-width of one channel", ["@tone.wav", "--measure-only", "--stereo-width"]),
+    ("--stereo-width of six channels", ["@surround.wav", "--measure-only", "--stereo-width"]),
+    ("--stereo-width --per-channel", ["@stereo.wav", "--measure-only", "--stereo-width", "--per-channel"]),
     ("a WMA output", ["@tone.wav", "-o", "OUT.wma"]),
     ("a WMA output, --measure-only", ["@tone.wav", "-o", "OUT.wma", "--measure-only"]),
     ("--codec (not an option here)", ["@tone.wav", "-o", "OUT.wav", "--codec", "h264"]),
@@ -2104,6 +2132,38 @@ CUT_CASES = [
     ("--remove leaving sound only", ["@longsound.mp4", "-o", "OUT.mp4", "--remove", "0-1"]),
     ("--remove, a dry run", _CG + ["--remove", "1-2", "--dry-run"]),
     ("--smart with --accurate", _CG + ["--start", "1", "--end", "2", "--smart", "--accurate"]),
+    ("--smart", _CG + ["--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart, no frames reordered", ["@gopnob.mp4", "-o", "OUT.mp4", "--start", "0.7", "--end", "4.1", "--smart"]),
+    ("--smart from keyframe to keyframe", _CG + ["--start", "1", "--end", "3", "--smart"]),
+    ("--smart to the end", _CG + ["--start", "2.3", "--smart"]),
+    ("--smart inside one group", _CG + ["--start", "1.2", "--end", "1.6", "--smart"]),
+    ("--smart --segments", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--smart"]),
+    ("--smart --segments, no fade", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--smart", "--no-declick"]),
+    ("--smart --remove", _CG + ["--remove", "1.3-2.6", "--smart"]),
+    ("--smart into .mkv", ["@gop.mkv", "-o", "OUT.mkv", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart into .mov", ["@gop.mp4", "-o", "OUT.mov", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart of a transport stream", ["@gop.ts", "-o", "OUT.mp4", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart, --quality 28", _CG + ["--start", "1.2", "--end", "3.4", "--smart", "--quality", "28", "--preset", "fast"]),
+    ("--smart, a dry run", _CG + ["--start", "1.2", "--end", "3.4", "--smart", "--dry-run"]),
+    ("--smart of a missing input, a dry run", ["MISSING.mp4", "-o", "OUT.mp4", "--start", "1.2", "--end", "3.4", "--smart", "--dry-run"]),
+    ("--smart, the output exists", ["@gop.mp4", "-o", "EXISTS.mp4", "--start", "1.2", "--end", "3.4", "--smart", "--no-overwrite"]),
+    ("--smart over an output", ["@gop.mp4", "-o", "EXISTS.mp4", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart without the picture", ["@gop.mp4", "-o", "OUT.m4a", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart into .ts", ["@gop.mp4", "-o", "OUT.ts", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart of open groups", ["@opengop.mp4", "-o", "OUT.mp4", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart of ten bits", ["@tenbit.mkv", "-o", "OUT.mkv", "--start", "0.2", "--end", "0.8", "--smart"]),
+    ("--smart of an interlaced picture", ["@interlaced.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "0.8", "--smart"]),
+    ("--smart of a picture with a wandering rate", ["@vfr.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "1.5", "--smart"]),
+    ("--smart with --codec", _CG + ["--start", "1.2", "--end", "3.4", "--smart", "--codec", "hevc"]),
+    ("--audition", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--audition", "ADIR"]),
+    ("--audition, three parts, --accurate", _CG + ["--segments", "0-1.1,2-2.4,3-5", "--accurate", "--audition", "ADIR", "--audition-seconds", "0.8"]),
+    ("--audition of a copy", _CG + ["--segments", "0-1,2-3", "--audition", "ADIR"]),
+    ("--audition with --smart", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--smart", "--audition", "ADIR"]),
+    ("--audition of a sound file", ["@tone.wav", "-o", "OUT.wav", "--segments", "0-0.7,1.2-1.9", "--audition", "ADIR"]),
+    ("--audition, a dry run", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--audition", "ADIR", "--dry-run"]),
+    ("--audition of one range", _CG + ["--start", "1", "--end", "2", "--audition", "ADIR"]),
+    ("--audition into a missing folder", _CG + ["--segments", "0-1,2-3", "--audition", "nodir"]),
+    ("--audition-seconds alone", _CG + ["--segments", "0-1,2-3", "--audition-seconds", "1"]),
     ("full-width digits", _CG + ["--start", "１", "--end", "２.５"]),
     ("--segments in full-width digits", _CG + ["--segments", "１-２,３-４"]),
     ("--snap beats", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "1.05-2.93,4.4-6.55", "--snap", "beats"]),
@@ -3262,8 +3322,7 @@ AUDIO_CASES = [
 
 # what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
 WRITE_REFUSED = {
-    "background": [["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--transparent"],
-                   ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--hw"]],
+    "background": [["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--hw"]],
     "reverse": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
     "pad": [["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--hw"]],
     "straighten": [["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--hw"]],
@@ -3287,17 +3346,15 @@ WRITE_REFUSED = {
              ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--hw"]],
     "metadata": [["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--plan", "OUT.json"],
                  ["@tone.wav", "-o", "OUT.wma", "--title", "x"]],
-    "loudness": [["@tone.wav", "--measure-only", "--bands", "octave"], ["@tone.wav", "--measure-only", "--stereo-width"],
+    "loudness": [
                  ["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"]],
     "export": [["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw"]],
     "graphics": [["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--plan", "OUT.json"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--hw"],
-                 ["@rgba.png", "-o", "OUT.mov", "--template", "title", "--title", "Hi", "--keep-alpha"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Episode — 12"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--lang", "vi"]],
     "overlay": [["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--plan", "OUT.json"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--hw"],
-                ["@rgba.png", "-o", "OUT.mov", "--text", "Hi", "--keep-alpha"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--text", "\u3053\u3093\u306b\u3061\u306f"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--image", "@still.png", "--position", "1" + "0" * 20 + ",0"]],
     "fit": [["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--hw"],
@@ -3317,8 +3374,7 @@ WRITE_REFUSED = {
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 \u3053\u3093\u306b\u3061\u306f", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Caf\u00e9 \U0001f389", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Xin chao", "--text", "t.txt", "--lang", "vi"]],
-    "cut": [["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--smart"],
-            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--audition", "ADIR"],
+    "cut": [
             ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--plan", "OUT.json"],
             ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--hw"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
@@ -3329,8 +3385,7 @@ WRITE_REFUSED = {
     "waveform": [["@tone.wav", "-o", "OUT.mp4", "--title", "Episode"], ["@tone.wav", "-o", "OUT.mp4", "--srt", "s.srt"],
                  ["@tone.wav", "-o", "OUT.mp4", "--text", "s.srt"], ["@tone.wav", "-o", "OUT.mp4", "--brand", "b.json"],
                  ["@tone.wav", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@tone.wav", "-o", "OUT.mp4", "--hw"]],
-    "color": [["@sdr.mp4", "-o", "OUT.mov", "--correct", "--keep-alpha"], ["@rgba.png", "-o", "OUT.mp4", "--correct"],
-              ["@rgba.png", "-o", "OUT.mp4", "--to-sdr", "--force"], ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--plan", "OUT.json"],
+    "color": [["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--plan", "OUT.json"],
               ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--hw"]],
 }
 
@@ -3395,7 +3450,7 @@ def _normalise(value, d: Path):
         # by the case's own name too: inside a filter, a repr or a file: URL the path is spelt otherwise
         value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
         value = re.sub(r"ffskill-(vis-|titled-)?\d+", r"ffskill-\1<pid>", value)
-        value = re.sub(r"ffskill-join-\d+", "ffskill-join-<pid>", value)
+        value = re.sub(r"ffskill-(join|smart)-\d+", r"ffskill-\1-<pid>", value)
         value = re.sub(r"(ffmpeg-skill-(?:text|vidstab|measure)-)[A-Za-z0-9_]+(?=[/\\])", r"\1<tmp>", value)
         value = re.sub(r"([/\\])chapters-\d+-", r"\1chapters-<pid>-", value)
         value = re.sub(r"([/\\])tmp[a-z0-9_]{8}\.txt", r"\1tmp<tmp>.txt", value)
@@ -3669,6 +3724,100 @@ BROLL_CASES += [
 COLOR_CASES += [
     ("--correct --exposure -0 (no negative zero)", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "-0", "--dry-run"]),
     ("--lut-strength 2", ["@sdr.mp4", "-o", "OUT.mp4", "--lut-strength", "2"]),
+]
+# a picture somebody can see through, kept (--keep-alpha, --transparent) or lost
+_CUBE = "WRITE:l.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 0.9 0\n1 0.9 0\n0 0 1\n1 0 1\n0 0.9 1\n1 0.9 1\n"
+_KA = ["--correct", "--exposure", "0.3", "--keep-alpha"]
+_LINES = (("prores4444", "mov"), ("prores4444", "mkv"), ("qtrle", "mov"), ("png", "mov"), ("png", "mkv"), ("vp9", "webm"), ("vp9", "mkv"))
+COLOR_CASES += [
+    *((f"alpha: --correct --keep-alpha --alpha-codec {c}, .{e}, of {src}", [f"@{src}", "-o", f"OUT.{e}", *_KA, "--alpha-codec", c])
+      for c, e in _LINES for src in ("alpha.mov", "yuva709.mov")),
+    *((f"alpha: --correct --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", *_KA])
+      for src in ("yuva601.mov", "alphavp9.webm", "canvas.mov", "vfralpha.mov", "rgba.png", "rgba.mov")),
+    *((f"alpha: --lut --keep-alpha, strength {k}, {c}, of {src}",
+       [f"@{src}", "-o", f"OUT.{e}", _CUBE, "--lut", "l.cube", "--lut-strength", k, "--keep-alpha", "--alpha-codec", c])
+      for k in ("0", "0.5", "1") for c, e in (("prores4444", "mov"), ("qtrle", "mov")) for src in ("alpha.mov", "yuva601.mov")),
+    *((f"alpha: --source-alpha-mode premultiplied, {c}, of {src}",
+       [f"@{src}", "-o", f"OUT.{e}", *_KA, "--alpha-codec", c, "--source-alpha-mode", "premultiplied"])
+      for c, e in (("prores4444", "mov"), ("qtrle", "mov"), ("vp9", "webm")) for src in ("alpha.mov", "yuva709.mov")),
+    ("alpha: premultiplied in, straight out", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--source-alpha-mode", "premultiplied", "--alpha-mode", "straight"]),
+    ("alpha: --source-alpha-mode straight", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--source-alpha-mode", "straight"]),
+    ("alpha: straight in, premultiplied out", ["@yuva709.mov", "-o", "OUT.mov", *_KA, "--alpha-mode", "premultiplied"]),
+    ("alpha: every stage of the grade", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--curves", "vintage", "--levels-in-black", "10", "--temperature", "5000"]),
+    ("alpha: --keep-alpha, default output name", ["@alpha.mov", *_KA]),
+    ("alpha: --keep-alpha --alpha-codec vp9, default output name", ["@alpha.mov", *_KA, "--alpha-codec", "vp9"]),
+    ("alpha: --lut --keep-alpha, default output name", ["@alpha.mov", _CUBE, "--lut", "l.cube", "--keep-alpha"]),
+    ("alpha: --keep-alpha, a dry run", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--dry-run"]),
+    ("alpha: lost in --correct", ["@alpha.mov", "-o", "OUT.mp4", "--correct"]),
+    ("alpha: lost in --lut", ["@yuva709.mov", "-o", "OUT.mp4", _CUBE, "--lut", "l.cube"]),
+    ("alpha: lost in --to-sdr", ["@rgba.png", "-o", "OUT.mp4", "--to-sdr", "--force"]),
+    ("alpha: lost in --correct --legalize", ["@alpha.mov", "-o", "OUT.mp4", "--correct", "--legalize", "bt709"]),
+    ("alpha: lost in a re-encoded --retag", ["@alpha.mov", "-o", "OUT.mov", "--retag", "bt709"]),
+    ("alpha: --drop-alpha", ["@alpha.mov", "-o", "OUT.mp4", "--correct", "--drop-alpha"]),
+    ("alpha: kept by --codec prores?", ["@alpha.mov", "-o", "OUT.mov", "--correct", "--codec", "prores"]),
+    ("alpha: --keep-alpha of an opaque source", ["@sdr.mp4", "-o", "OUT.mov", *_KA]),
+    ("alpha: --keep-alpha of an opaque source, a dry run", ["@sdr.mp4", "-o", "OUT.mov", *_KA, "--dry-run"]),
+    ("alpha: --keep-alpha into .mp4", ["@alpha.mov", "-o", "OUT.mp4", *_KA]),
+    ("alpha: --keep-alpha --alpha-codec qtrle into .mkv", ["@alpha.mov", "-o", "OUT.mkv", *_KA, "--alpha-codec", "qtrle"]),
+    ("alpha: --keep-alpha --drop-alpha", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--drop-alpha"]),
+    ("alpha: --keep-alpha --codec prores", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--codec", "prores"]),
+    ("alpha: --keep-alpha --to-sdr", ["@alpha.mov", "-o", "OUT.mov", "--to-sdr", "--force", "--keep-alpha"]),
+    ("--lut of a LUT_3D_SIZE past any file", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:l.cube=LUT_3D_SIZE 4000000\n0 0 0\n", "--lut", "l.cube"]),
+]
+_TK = ["--keep-alpha"]
+_DRAWN = (("lower-third", ["--name", "Ada Lovelace", "--title", "Analyst"]), ("title", ["--title", "Hello", "--subtitle", "there"]),
+          ("chapter", ["--title", "One"]), ("progress", []), ("countdown", []), ("bug", ["--title", "LIVE"]), ("sticker", ["--title", "Wow"]),
+          ("hook", ["--title", "Wait for it"]), ("meme", ["--title", "Top", "--subtitle", "Bottom"]))
+GRAPHICS_CASES += [
+    *((f"alpha: {t} --keep-alpha", ["@canvas.mov", "-o", "OUT.mov", "--template", t, *o, *_TK]) for t, o in _DRAWN),
+    *((f"alpha: {t} --keep-alpha through libass", ["@canvas.mov", "-o", "OUT.mov", "--template", t, *o, *_TK, "--text-render", "ass"])
+      for t, o in _DRAWN if t not in ("progress", "countdown")),
+    *((f"alpha: lower-third --keep-alpha --alpha-codec {c}, .{e}, of {src}",
+       [f"@{src}", "-o", f"OUT.{e}", "--template", "lower-third", "--name", "Ada", *_TK, "--alpha-codec", c])
+      for c, e in _LINES for src in ("canvas709.mov", "alpha.mov")),
+    ("alpha: sticker --keep-alpha with an emoji", ["@canvas.mov", "-o", "OUT.mov", "--template", "sticker", "--title", "Wow \U0001f389", *_TK, "--emoji-assets", "ADIR"]),
+    ("alpha: title --keep-alpha of VP9 with alpha", ["@alphavp9.webm", "-o", "OUT.webm", "--template", "title", "--title", "Hi", *_TK, "--alpha-codec", "vp9"]),
+    ("alpha: lower-third --keep-alpha of BT.601", ["@yuva601.mov", "-o", "OUT.mov", "--template", "lower-third", "--name", "Ada", *_TK]),
+    ("alpha: lower-third --keep-alpha of a VFR source", ["@vfralpha.mov", "-o", "OUT.mov", "--template", "lower-third", "--name", "Ada", *_TK]),
+    ("alpha: title --keep-alpha of a VFR source", ["@vfralpha.mov", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK]),
+    ("alpha: title --alpha-mode premultiplied", ["@canvas709.mov", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK, "--alpha-mode", "premultiplied"]),
+    ("alpha: title --keep-alpha, default output name", ["@canvas.mov", "--template", "title", "--title", "Hi", *_TK]),
+    ("alpha: title --keep-alpha, a dry run", ["@canvas.mov", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK, "--dry-run"]),
+    ("alpha: title loses it", ["@alpha.mov", "-o", "OUT.mp4", "--template", "title", "--title", "Hi"]),
+    ("alpha: title --drop-alpha", ["@alpha.mov", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--drop-alpha"]),
+    ("alpha: title --keep-alpha of an opaque source", ["@sdr.mp4", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK]),
+]
+OVERLAY_CASES += [
+    *((f"alpha: --text --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", "--text", "Hi there", *_TK, *more])
+      for src in ("canvas.mov", "canvas709.mov", "alpha.mov", "yuva601.mov", "vfralpha.mov") for more in ([], ["--box"])[:1 if src != "canvas.mov" else 2]),
+    *((f"alpha: --image --keep-alpha --alpha-codec {c}, .{e}, of {src}", [f"@{src}", "-o", f"OUT.{e}", "--image", "@rgba.png", *_TK, "--alpha-codec", c])
+      for c, e in _LINES for src in ("canvas709.mov", "alpha.mov")),
+    ("alpha: --image --opacity --fade --keep-alpha", ["@canvas.mov", "-o", "OUT.mov", "--image", "@rgba.png", "--opacity", "0.5", "--fade", "0.3", "--start", "0.2", "--end", "1.5", *_TK]),
+    *((f"alpha: --video {pip} --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", "--video", f"@{pip}", "--scale", "100", *_TK])
+      for pip in ("rgba.mov", "alpha.webm", "sdr.mp4") for src in ("canvas.mov", "canvas709.mov", "alpha.mov")),
+    *((f"alpha: --video {pip} --chromakey --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", "--video", f"@{pip}", "--chromakey", "0x00FF00", *_TK])
+      for pip in ("rgb.mov", "sdr.mp4") for src in ("canvas709.mov", "alpha.mov")),
+    ("alpha: --video --place --keep-alpha", ["@canvas.mov", "-o", "OUT.mov", "--video", "@rgba.mov", "--place", "0-0.4@0.2", "--place", "0.5-0.9@1", *_TK]),
+    ("alpha: --video --position odd --keep-alpha", ["@canvas709.mov", "-o", "OUT.mov", "--video", "@rgba.mov", "--position", "11,7", *_TK]),
+    ("alpha: --text --alpha-mode premultiplied", ["@canvas709.mov", "-o", "OUT.mov", "--text", "Hi", *_TK, "--alpha-mode", "premultiplied"]),
+    ("alpha: --text --keep-alpha, default output name", ["@canvas.mov", "--text", "Hi", *_TK]),
+    ("alpha: --image loses it", ["@alpha.mov", "-o", "OUT.mp4", "--image", "@rgba.png"]),
+    ("alpha: --text --keep-alpha of an opaque source", ["@sdr.mp4", "-o", "OUT.mov", "--text", "Hi", *_TK]),
+    ("alpha: --keep-alpha into .mp4", ["@canvas.mov", "-o", "OUT.mp4", "--text", "Hi", *_TK]),
+]
+_BG = ["--duration", "1", "--width", "320", "--height", "240", "--transparent"]
+BACKGROUND_CASES += [
+    *((f"alpha: --transparent --alpha-codec {c}, .{e}", ["-o", f"OUT.{e}", *_BG, "--alpha-codec", c]) for c, e in _LINES),
+    ("alpha: --transparent", ["-o", "OUT.mov", *_BG]),
+    ("alpha: --transparent --fps 30000/1001", ["-o", "OUT.mov", *_BG, "--fps", "30000/1001"]),
+    ("alpha: --transparent --alpha-mode premultiplied", ["-o", "OUT.mov", *_BG, "--alpha-mode", "premultiplied"]),
+    ("alpha: --transparent, a dry run", ["-o", "OUT.mov", *_BG, "--dry-run"]),
+    ("alpha: --transparent into .mp4", ["-o", "OUT.mp4", *_BG]),
+    ("alpha: --transparent --gradient", ["-o", "OUT.mov", *_BG, "--gradient", "red:blue"]),
+    ("alpha: --transparent --color red", ["-o", "OUT.mov", *_BG, "--color", "red"]),
+    ("alpha: --transparent --color black", ["-o", "OUT.mov", *_BG, "--color", "black"]),
+    ("alpha: --transparent --angle", ["-o", "OUT.mov", *_BG, "--angle", "30"]),
+    ("alpha: --transparent --codec prores", ["-o", "OUT.mov", *_BG, "--codec", "prores"]),
 ]
 FIT_CASES += [
     ("--aspect +16:9", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "+16:9"]),
@@ -4057,6 +4206,16 @@ ANALYSIS_CASES = {
         ("--platform bogus", ["@full.mp4", "--platform", "bogus"]),
         ("--levels-window -1", ["@full.mp4", "--levels-window", "-1"]),
         ("--levels-tolerance 150", ["@full.mp4", "--levels-tolerance", "150"]),
+        ("--levels bt709", ["@full.mp4", "--levels", "bt709"]),
+        ("--levels ebu-r103", ["@full.mp4", "--levels", "ebu-r103", "--platform", "broadcast"]),
+        ("--levels, text", ["@cuts.mp4", "--levels", "bt709", "NOJSON"]),
+        ("--levels --levels-window 1", ["@cuts.mp4", "--levels", "bt709", "--levels-window", "1"]),
+        ("--levels --levels-window 0", ["@cuts.mp4", "--levels", "bt709", "--levels-window", "0"]),
+        ("--levels --levels-tolerance 100", ["@full.mp4", "--levels", "bt709", "--levels-tolerance", "100"]),
+        ("--levels --levels-tolerance 0", ["@full.mp4", "--levels", "bt709", "--levels-tolerance", "0"]),
+        ("--levels of ten bits", ["@tenbit.mkv", "--levels", "bt709"]),
+        ("--levels of a sound", ["@tone.wav", "--levels", "bt709"]),
+        ("--levels of a missing input, a dry run", ["MISSING.mp4", "--levels", "bt709", "--dry-run"]),
         ("--expect-identity", ["@full.mp4", "--expect-identity", "IDENTITY"]),
         ("--expect-identity wrong", ["@full.mp4", "--expect-identity", "1:2"]),
         ("--expect-identity junk", ["@full.mp4", "--expect-identity", "abc"]),
@@ -4301,7 +4460,7 @@ ANALYSIS_REFUSED = {
                ["@tone.wav", "--quick", "--profile", "sns-short"], ["@tone.wav", "--quick", "--source", "tone.wav"],
                ["@tone.wav", "--quick", "--plan", "OUT.json"], ["@tone.wav", "--quick", "--fast"], ["@u8.wav", "--quick"],
                ["@tone.wav", "--quick", "--out", ".", "--no-overwrite", "COPYTO:tone.wav:tone_cut.mp4"]],
-    "check": [["@full.mp4", "--levels", "bt709"], ["@full.mp4", "--plan", "OUT.json"]],
+    "check": [["@full.mp4", "--plan", "OUT.json"]],
 }
 
 ANALYSIS_TOOLS = ("cropdetect", "scenes", "check", "look", "report", "verify")

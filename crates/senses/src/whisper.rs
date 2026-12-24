@@ -9,6 +9,7 @@ use crate::mel::{COLUMNS, HOP, log_mel};
 use crate::voice;
 use editing::breaks;
 pub use editing::facts::Word;
+use editing::pace;
 use rten::{Model, NodeId, Value, ValueOrView};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
@@ -38,6 +39,26 @@ const MOST_TOKENS: usize = 220;
 pub struct Heard {
     pub language: String,
     pub words: Vec<Word>,
+}
+
+/// How to listen, beyond the language.
+#[derive(Clone, Debug, Default)]
+pub struct Manner {
+    /// Text taken for said just before: whisper goes on in its manner.
+    pub before: String,
+    /// What somebody says who hesitates, which whisper leaves out of what it writes: the words as they stand
+    /// in a text, and by how much each is preferred in doubt (added to its logit). They come back with their
+    /// sound's own beginning and end.
+    pub rather: Vec<String>,
+    pub by: f32,
+}
+
+/// [`Manner`] in tokens.
+#[derive(Default)]
+struct Leaning {
+    before: Vec<i32>,
+    rather: Vec<usize>,
+    by: f32,
 }
 
 pub struct Listener {
@@ -347,6 +368,20 @@ impl Listener {
         })
     }
 
+    fn leaning(&self, m: &Manner) -> Leaning {
+        let mut before = in_pieces(&m.before, &self.pieces);
+        before.truncate(MOST_TOKENS / 2);
+        let first = |w: &String| in_pieces(w, &self.pieces).first().map(|i| *i as usize);
+        let mut rather: Vec<usize> = m.rather.iter().filter_map(first).collect();
+        rather.sort_unstable();
+        rather.dedup();
+        Leaning {
+            before,
+            rather,
+            by: m.by,
+        }
+    }
+
     /// The languages it knows, as codes.
     pub fn languages(&self) -> Vec<&str> {
         self.languages.iter().map(|(l, _)| l.as_str()).collect()
@@ -399,8 +434,8 @@ impl Listener {
             .map_err(|e| format!("decoder: {e}"))
     }
 
-    fn encode(&self, pcm: &[f32]) -> Result<Value, String> {
-        let mel = NdTensor::from_data([1, self.bands, COLUMNS], log_mel(pcm, self.bands));
+    fn encode(&self, mel: Vec<f32>) -> Result<Value, String> {
+        let mel = NdTensor::from_data([1, self.bands, COLUMNS], mel);
         self.encoder
             .run_one(mel.view().into(), None)
             .map_err(|e| format!("encoder: {e}"))
@@ -421,13 +456,12 @@ impl Listener {
         Ok((0..of.len()).map(|i| chance(&of, i)).collect())
     }
 
-    /// What is said in one window. `before`: tokens said before it, `voiced`: whether each of its 20 ms
-    /// columns holds a voice.
+    /// What is said in one window. `voiced`: whether each of its 20 ms columns holds a voice.
     fn decode(
         &self,
         sound: &Value,
         language: i32,
-        before: &[i32],
+        leaning: &Leaning,
         voiced: &[bool],
     ) -> Result<Tokens, String> {
         let columns = voiced.len();
@@ -448,9 +482,9 @@ impl Listener {
         let (mut ids, mut sure): (Vec<i32>, Vec<f32>) = (vec![], vec![]);
         let mut silent = 0.0;
         let mut say = vec![];
-        if !before.is_empty() && self.previous > 0 {
+        if !leaning.before.is_empty() && self.previous > 0 {
             say.push(self.previous);
-            say.extend(before);
+            say.extend(&leaning.before);
         }
         let begins = say.len();
         say.extend([self.start, language, self.transcribe, self.no_times]);
@@ -496,7 +530,16 @@ impl Listener {
                     }
                 }
             }
-            let next = best(&row);
+            let mut next = best(&row);
+            // the same word is not leant to twice in a row, or an "uh" would never end
+            let said = |i: &usize| ids.iter().rev().take(2).any(|t| *t as usize == *i);
+            if !leaning.rather.iter().any(said) {
+                let most = leaning.rather.iter().copied();
+                let most = most.max_by(|a, b| row[*a].total_cmp(&row[*b]));
+                next = most
+                    .filter(|i| row[*i] + leaning.by > row[next])
+                    .unwrap_or(next);
+            }
             if next as i32 == self.end || ids.len() >= MOST_TOKENS {
                 break;
             }
@@ -627,17 +670,15 @@ impl Listener {
         language: Option<&str>,
         told: impl FnMut(f64, &[Word]),
     ) -> Result<Heard, String> {
-        self.listen_after(pcm, language, |_| String::new(), told)
+        self.listen_so(pcm, language, |_| Manner::default(), told)
     }
 
-    /// [`Listener::listen`], every window as if a text had been said just before it: whisper goes on in
-    /// its manner, and writes down the "um" it would leave out. `before` is asked for the text once the
-    /// language is known.
-    pub fn listen_after(
+    /// [`Listener::listen`] in the manner `how` gives for the language, once that is known.
+    pub fn listen_so(
         &self,
         pcm: &[f32],
         language: Option<&str>,
-        before: impl Fn(&str) -> String,
+        how: impl Fn(&str) -> Manner,
         mut told: impl FnMut(f64, &[Word]),
     ) -> Result<Heard, String> {
         let chances = voice::chances(pcm);
@@ -657,11 +698,18 @@ impl Listener {
             ),
             None => None,
         };
-        let mut manner: Option<Vec<i32>> = None;
+        let mut leaning: Option<Leaning> = None;
+        // where the sound changes, to find the ends of an "um"
+        let mut changes: Vec<f32> = vec![];
+        let mut wanted: Vec<String> = vec![];
         let mut hear = |from: f64, to: f64| -> Result<Vec<Word>, String> {
             let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());
             let part = &pcm[sample(from)..sample(to)];
-            let sound = self.encode(part)?;
+            let mel = log_mel(part, self.bands);
+            let turns = pace::changes((part.len() / HOP).min(COLUMNS), self.bands, |band, t| {
+                mel[band * COLUMNS + t]
+            });
+            let sound = self.encode(mel)?;
             let lang = match code {
                 Some(c) => c,
                 None => {
@@ -680,12 +728,17 @@ impl Listener {
                     (a..=b).any(|i| speaking.get(i) == Some(&true))
                 })
                 .collect();
-            let manner = manner.get_or_insert_with(|| {
-                let mut ids = in_pieces(&before(&heard.language), &self.pieces);
-                ids.truncate(MOST_TOKENS / 2);
-                ids
+            let leaning = leaning.get_or_insert_with(|| {
+                let manner = how(&heard.language);
+                wanted = manner.rather.iter().map(|w| plain(w)).collect();
+                self.leaning(&manner)
             });
-            let tokens = self.decode(&sound, lang, manner, &voiced)?;
+            if !wanted.is_empty() {
+                let first = (from * 100.0).round() as usize;
+                changes.resize(changes.len().max(first + turns.len()), 0.0);
+                changes[first..first + turns.len()].copy_from_slice(&turns);
+            }
+            let tokens = self.decode(&sound, lang, leaning, &voiced)?;
             let mut words = self.words(&tokens, &heard.language);
             for w in &mut words {
                 w.start += from;
@@ -710,6 +763,25 @@ impl Listener {
             told(to, &all);
         }
         heard.words = all;
+        let said = pace::speech(pcm, &chances, &heard.words);
+        pace::settle(&mut heard.words, &said);
+        let unspaced = breaks::unspaced(&heard.language);
+        let hesitations = runs(&heard.words, &wanted, unspaced);
+        let sounds = match hesitations.is_empty() {
+            true => vec![],
+            false => pace::sounds(pcm, &said),
+        };
+        for (i, j) in hesitations {
+            let (a, b) = pace::hesitation(&heard.words, (i, j), &said, &sounds, &changes);
+            let words = &mut heard.words;
+            (words[i].start, words[j - 1].end) = (a, b);
+            if let Some(k) = i.checked_sub(1) {
+                words[k].end = words[k].end.min(a);
+            }
+            if let Some(w) = words.get_mut(j) {
+                w.start = w.start.max(b);
+            }
+        }
         for i in 1..heard.words.len() {
             let before = heard.words[i - 1].start;
             let w = &mut heard.words[i];
@@ -721,6 +793,28 @@ impl Listener {
         }
         Ok(heard)
     }
+}
+
+/// A word without its marks and its capitals.
+fn plain(word: &str) -> String {
+    let mark = |c: char| !c.is_alphanumeric();
+    word.trim_matches(mark).to_lowercase()
+}
+
+/// Where a word of `list` stands in `words`, in one piece or in up to three.
+fn runs(words: &[Word], list: &[String], unspaced: bool) -> Vec<(usize, usize)> {
+    let said: Vec<String> = words.iter().map(|w| plain(&w.text)).collect();
+    let gap = if unspaced { "" } else { " " };
+    let (mut out, mut i) = (vec![], 0);
+    while i < said.len() && !list.is_empty() {
+        let longest = 3.min(said.len() - i);
+        let found = (1..=longest)
+            .rev()
+            .find(|n| !said[i].is_empty() && list.contains(&said[i..i + n].join(gap)));
+        out.extend(found.map(|n| (i, i + n)));
+        i += found.unwrap_or(1);
+    }
+    out
 }
 
 /// First and last-plus-one column of each token. `m`: how much each token (row) looks at each column.
@@ -807,6 +901,24 @@ mod tests {
         assert_eq!(in_pieces("Um, um", &list), [1, 2, 5, 4]);
         // what is in no list is left out
         assert_eq!(in_pieces("é?m", &list), [7, 2]);
+    }
+
+    #[test]
+    fn a_hesitation_is_found_in_one_piece_or_in_two() {
+        let word = |t: &str| Word {
+            text: t.into(),
+            start: 0.0,
+            end: 0.0,
+            sure: 1.0,
+        };
+        let list = ["um", "you know", "えーと", "えー"].map(String::from);
+        let said = ["Well,", "Um,", "you", "know,", "umbrella"].map(word);
+        assert_eq!(runs(&said, &list, false), [(1, 2), (2, 4)]);
+        assert_eq!(
+            runs(&["えー", "と、", "本"].map(word), &list, true),
+            [(0, 2)]
+        );
+        assert_eq!(runs(&said, &[], false), []);
     }
 
     #[test]

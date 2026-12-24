@@ -5,9 +5,13 @@
 //! chroma made in RGB and converted to the BT.709 the output is tagged with.
 //! tests/compare.py runs both on the same arguments and compares the results.
 //!
-//! Not ported yet (refused, exit 2): --transparent (the alpha line and its read-back), --plan,
-//! --hw, and the environment variables listed in runner::refuse_env.
+//! --transparent makes a canvas with nothing on it, in a line that holds an alpha plane, for
+//! `graphics --keep-alpha` and `overlay --keep-alpha` to draw on.
+//!
+//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
+//! runner::refuse_env.
 
+use crate::alpha::{self, Alpha, Done};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread};
 use crate::color::{draws_chroma, rgb_chain_to_bt709, validate_color};
 use crate::decision::{X264_PRESETS, fmt_secs, rate_text, time_arg, video_args};
@@ -15,7 +19,7 @@ use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str};
 use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg};
-use crate::state::{die, info, not_ported};
+use crate::state::{die, info};
 use serde_json::Value;
 
 const TOOL: &str = "background";
@@ -145,21 +149,24 @@ pub fn main() {
             "--width/--height must be even (4:2:0 chroma), got width={width} height={height}"
         ));
     }
-    // check_alpha_args()
-    if !a.flag("transparent") {
-        if a.str("alpha_codec").is_some() || a.str("alpha_mode").is_some() {
-            die("--alpha-codec and --alpha-mode apply with --transparent");
-        }
-    } else {
-        not_ported(TOOL, "--transparent");
-    }
-    refuse_unread(
-        &a,
-        &opts,
-        &[("angle", gradient.is_some(), "with --gradient")],
-    );
+    let line = alpha::line(&a, "--transparent", Some(&output));
+    let turned = gradient.is_some() && line.is_none();
+    refuse_unread(&a, &opts, &[("angle", turned, "with --gradient")]);
 
-    let (mut src_filter, colours): (String, Vec<String>) = if let Some(gr) = &gradient {
+    let mode = a.str("alpha_mode");
+    let (mut src_filter, colours): (String, Vec<String>) = if let Some(l) = line {
+        if gradient.is_some() || color != "black" {
+            die(
+                "--transparent writes a canvas with nothing on it: --color/--gradient do not apply",
+            );
+        }
+        // black under it, which straight and multiplied colour agree on
+        let finish = alpha::finish_chain(l, mode.as_deref(), &Value::Null, false);
+        (
+            format!("color=c=black@0:size={width}x{height}:rate={rate},format=rgba,{finish}"),
+            vec![],
+        )
+    } else if let Some(gr) = &gradient {
         let parts: Vec<&str> = gr.split(':').collect();
         if parts.len() != 2 {
             die(format!("--gradient needs two colours as C1:C2, got '{gr}'"));
@@ -203,7 +210,10 @@ pub fn main() {
         "-t".into(),
         format!("{target:.3}"),
     ]);
-    cmd.extend(video_args(&Value::Null, crf, &preset));
+    cmd.extend(match line {
+        Some(l) => l.video_args(),
+        None => video_args(&Value::Null, crf, &preset),
+    });
     cmd.extend(["-an".into(), output.clone()]);
     run_ffmpeg(cmd, true);
 
@@ -216,5 +226,19 @@ pub fn main() {
         py_str(&v["height"]),
         g(v["fps"].as_f64().unwrap_or(0.0))
     ));
-    emit(&output, vec![]);
+    let mut extra = vec![];
+    if line.is_some() {
+        // read back: every frame of it has to be one that nothing hides behind
+        let counted = v["nb_frames"].as_i64().filter(|n| *n != 0);
+        let frames = counted.unwrap_or((target * fps_value).round_ties_even() as i64);
+        let clear = Alpha::clear(frames.max(0) as usize);
+        let done = Done {
+            line,
+            mode: mode.as_deref(),
+            provenance: "specification",
+            ..Default::default()
+        };
+        alpha::report(&done, Some(&clear), &output, &mut extra);
+    }
+    emit(&output, extra);
 }

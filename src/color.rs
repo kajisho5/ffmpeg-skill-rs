@@ -15,9 +15,11 @@ fn video(meta: &Value) -> &Value {
     &meta["video"]
 }
 
-/// keeps_source_tags(): --codec prores (an alpha line is not ported) keeps the source's tags.
+/// keeps_source_tags(): an editing master (--codec prores, a line with an alpha plane) keeps the
+/// source's tags.
 pub fn keeps_source_tags() -> bool {
-    st().codec.as_deref() == Some("prores")
+    let s = st();
+    s.codec.as_deref() == Some("prores") || s.alpha_line.is_some()
 }
 
 const GREY_NAMES: [&str; 13] = [
@@ -352,10 +354,18 @@ pub fn mix_color_chains(metas: &[Value], draws_colour: bool) -> Vec<String> {
         .collect()
 }
 
-/// rgb_chain_to_bt709(line_meta, pix_fmt), on a line with no alpha (not ported).
+/// rgb_chain_to_bt709(line_meta, pix_fmt)
 pub fn rgb_chain_to_bt709(line: &Value, pix_fmt: &str) -> String {
     let v = video(line);
     let v_truthy = truthy(v);
+    if st().alpha_line.is_some() {
+        // such a line keeps the source's tags: on a picture that is BT.709 a drawn layer is made so too
+        let is_709 = v["color_space"] == "bt709" || crate::alpha::rgb_to_bt709_line(line, None);
+        return match is_709 && !truthy(&v["bt2020_or_hdr"]) {
+            true => format!(",{}", rgb_to_bt709_filter("yuva444p")),
+            false => String::new(),
+        };
+    }
     if st().codec.as_deref() == Some("prores")
         && v_truthy
         && !truthy(&v["bt2020_or_hdr"])
@@ -384,6 +394,28 @@ pub fn is_bt2020_sdr(v: &Value) -> bool {
 
 fn tag<'a>(v: &'a Value, key: &str, default: &'a str) -> &'a str {
     v[key].as_str().filter(|s| !s.is_empty()).unwrap_or(default)
+}
+
+/// carried_tag(): one colour tag of a source, `flag` being the option it is written with. None for what
+/// says nothing, and for `gbr`: that the samples are RGB is the pixel format's to say. `as_option`: the
+/// options spell two of the transfers in their own way, a filter's `setparams` does not.
+pub fn carried_tag(flag: &str, name: Option<&str>, as_option: bool) -> Option<String> {
+    let value = match name.unwrap_or("") {
+        "" | "unknown" | "unspecified" | "reserved" => return None,
+        "gbr" | "rgb" if flag == "-colorspace" => return None,
+        "bt470m" if as_option && flag == "-color_trc" => "gamma22",
+        "bt470bg" if as_option && flag == "-color_trc" => "gamma28",
+        other => other,
+    };
+    Some(value.to_string())
+}
+
+/// carried_tag_args(): a source's colour tags as output options.
+pub fn carried_tags(tags: &[(&str, Option<&str>)]) -> Vec<String> {
+    let kept = tags
+        .iter()
+        .filter_map(|(flag, name)| Some([flag.to_string(), carried_tag(flag, *name, true)?]));
+    kept.flatten().collect()
 }
 
 /// hdr_to_sdr_chain(meta, tonemap, peak=1000, desat=0): PQ / HLG to BT.709 SDR.

@@ -1,23 +1,18 @@
-//! What cut.py has that no other ported tool uses yet: where a stream copy lands (the file's
+//! What a cut is made with: where a stream copy lands (the file's
 //! origin, ffmpeg's seek shift, the keyframe a `-ss` lands on), the video packets a --segments
 //! copy join is planned and checked against (read in windows around the segments), the join's
 //! checks (packet counts, presentation steps, each part's sound against its picture by CRC32 of
-//! its audio packets), the re-cut from the source through the concat filter (cut.join_from_source,
-//! the same as src/silence_plan.rs on its branch, with the declick fades and the dropped-stream
-//! report), the VFR guard's sampled frame timing and the keyframes near a time.
+//! its audio packets), the re-cut from the source through the concat filter (join_from_source, which
+//! `silence` and the clips of `--audition` use too), the VFR guard's sampled frame timing and the
+//! keyframes near a time.
 
 use crate::analysis::{PROBED_AUDIO, PROBED_VIDEO, py_strip, sound_clock};
 use crate::decision::{
-    aac_args, audio_codec_for, cfr_args, concat_list_line, grid_at_or_after,
+    aac_args, audio_codec_for, audio_codec_of, cfr_args, concat_list_line, grid_at_or_after,
     source_codec_video_args, timecode_args, truthy,
 };
 use crate::runner::{
     ext_of, ffmpeg_base, require_tool, run_ffmpeg, run_quiet, with_mapped_chapters,
-};
-// the helpers silence.py's join shares with cut.py's: one implementation, in silence_plan
-pub use crate::silence_plan::{
-    fin, fraction_rate, graph_with_cfr, is_audio_output, os_path_join, own_end, seek_margin,
-    segments_map,
 };
 use crate::state::{die_with, parse_py_float, st};
 use serde_json::{Map, Value, json};
@@ -62,6 +57,80 @@ pub static G: LazyLock<Mutex<Globals>> = LazyLock::new(|| {
 
 pub fn g() -> std::sync::MutexGuard<'static, Globals> {
     G.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub use crate::os::path_join as os_path_join;
+
+/// decision.is_audio_output(path): an audio-only container this skill writes.
+pub fn is_audio_output(path: &str) -> bool {
+    audio_codec_of(&ext_of(path).to_lowercase()).is_some()
+}
+
+pub fn fin(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|x| x.is_finite())
+}
+
+/// emit.own_end(stream): where one probed stream ends on the file's own timestamps.
+pub fn own_end(s: &Value) -> Option<f64> {
+    if let Some(d) = fin(&s["duration"])
+        && d > 0.0
+    {
+        return Some(fin(&s["start_time"]).unwrap_or(0.0) + d);
+    }
+    crate::analysis::own_length(s)?;
+    fin(&s["tagged_duration"])
+}
+
+/// decision.seek_margin(meta, at): how far before `at` an input seek starts.
+pub fn seek_margin(meta: &Value, at: f64) -> f64 {
+    let fmt = meta["format"].as_str().unwrap_or("");
+    let by_ts = fmt.split(',').any(|f| f == "mpegts" || f == "mpeg");
+    let m = if by_ts { 10.0 } else { 1.0 };
+    0.0f64.max(if at < m { at } else { m })
+}
+
+/// decision.graph_with_cfr(graph, label, meta): the conform's fps filter after `label`.
+pub fn graph_with_cfr(graph: String, label: &str, meta: &Value) -> (String, String) {
+    let args = cfr_args(meta, None);
+    if args.is_empty() {
+        return (graph, label.to_string());
+    }
+    let rate = &args[args.iter().position(|a| a == "-r").unwrap() + 1];
+    let bare = label.trim_matches(|c| c == '[' || c == ']');
+    (
+        format!("{graph};[{bare}]fps={rate}[{bare}cfr]"),
+        format!("[{bare}cfr]"),
+    )
+}
+
+/// runner.segments_map(segments) applied to `t`.
+pub fn segments_map(segments: &[(f64, f64)], t: f64) -> f64 {
+    let mut sum = 0.0;
+    for (s, e) in segments {
+        let x = t - s;
+        let x = if x > 0.0 { x } else { 0.0 };
+        let len = e - s;
+        sum += if len < x { len } else { x };
+    }
+    sum
+}
+
+/// cut._fraction_rate(text)
+pub fn fraction_rate(text: &str) -> Option<f64> {
+    let (num, den) = match text.split_once('/') {
+        Some((n, d)) => (n, d),
+        None => (text, ""),
+    };
+    let n = parse_py_float(num)?;
+    let d = if den.is_empty() {
+        1.0
+    } else {
+        parse_py_float(den)?
+    };
+    if d == 0.0 {
+        return None;
+    }
+    Some(n / d)
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
@@ -1248,6 +1317,7 @@ struct Chunk<'a> {
     vend: Option<f64>,
     hold: &'a [usize],
     total: Option<usize>,
+    low: Option<i64>,
 }
 
 /// cut._join_chunk(): `segments` re-cut into one file through the concat filter; the codec
@@ -1356,12 +1426,16 @@ fn join_chunk(
         i32::from(has_a)
     ));
     let joined = graph.join(";");
-    let (fc, vpad) = if has_v {
+    let (mut fc, mut vpad) = if has_v {
         let (g, l) = graph_with_cfr(joined, "[v]", meta);
         (g, Some(l))
     } else {
         (joined, None)
     };
+    if let (Some(low), Some(pad)) = (c.low, &vpad) {
+        fc = format!("{fc};{pad}scale=-2:{low}[vlow]");
+        vpad = Some("[vlow]".into());
+    }
     cmd.extend(["-filter_complex".into(), fc]);
     for pad in [vpad, has_a.then(|| "[a]".to_string())]
         .into_iter()
@@ -1400,8 +1474,8 @@ fn join_chunk(
     codec
 }
 
-/// cut.join_from_source(src, segments, dst, meta, crf, preset, tmp): every segment re-cut from
-/// the source and encoded once.
+/// cut.join_from_source(src, segments, dst, meta, crf, preset, tmp, low): every segment re-cut from
+/// the source and encoded once; at `low` lines for a clip somebody only listens to.
 #[allow(clippy::too_many_arguments)]
 pub fn join_from_source(
     src: &str,
@@ -1411,6 +1485,7 @@ pub fn join_from_source(
     crf: i64,
     preset: &str,
     tmp: &str,
+    low: Option<i64>,
 ) {
     if truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"]) {
         g().dropped.push(dst.to_string());
@@ -1433,12 +1508,14 @@ pub fn join_from_source(
         vend,
         hold: &hold,
         total: None,
+        low,
     };
     if n <= JOIN_CHUNK {
         join_chunk(&c, segments, dst, false, 0);
         return;
     }
     c.total = Some(n);
+    c.low = None;
     let ext = {
         let e = ext_of(dst).to_lowercase();
         if e.is_empty() { ".mp4".to_string() } else { e }

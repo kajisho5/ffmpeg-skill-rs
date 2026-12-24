@@ -11,6 +11,7 @@ use crate::text_tables::FILLER_WORDS;
 use crate::words::Timed;
 pub use editing::facts::Word;
 use editing::pages::{Shape, pages};
+use senses::whisper::Manner;
 use serde_json::{Value, json};
 
 /// What a tool was asked about the words.
@@ -82,18 +83,27 @@ fn code(language: Option<&str>) -> Option<String> {
     }
 }
 
-/// Somebody who hesitates, in that language: told that this came before, whisper writes such words down.
-fn hesitating(language: &str) -> String {
+/// Somebody who hesitates, in that language: told that this came before, whisper writes such words down,
+/// and where it is in doubt it is to write them.
+fn hesitating(language: &str) -> Manner {
     let known = |t: &&(&str, &[&str])| t.0 == language;
     let Some((_, words)) = FILLER_WORDS.iter().find(known) else {
-        return String::new();
+        return Manner::default();
     };
-    let comma = if editing::breaks::unspaced(language) {
-        "、"
-    } else {
-        ", "
+    let unspaced = editing::breaks::unspaced(language);
+    let comma = if unspaced { "、" } else { ", " };
+    let forms = |w: &&str| match unspaced {
+        true => vec![w.to_string()],
+        false => {
+            let (first, rest) = w.split_at(w.chars().next().map_or(0, char::len_utf8));
+            vec![format!(" {w}"), format!(" {}{rest}", first.to_uppercase())]
+        }
     };
-    format!(" {}...", words.join(comma))
+    Manner {
+        before: format!(" {}...", words.join(comma)),
+        rather: words.iter().flat_map(forms).collect(),
+        by: 2.0,
+    }
 }
 
 /// The track as the ear hears it: 16 kHz, one channel, from the file's own zero.
@@ -184,8 +194,8 @@ pub fn words(path: &str, ask: &Ask) -> Heard {
         .or_else(|| cache.get("words", &ours));
     let heard = kept.as_ref().and_then(from_kept).unwrap_or_else(|| {
         let pcm = track(path, ask.stream);
-        let before = |l: &str| ask.fillers.then(|| hesitating(l)).unwrap_or_default();
-        let said = listen::hear_after(&pcm, &model, language.as_deref(), before, |_, _| {});
+        let how = |l: &str| ask.fillers.then(|| hesitating(l)).unwrap_or_default();
+        let said = listen::hear_so(&pcm, &model, language.as_deref(), how, |_, _| {});
         let list: Vec<Value> = said
             .words
             .iter()

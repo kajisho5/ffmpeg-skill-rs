@@ -6,11 +6,12 @@
 //! wrapped to the frame. The placement of what was drawn is measured from the run's own graph.
 //! tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, a pixel position of more than 15
+//! Not ported yet (refused, exit 2): --plan, --hw, a pixel position of more than 15
 //! digits, and the environment variables listed in runner::refuse_env.
 //! Multi-line --text on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box at each line break, is
 //! drawn one line per drawtext, each line measured alone by drawtext itself.
 
+use crate::alpha::{self, Done};
 use crate::analysis::{display_size, square_pixels, square_pixels_note};
 use crate::args::{
     Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread, usage_error,
@@ -19,15 +20,14 @@ use crate::brand::{load_brand, py_float_of, py_int};
 use crate::chars::{emoji_clusters, script_in_text};
 use crate::color::{drawn_chain, label_chain, range_chain, rgb_chain_to_bt709, validate_color};
 use crate::decision::{
-    X264_PRESETS, cfr_args, cfr_at_input, cfr_filter, default_output, fmt_secs, length_output_t,
-    matrix_chain_line, overlay_format, time_arg, time_arg_in, truthy, video_args, video_args_mixed,
-    windowed_overlay_x, with_cfr,
+    X264_PRESETS, cfr_args, cfr_at_input, cfr_filter, default_output, default_output_ext, fmt_secs,
+    is_rgb, length_output_t, matrix_chain_line, overlay_format, time_arg, time_arg_in, truthy,
+    video_args, video_args_mixed, windowed_overlay_x, with_cfr,
 };
 use crate::emit::emit;
 use crate::fonts::{Asked, language_name, script_font_for_text};
 use crate::layers::{
-    alpha_report, decoder_args_for, has_alpha_plane, kept_audio_args, layer_base_chain,
-    measure_placement, safe_margins_px, source_alpha, window_expr_checked,
+    kept_audio_args, layer_base_chain, measure_placement, safe_margins_px, window_expr_checked,
 };
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use crate::probe::{Role, probe};
@@ -729,9 +729,6 @@ pub fn main() {
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;
     let preset = a.str("preset").unwrap();
-    if a.flag("keep_alpha") {
-        not_ported(TOOL, "--keep-alpha");
-    }
     let text_given = a.str("text").filter(|t| !t.is_empty()).is_some();
     let ck_given = a.str("chromakey").filter(|t| !t.is_empty()).is_some();
     let mut reads: Vec<(&str, bool, &str)> = [
@@ -865,14 +862,9 @@ pub fn main() {
     if !truthy(&meta["video"]) {
         die("input has no video stream");
     }
-    if a.str("alpha_codec").is_some() || a.str("alpha_mode").is_some() {
-        die_with(
-            "input",
-            "--alpha-codec and --alpha-mode apply with --keep-alpha",
-            DieOpts::default(),
-        );
-    }
-    let src_alpha = source_alpha(&meta, &input);
+    let given = a.str("output").filter(|o| !o.is_empty());
+    let line = alpha::line(&a, "--keep-alpha", given.as_deref());
+    let src_alpha = alpha::of_source(line.is_some(), &meta, &input);
     let audio_stream = a.int("audio_stream").unwrap_or(0);
     let audio_streams = meta["audio_streams"]
         .as_array()
@@ -1009,7 +1001,10 @@ pub fn main() {
     let output = a
         .str("output")
         .filter(|o| !o.is_empty())
-        .unwrap_or_else(|| default_output(&input, "overlay"));
+        .unwrap_or_else(|| match line {
+            Some(l) => default_output_ext(&input, "overlay", l.default_ext()),
+            None => default_output(&input, "overlay"),
+        });
     let guarded: Vec<String> = [
         brand_path.clone(),
         if text.is_some() {
@@ -1220,13 +1215,33 @@ pub fn main() {
             chain.push(format!("scale={}:-2", scale.unwrap()));
         }
         let deep = !of.is_empty() && pv["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8) > 8;
-        chain.push(if deep {
-            "format=yuva420p10le".into()
-        } else {
-            "format=yuva420p".into()
-        });
+        // an RGB layer on a line with an alpha plane that is BT.709 is made so here: nothing converts
+        // it after this
+        let to_709 = match line.is_some() && is_rgb(&pip_meta) {
+            true => rgb_chain_to_bt709(&meta, "yuva420p"),
+            false => String::new(),
+        };
+        let first = match (to_709.is_empty(), line) {
+            (false, _) => {
+                let palette = pv["pix_fmt"] == "pal8";
+                let first = if palette { "format=rgba," } else { "" };
+                // the key is a colour of BT.601 YUV whatever the frames say
+                let made = match chromakey {
+                    Some(_) => "scale=out_color_matrix=bt601:out_range=tv,format=yuva444p",
+                    None => &to_709[1..],
+                };
+                format!("{first}{made}")
+            }
+            (_, Some(_)) => "format=yuva444p".into(),
+            _ if deep => "format=yuva420p10le".into(),
+            _ => "format=yuva420p".into(),
+        };
+        chain.push(first);
         if let Some(c) = &chromakey {
             chain.push(format!("chromakey={c}:{}:{}", g(sim), g(blend)));
+            if !to_709.is_empty() {
+                chain.push("scale=in_color_matrix=bt601:out_color_matrix=bt709:in_range=tv:out_range=tv,format=yuva444p".into());
+            }
         }
         if opacity < 1.0 {
             chain.push(format!("lut=y=val:u=val:v=val:a=val*{}", g(opacity)));
@@ -1260,11 +1275,11 @@ pub fn main() {
         );
         cmd = ffmpeg_base();
         cmd.extend(["-i".into(), input.clone()]);
-        cmd.extend(decoder_args_for(&pip_meta, vid));
+        cmd.extend(alpha::decoder_args(&pip_meta, vid));
         cmd.extend(["-i".into(), vid.clone()]);
         let mut base = matrix_chain_line(&meta, &meta);
         let mut pip = matrix_chain_line(&pip_meta, &meta);
-        if !pip.is_empty() && has_alpha_plane(&pip_meta, vid) {
+        if !pip.is_empty() && alpha::in_file(&pip_meta, vid) {
             pip = pip.replace("format=yuv444p", "format=yuva444p");
         }
         let tagged = |m: &Value| {
@@ -1447,16 +1462,35 @@ pub fn main() {
     {
         cmd[i + 1] = format!("[0:v]{square}[sq];{}", cmd[i + 1].replace("[0:v]", "[sq]"));
     }
-    if video.is_some() {
+    if let Some(l) = line {
+        // the picture keeps its alpha plane, every layer is laid over it at 4:4:4, and the line's own
+        // pixel format ends the graph
+        let first = alpha::source_format(&meta);
+        let finish = alpha::finish_chain(l, a.str("alpha_mode").as_deref(), &meta, false);
+        let i = cmd.iter().position(|c| c == "-i").unwrap_or(0);
+        cmd.splice(i..i, alpha::decoder_args(&meta, &input));
+        if let Some(i) = cmd.iter().position(|c| c == "-filter_complex") {
+            let graph = cmd[i + 1].replace("[0:v]", "[ka0]");
+            let graph = graph.replace(":format=auto", ":format=yuv444");
+            cmd[i + 1] = format!("[0:v]{first}[ka0];{graph};[out]{finish}[ka_v]");
+            if let Some(k) = cmd.iter().position(|c| c == "[out]") {
+                cmd[k] = "[ka_v]".into();
+            }
+        } else if let Some(i) = cmd.iter().position(|c| c == "-vf") {
+            cmd[i + 1] = format!("{first},{},{finish}", cmd[i + 1]);
+        }
+        cmd.extend(l.video_args());
+        cmd.extend(alpha::tag_args(&meta));
+    } else if video.is_some() {
         cmd.extend(video_args_mixed(&meta, crf, &preset));
     } else {
         cmd.extend(video_args(&meta, crf, &preset));
     }
     cmd.extend(cfr_args(&meta, None));
-    if truthy(&meta["audio"]) {
-        cmd.extend(kept_audio_args(&meta, &output, audio_stream));
-    } else {
-        cmd.push("-an".into());
+    match line {
+        _ if !truthy(&meta["audio"]) => cmd.push("-an".into()),
+        Some(l) => cmd.extend(l.audio_args()),
+        None => cmd.extend(kept_audio_args(&meta, &output, audio_stream)),
     }
     if !cfr_filter(&meta, None).is_empty() {
         if let Some(i) = cmd.iter().position(|c| c == "-filter_complex") {
@@ -1495,7 +1529,16 @@ pub fn main() {
             measure_placement(&cmd, &meta, &result["video"], &[when]),
         ));
     }
-    alpha_report(a.flag("drop_alpha"), &src_alpha, &output, &mut extra);
+    // a layer adds to the alpha
+    let mode = a.str("alpha_mode");
+    let done = Done {
+        line,
+        mode: mode.as_deref(),
+        dropped: a.flag("drop_alpha"),
+        composite: true,
+        ..Default::default()
+    };
+    alpha::report(&done, src_alpha.as_ref(), &output, &mut extra);
     emit(&output, extra);
 }
 
