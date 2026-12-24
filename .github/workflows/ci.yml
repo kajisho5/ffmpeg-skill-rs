@@ -30,10 +30,13 @@ jobs:
         with:
           python-version: "3.13"
       - uses: ./.github/actions/ffmpeg
+      - run: rustup target add wasm32-unknown-unknown # the review page's planner
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets -- -D warnings
       - run: cargo test --release
       - run: cargo build --release
+        env:
+          FFMPEG_SKILL_IN_PAGE: needed
       - name: what is written from something else is up to date
         run: |
           python3 npm/manifests.py --check
@@ -43,6 +46,8 @@ jobs:
       - run: python3 tests/changed.py --program target/release/ffmpeg-skill
       - run: python3 tests/edit.py --program target/release/ffmpeg-skill --jobs 4
       - run: python3 tests/mcp.py --program target/release/ffmpeg-skill
+      - run: python3 tests/prove.py --program target/release/ffmpeg-skill --jobs 4
+      - run: python3 tests/issues.py --program target/release/ffmpeg-skill
       - run: python3 npm/build.py --try target/release/ffmpeg-skill
       # drawn text in 24 scripts, mixed scripts and emoji: the font, the line breaks, the pictures
       - run: |

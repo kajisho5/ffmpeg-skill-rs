@@ -58,8 +58,10 @@ jobs:
       - uses: ./.github/actions/ffmpeg
       - if: matrix.system == 'darwin-x64'
         run: pgrep -q oahd || softwareupdate --install-rosetta --agree-to-license
-      - run: rustup target add ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }} wasm32-unknown-unknown # the second one is the review page's planner
       - run: cargo build --locked --profile dist --target ${{ matrix.target }}
+        env:
+          FFMPEG_SKILL_IN_PAGE: needed
       - run: python tests/changed.py --program "$PROGRAM"
       - run: python tests/edit.py --program "$PROGRAM" --part ordinary,whole,moment,local --jobs 3
       - run: python tests/mcp.py --program "$PROGRAM"

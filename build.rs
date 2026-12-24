@@ -2,7 +2,8 @@
 //! it from. It needs the target `wasm32-unknown-unknown`; without it the program is whole except that
 //! a page written with `--page` can be looked at but not edited, and says so.
 //!
-//! `FFMPEG_SKILL_IN_PAGE`: a planner built before, taken as it is ("none" for none).
+//! `FFMPEG_SKILL_IN_PAGE`: a planner built before, taken as it is; "none" for none; "needed": without one there
+//! is no program. What is released is built so.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -17,6 +18,9 @@ fn main() {
     let out = folder.join("in-page.wasm");
     let built = match env::var("FFMPEG_SKILL_IN_PAGE") {
         Ok(p) if p == "none" => None,
+        Ok(p) if p == "needed" => {
+            Some(build(&folder).expect("the review page's planner did not build"))
+        }
         Ok(p) if !p.is_empty() => Some(PathBuf::from(p)),
         _ => build(&folder),
     };
