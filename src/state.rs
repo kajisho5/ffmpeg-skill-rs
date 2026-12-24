@@ -324,11 +324,32 @@ pub fn merge_collector(doc: &mut Map<String, Value>) {
 /// document on stdout, exit code 1 unless `opts.code` says otherwise.
 pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
     let reason = opts.reason.clone();
+    if kind != "interrupted" {
+        for file in left_behind() {
+            note(format!(
+                "{file} was written before this went wrong, and is not checked"
+            ));
+        }
+    }
     let code = say_failure(kind, msg, opts);
     remove_temp_dirs();
     crate::runner::release_locks();
     crate::record::end(Some(kind), reason.as_deref());
     std::process::exit(code)
+}
+
+/// Files of this run that are where they were asked for: a run that fails while it checks one has written it.
+fn left_behind() -> Vec<String> {
+    let s = st();
+    let mut all: Vec<String> = s
+        .written
+        .iter()
+        .filter(|p| std::path::Path::new(p).is_file())
+        .filter(|p| !s.temp_dirs.iter().any(|d| p.starts_with(d.as_str())))
+        .cloned()
+        .collect();
+    all.sort();
+    all
 }
 
 /// The end of a run that did what it was asked, from wherever it is.
@@ -602,6 +623,14 @@ pub fn going_on(what: &str) {
     } else if std::io::stderr().is_terminal() {
         info(what);
     }
+}
+
+/// What a helper of this run found out. One that died of a mistake of ours takes the run with it: what it was
+/// to find out would be missing, and nobody would know.
+pub fn joined<T>(helper: std::thread::ScopedJoinHandle<T>) -> T {
+    helper
+        .join()
+        .unwrap_or_else(|why| std::panic::resume_unwind(why))
 }
 
 /// A line on stderr; under --dry-run a "wrote ..." line says what would be written.

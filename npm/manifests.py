@@ -42,7 +42,7 @@ def files(v):
             "longDescription": "Say what should be different and one command does it: cut, join, resize, a vertical frame that follows whoever "
                                "speaks, captions from a file or from the speech, titles, music, clean sound, loudness, a size limit. A talk "
                                "becomes a finished short. Every file is checked before it is called done. It needs FFmpeg and nothing else; "
-                               "footage never leaves the machine. The plugin starts the program with `npx -y ffmpeg-skill`, which needs Node.js.",
+                               "footage never leaves the machine. The plugin starts the program with npx, which needs Node.js.",
             "category": "Coding", "developerName": OWNER, "websiteUrl": PAGE, "privacyPolicyUrl": more["privacyPolicyUrl"],
             "termsOfServiceUrl": f"{HOME}/blob/main/LICENSE", "logo": "./assets/icon.png",
             "defaultPrompt": ["Make a vertical clip for Reels out of this talk, with captions.",

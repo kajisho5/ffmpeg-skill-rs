@@ -592,13 +592,19 @@ impl Ear {
                     let within = (f.0 - high) / quick;
                     within + ((rough - within) / again).round() * again
                 };
+                // the quick tone just starts again: both of its ends are heard, and neither says when
+                let pitch = |f: &(f64, f64)| f.0;
+                let high = fine.iter().map(pitch).fold(0.0, f64::max);
+                let low = fine.iter().map(pitch).fold(f64::INFINITY, f64::min);
+                let starts = high - low > 650.0;
                 let best = fine
                     .iter()
+                    .filter(|_| !starts)
                     .map(say)
                     .min_by(|a, b| (a - rough).abs().total_cmp(&(b - rough).abs()))
                     .filter(|t| (t - rough).abs() <= near);
-                // where the high tones are gone, the low one has to do
-                if best.is_some() || fine.is_empty() {
+                // where the high tones are gone, the low one has to do, if it is sure enough
+                if best.is_some() || fine.is_empty() || starts && near < 0.25 {
                     all.push(Heard {
                         voice,
                         tape: best.unwrap_or(rough),
@@ -804,7 +810,7 @@ fn sung<W: Write>(out: &mut W, at: &mut u64, sound: &Sound, when: f64) -> io::Re
             };
             let all: Vec<_> = (0..hands).filter_map(work).collect();
             all.into_iter()
-                .map(|t| t.join().unwrap_or_default())
+                .map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
                 .collect()
         });
         for p in parts {

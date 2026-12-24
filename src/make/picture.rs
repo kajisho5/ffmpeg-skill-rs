@@ -4,6 +4,7 @@
 use super::source::{by_clock, open_at};
 use ffskill::analysis::run_analysis;
 use ffskill::runner::require_tool;
+use ffskill::state::joined;
 use senses::letters::{Ink, Letters, OWN, Style, plate};
 use serde_json::Value;
 use tiny_skia::{FilterQuality, Mask, MaskType, Pixmap, PixmapPaint, Transform};
@@ -154,11 +155,7 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
         let k = (room / s.size.0 as f32).min(high / s.size.1 as f32);
         let (w, h) = ((s.size.0 as f32 * k) as u32, (s.size.1 as f32 * k) as u32);
         let c = still(s.source, s.meta, s.moment, w, h);
-        (
-            c,
-            a.join().ok().flatten(),
-            b.and_then(|b| b.join().ok().flatten()),
-        )
+        (c, joined(a), b.and_then(joined))
     });
     let after = top + (high - ch as f32) / 2.0;
     put(&mut on, &first?, right, after);

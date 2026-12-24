@@ -57,7 +57,8 @@ def package(out: Path, programs: dict, v: str):
 PLUGIN_README = f"""# ffmpeg-skill, as a plugin
 
 The skill in `skills/{NAME}/SKILL.md`, by which an agent edits video and sound on your machine. The program is not in here:
-the skill starts it with `npx -y {NAME}`, which needs Node.js 18 or newer and fetches it from npm once. It also needs
+the skill starts the version it was written for with `npx`, which needs Node.js 18 or newer and fetches it from npm
+once; from then on it works without a network. It also needs
 [FFmpeg](https://ffmpeg.org/download.html); `npx -y {NAME} setup` gets that too, and puts the program on PATH.
 
 Every release writes this branch anew. The source, the changelog and the documentation: {HOME}
@@ -71,6 +72,14 @@ def plugin(out: Path):
             (out / name).parent.mkdir(parents=True)
             (out / name).write_text(json.dumps(holds, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     shutil.copytree(ROOT / "skills", out / "skills")
+    # The very version this page was written for, fetched once. By its name alone npm asks its registry on every
+    # call: a second each time, and more than a minute where there is no network.
+    page = out / "skills" / NAME / "SKILL.md"
+    text = page.read_text(encoding="utf-8")
+    call = f"`npx -y {NAME}`"
+    if text.count(call) != 1:
+        raise SystemExit(f"{page.name} names {call} {text.count(call)} times, not once")
+    page.write_text(text.replace(call, f"`npx -y --prefer-offline {NAME}@{version()}`"), encoding="utf-8")
     (out / "assets").mkdir()
     for to in ("assets", ".claude-plugin"):  # the second is where Claude's plugin directory looks
         shutil.copy(ROOT / "assets" / "icon.png", out / to)

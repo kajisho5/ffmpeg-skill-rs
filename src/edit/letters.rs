@@ -14,7 +14,10 @@ use editing::pages::{Page, Shape, Unit, pages, rows};
 use editing::places::Safe;
 use editing::plan::free;
 use editing::style::{Ink, Measure, Style};
-use editing::{breaks, facts::Heard};
+use editing::{
+    breaks,
+    facts::{Heard, Word},
+};
 use ffskill::state::{die_hint, note};
 use senses::letters::Letters;
 
@@ -111,12 +114,17 @@ fn listened(w: &Wish, work: &Work) -> Vec<Heard> {
             continue;
         }
         let mut h = hear(&p.src, &stretches);
-        h.words
-            .retain(|x| stretches.iter().any(|k| x.start < k.1 && k.0 < x.end));
-        for x in &mut h.words {
-            x.start = begins + pace::moved_near(x.start, &stretches) / w.speed;
-            x.end = begins + pace::moved_near(x.end, &stretches) / w.speed;
-        }
+        let own = |x: &Word| {
+            let to = pace::went(x.start, x.end, &stretches).into_iter();
+            to.map(|(from, to)| Word {
+                start: begins + from / w.speed,
+                end: begins + to / w.speed,
+                ..x.clone()
+            })
+            .collect::<Vec<_>>()
+        };
+        h.words = h.words.iter().flat_map(own).collect();
+        h.words.sort_by(|a, b| a.start.total_cmp(&b.start));
         later(&mut h);
         out.push(h);
     }
@@ -142,20 +150,27 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
     if wanted == "auto" {
         let shape = Shape::subtitles(widest, 2);
         let (mut out, mut from, mut language) = (vec![], String::new(), String::from("en"));
+        let mut odd = vec![];
         {
             let mut width = captions::spaced(&mut letters, &look.style);
             for h in listened(w, work) {
                 out.extend(pages(&h.words, &h.language, &shape, |t| width(t)));
+                odd.extend(h.words.iter().cloned());
                 (from, language) = (h.from, h.language);
             }
         }
         // two that melt into each other may both speak for a moment
         out.sort_by(|a, b| a.start.total_cmp(&b.start));
+        // the last one stays to be read, but not longer than there is a picture
+        let end = work.seconds();
+        for p in &mut out {
+            p.end = p.end.min(end);
+        }
         if out.is_empty() {
             note("nobody says anything: there are no captions");
         }
         return Some(Said {
-            did: format!("captions from {from}"),
+            did: format!("captions from {from}{}", captions::doubtful(&odd)),
             pages: out,
             language,
             look,
@@ -173,15 +188,16 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
     let end = work.seconds();
     let went = |a: f64, b: f64| match w.inputs.len() {
         1 => work.went(a, b, w.speed),
-        _ => (a < end).then_some((a, b)),
+        _ if a < end => vec![(a, b)],
+        _ => vec![],
     };
     let all: String = cues.iter().map(|c| c.2.as_str()).collect();
     let language = language_of(&all);
     letters = Letters::new(language, &[]);
-    let out: Vec<Page> = cues
+    let mut out: Vec<Page> = cues
         .iter()
-        .filter_map(|c| {
-            let (start, until) = went(c.0, c.1)?;
+        .flat_map(|c| went(c.0, c.1).into_iter().map(move |t| (t, c)))
+        .map(|((start, until), c)| {
             let end = until.min(end);
             let lines = if w.burned() {
                 let text = ffskill::captions::strip_markup(&c.2);
@@ -195,10 +211,11 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
                 .filter(|l| !l.is_empty())
                 .map(|text| vec![Unit { text, start, end }])
                 .collect();
-            Some(Page { start, end, lines })
+            Page { start, end, lines }
         })
         .filter(|p: &Page| p.end - p.start > 0.02 && !p.lines.is_empty())
         .collect();
+    out.sort_by(|a, b| a.start.total_cmp(&b.start));
     look.lines = out.iter().map(|p| p.lines.len()).max().unwrap_or(1).max(2);
     if out.is_empty() {
         note("no cue falls into what is kept: there are no captions");

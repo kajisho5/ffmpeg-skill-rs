@@ -238,14 +238,15 @@ fn parts(stays: &[bool], words: &[Word], seconds: f64) -> Vec<Part> {
     out
 }
 
-/// To whole frames; two that touch become one.
+/// To whole frames; two that touch become one. They stay in the order they are given in: what comes later in
+/// the source may come first here.
 pub fn whole(src: &Clip, kept: &[(f64, f64)]) -> Vec<(u64, u64)> {
     let last = src.frame(src.seconds).max(1);
     let mut out: Vec<(u64, u64)> = vec![];
     for (from, to) in kept {
         let (x, y) = (src.frame(*from), src.frame(*to).min(last));
         match out.last_mut() {
-            Some(p) if x <= p.1 => p.1 = p.1.max(y),
+            Some(p) if p.0 <= x && x <= p.1 => p.1 = p.1.max(y),
             _ if y > x => out.push((x, y)),
             _ => {}
         }

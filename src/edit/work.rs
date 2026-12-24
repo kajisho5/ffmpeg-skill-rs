@@ -86,18 +86,20 @@ impl Work {
         let before: u64 = self.parts[..i].iter().map(|p| p.frames).sum();
         before - i as u64 * self.overlap
     }
-    /// Where the time from `a` to `b` of the inputs' own clock went; None where nothing of it is kept.
-    pub fn went(&self, a: f64, b: f64, speed: f64) -> Option<(f64, f64)> {
-        let mut out: Option<(f64, f64)> = None;
+    /// Where the time from `a` to `b` of the inputs' own clock went: nowhere, to one place, or to several where
+    /// the stretches change their order.
+    pub fn went(&self, a: f64, b: f64, speed: f64) -> Vec<(f64, f64)> {
+        let mut out: Vec<(f64, f64)> = vec![];
         for (i, p) in self.parts.iter().enumerate() {
-            let kept = p.stretches();
-            if !kept.iter().any(|k| a < k.1 && k.0 < b) {
-                continue;
-            }
             let begins = self.frame.seconds(self.begins(i));
-            let at = |t: f64| begins + pace::moved_near(t, &kept) / speed;
-            let o = out.unwrap_or((f64::INFINITY, 0.0));
-            out = Some((o.0.min(at(a)), o.1.max(at(b))));
+            for (x, y) in pace::went(a, b, &p.stretches()) {
+                let one = (begins + x / speed, begins + y / speed);
+                match out.last_mut() {
+                    // parts that melt into each other overlap
+                    Some(l) if one.0 - l.1 < 0.02 && one.1 > l.0 => l.1 = l.1.max(one.1),
+                    _ => out.push(one),
+                }
+            }
         }
         out
     }

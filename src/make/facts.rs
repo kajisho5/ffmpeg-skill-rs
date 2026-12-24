@@ -10,7 +10,7 @@ use editing::facts::{Face, Heard, Look, Seen, Word};
 use editing::pace;
 use ffskill::heard;
 use ffskill::see;
-use ffskill::state::die_hint;
+use ffskill::state::{die_hint, joined, warn};
 use senses::faces::Finder;
 use senses::voice;
 use senses::whisper::Track;
@@ -91,7 +91,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
         let waiting = || {
             super::going_on("another run is listening to this file: waiting for what it hears ...")
         };
-        let kept = cache.once("heard", &on, waiting, || {
+        let kept = cache.once_heard((&src.path, "a:0"), "heard", &on, waiting, || {
             let mut out = nothing();
             let pcm = sound::for_the_ear(src, hull);
             let chances = voice::chances(&pcm);
@@ -131,9 +131,11 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
                     *s = (s.0 + from, s.1 + from);
                 }
             }
-            to_json(&out)
+            Some(to_json(&out))
         });
-        out = from_json(&kept).unwrap_or_else(nothing);
+        out = kept
+            .and_then(|kept| from_json(&kept))
+            .unwrap_or_else(nothing);
     }
     if let Some(f) = &ask.file {
         let said = listen::from_file(f, ask.language.as_deref().unwrap_or(""));
@@ -269,15 +271,19 @@ pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
     if src.seconds <= LOOK_AT_ALL {
         runs.push((0.0, src.seconds));
     } else {
+        let mut spans = spans.to_vec();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         for k in spans {
             match runs.last_mut() {
-                Some(r) if k.0 - r.1 < 5.0 => r.1 = k.1,
-                _ => runs.push(*k),
+                Some(r) if k.0 - r.1 < 5.0 => r.1 = r.1.max(k.1),
+                _ => runs.push(k),
             }
         }
     }
     let mut finder: Option<Finder> = None;
     let mut all = Seen::default();
+    // a look that failed is not a look that found nobody
+    let mut blind: Option<String> = None;
     for (from, to) in runs {
         let on = json!({"from": few(from), "to": few(to), "rate": LOOKS});
         let kept = cache.once(
@@ -289,10 +295,23 @@ pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
                     super::going_on("looking for faces ...");
                 }
                 let finder = finder.get_or_insert_with(Finder::new);
-                seen_to_json(&see::look(finder, &src.path, src.shown, from, to, LOOKS))
+                match see::look(finder, &src.path, src.shown, from, to, LOOKS) {
+                    Ok(seen) => Some(seen_to_json(&seen)),
+                    Err(why) => {
+                        blind = Some(why);
+                        None
+                    }
+                }
             },
         );
-        all.add(seen_from_json(&kept).unwrap_or_default());
+        all.add(kept.and_then(|k| seen_from_json(&k)).unwrap_or_default());
+    }
+    if let Some(why) = blind {
+        warn(
+            &format!("nobody could look for faces in {}: {why}", src.path),
+            "faces_not_looked_for",
+            vec![],
+        );
     }
     all
 }
@@ -302,6 +321,6 @@ pub fn both(src: &Source, ask: &Ask, cache: &Cache) -> (Heard, Option<Seen>) {
     std::thread::scope(|s| {
         let eyes = (src.seconds <= LOOK_AT_ALL).then(|| s.spawn(|| seen(src, &[], cache)));
         let h = heard(src, ask, cache, |_, _| {});
-        (h, eyes.and_then(|e| e.join().ok()))
+        (h, eyes.map(joined))
     })
 }

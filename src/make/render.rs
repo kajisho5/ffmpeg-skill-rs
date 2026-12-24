@@ -9,7 +9,7 @@ use editing::captions::{band, top};
 use editing::pace;
 use editing::plan::Plan;
 use ffskill::runner::{ffmpeg_base, make_temp_dir, remove_temp_dir, run_ffmpeg};
-use ffskill::state::st;
+use ffskill::state::{joined, st};
 use senses::letters::Letters;
 use senses::voice;
 
@@ -92,7 +92,7 @@ pub fn render(
             })
         });
         run_ffmpeg(cmd, true);
-        ear.and_then(|e| e.join().ok().flatten())
+        ear.and_then(joined)
     });
     if std::env::var("FFMPEG_SKILL_TIMES").is_ok_and(|v| v == "keep") {
         eprintln!(

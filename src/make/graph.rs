@@ -169,14 +169,19 @@ fn groups<'a>(pieces: &'a [(u64, u64)], src: &Source) -> Vec<&'a [(u64, u64)]> {
     const NEAR: f64 = 10.0;
     let large = (src.shown.0 * src.shown.1) as f64 / (1920.0 * 1080.0);
     let most = (12.0 / large.max(1.0)).max(2.0) as usize;
+    // a file is read forwards: what goes back in it is opened again, however many there are
+    let back = |i: usize| pieces[i].0 < pieces[i - 1].1;
     let mut far: Vec<(usize, u64)> = (1..pieces.len())
         .map(|i| (i, pieces[i].0.saturating_sub(pieces[i - 1].1)))
         .filter(|(_, gap)| src.time(*gap) > NEAR)
         .collect();
     far.sort_by_key(|f| std::cmp::Reverse(f.1));
     far.truncate(most - 1);
-    far.sort_unstable();
-    let ends = far.iter().map(|f| f.0).chain([pieces.len()]);
+    let mut starts: Vec<usize> = far.iter().map(|f| f.0).collect();
+    starts.extend((1..pieces.len()).filter(|i| back(*i)));
+    starts.sort_unstable();
+    starts.dedup();
+    let ends = starts.into_iter().chain([pieces.len()]);
     let mut from = 0;
     ends.map(|to| &pieces[std::mem::replace(&mut from, to)..to])
         .collect()

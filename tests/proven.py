@@ -89,11 +89,11 @@ def meant(ws):
     pieces = [list(p) for p in kinds.get("input", [])]
     if "time" in kinds:
         pieces = [[pieces[0][0], a, b] for a, b in kinds["time"][0]]
-    # what follows itself without a gap is no cut
+    # what begins inside the one before it, or right behind it, goes on with it
     joined = []
     for p in pieces:
-        if joined and joined[-1][0] == p[0] and abs(joined[-1][2] - p[1]) < 0.02:
-            joined[-1][2] = p[2]
+        if joined and joined[-1][0] == p[0] and joined[-1][1] <= p[1] < joined[-1][2] + 0.02:
+            joined[-1][2] = max(joined[-1][2], p[2])
         else:
             joined.append(p)
     return joined, kinds.get("speed", [1])[0], "mute" in kinds

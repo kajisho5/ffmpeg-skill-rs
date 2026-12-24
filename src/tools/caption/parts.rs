@@ -28,7 +28,7 @@ const MOST: usize = 200;
 /// Seconds of talk without a caption that nobody leaves out by accident.
 const LEFT_OUT: f64 = 8.0;
 /// A word whisper was so little sure of is worth a second look.
-const UNSURE: f32 = 0.45;
+const UNSURE: f32 = editing::captions::UNSURE;
 
 pub(super) fn options() -> Vec<Opt> {
     vec![

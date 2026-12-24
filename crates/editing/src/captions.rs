@@ -219,3 +219,63 @@ impl Title {
         self.lines.len() as f32 * self.step()
     }
 }
+/// Below this the listener itself was not sure what somebody said.
+pub const UNSURE: f32 = 0.5;
+
+/// Words that may be wrong, each with its time, so that somebody who knows the names looks at five words and
+/// not at all of them. Empty where nothing is in doubt.
+pub fn doubtful(words: &[Word]) -> String {
+    const MOST: usize = 5;
+    let mark = |c: char| !c.is_alphanumeric();
+    // a short word of every day is seldom the one that matters; a name is
+    let matters = |w: &&Word| {
+        let t = w.text.trim().trim_matches(mark);
+        let least = if t.is_ascii() { 4 } else { 2 };
+        w.sure < UNSURE && t.chars().count() >= least
+    };
+    let mut odd: Vec<&Word> = words.iter().filter(matters).collect();
+    odd.sort_by(|a, b| a.sure.total_cmp(&b.sure));
+    let more = odd.len().saturating_sub(MOST);
+    odd.truncate(MOST);
+    odd.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let one = |w: &&Word| {
+        let (m, s) = ((w.start / 60.0) as u64, w.start % 60.0);
+        format!("{} ({m}:{s:04.1})", w.text.trim().trim_matches(mark))
+    };
+    let mut said: Vec<String> = odd.iter().map(one).collect();
+    if more > 0 {
+        said.push(format!("{more} more"));
+    }
+    match said.is_empty() {
+        true => String::new(),
+        false => format!("; not sure of: {}", said.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_words_in_doubt_are_the_ones_that_matter() {
+        let word = |text: &str, start: f64, sure: f32| Word {
+            text: text.into(),
+            start,
+            end: start + 0.3,
+            sure,
+        };
+        assert_eq!(doubtful(&[word("Hello", 0.0, 0.9)]), "");
+        let all = [
+            word(" the", 1.0, 0.1),
+            word(" Kettering,", 62.4, 0.3),
+            word(" harbour", 5.0, 0.49),
+            word("山田", 7.0, 0.2),
+        ];
+        assert_eq!(
+            doubtful(&all),
+            "; not sure of: harbour (0:05.0), 山田 (0:07.0), Kettering (1:02.4)"
+        );
+        let many: Vec<Word> = (0..9).map(|i| word("something", i as f64, 0.4)).collect();
+        assert!(doubtful(&many).ends_with("(0:04.0), 4 more"));
+    }
+}

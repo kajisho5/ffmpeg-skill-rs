@@ -4,7 +4,7 @@
 use super::level::{self, Sound};
 use super::source::Source;
 use ffskill::analysis::run_analysis;
-use ffskill::runner::{limit_for, require_tool, stream_child, timed_out};
+use ffskill::runner::{fail, limit_for, require_tool, stream_child, timed_out};
 use ffskill::state::die;
 use std::io::{BufWriter, Write};
 
@@ -101,8 +101,18 @@ fn pairs(raw: &[u8]) -> impl Iterator<Item = [f32; 2]> {
 }
 
 /// The kept pieces of the sound one after the other. `pieces`: the first and last-plus-one sample
-/// (at [`RATE`]) of each, in order. Every join fades over 5 ms, so none of them clicks.
+/// (at [`RATE`]) of each, in the order they are to be heard in. Every join fades over 5 ms, so none of them
+/// clicks.
 pub fn cut(src: &Source, pieces: &[(u64, u64)]) -> Sound {
+    // what goes back in the source is read by itself
+    let mut out = vec![];
+    for forward in pieces.chunk_by(|a, b| a.1 <= b.0) {
+        out.extend(cut_forward(src, forward));
+    }
+    out
+}
+
+fn cut_forward(src: &Source, pieces: &[(u64, u64)]) -> Sound {
     const FADE: u64 = RATE / 200;
     let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
         return vec![];
@@ -151,8 +161,12 @@ pub fn cut(src: &Source, pieces: &[(u64, u64)]) -> Sound {
         }
         true
     });
-    if ran.is_none() {
+    let Some(ran) = ran else {
         timed_out(&cmd, limit.unwrap_or(0.0));
+    };
+    // what could not be read is not silent
+    if ran.code != 0 {
+        fail(&cmd, ran.code, &ran.stderr, None);
     }
     // a sound track shorter than the picture ends in silence
     out.resize(wanted as usize, [0.0, 0.0]);

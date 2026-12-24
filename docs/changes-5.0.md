@@ -96,6 +96,30 @@ The same goes for a call of this program: `ffmpeg-skill prove "ffmpeg-skill edit
 wishes together at random and holds each `edit` against them this way. It found that `--speed` together with `--fps`
 (or a speed like 1.5) chose the pictures unevenly, so that the motion limped; they are even now.
 
+## The same call twice, and what goes wrong half-way
+
+- The same `edit` or `make short` once more gives the same answer in a tenth of a second and makes nothing again, as
+  long as the files are as the first call left them. While the first one is still at it, the second waits for it. A
+  caller whose shell lost patience just asks again.
+- `tests/faults.py` lets FFmpeg fail at its first start, its second, and so on, and kills calls at random moments. A
+  sound that could not be read made a silent video that "passed all checks"; a look for faces that failed counted as
+  "nobody is there", and was remembered. Both end with an error or a warning now.
+- A file that is written while its check fails is named: it is there, and it is not checked.
+
+## Hearing and seeing less often
+
+- What was heard is known by its sound: a copy, another name or another picture over the same sound is not listened to
+  again.
+- Faces are looked for where something changes. Where somebody sits still, a quarter of the looks is enough: half the
+  work for the same frame.
+- Captions from speech name the words the listener was not sure of, with their times. A size limit that costs
+  sharpness says what it would take to keep the picture as large as it was.
+
+## Stretches in any order, captions side by side
+
+- `edit --only 5:00-5:20,0:10-0:40` puts the later moment first; the earlier one was dropped without a word.
+- Captions that are up at the same time stand above each other; the second one was hidden before.
+
 ## Smaller
 
 `edit --smaller` no longer takes one strength for every video. It tries a few moments at two strengths at once, goes

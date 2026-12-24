@@ -464,25 +464,65 @@ pub fn moved(t: f64, kept: &[(f64, f64)]) -> Option<f64> {
     None
 }
 
-/// `moved`, with a moment that was taken out put at the join.
+/// `moved`, with a moment that was taken out put at the join: where that begins which follows it in the source.
 pub fn moved_near(t: f64, kept: &[(f64, f64)]) -> f64 {
     let mut before = 0.0;
+    // a moment of the source, and where it is now
+    type Known = Option<(f64, f64)>;
+    let (mut next, mut last): (Known, Known) = (None, None);
     for (a, b) in kept {
-        if t < *a {
-            return before;
-        }
-        if t <= *b {
+        if (*a..=*b).contains(&t) {
             return before + t - a;
+        }
+        if t < *a && next.is_none_or(|n| *a < n.0) {
+            next = Some((*a, before));
+        }
+        before += b - a;
+        if *b < t && last.is_none_or(|l| l.0 < *b) {
+            last = Some((*b, before));
+        }
+    }
+    next.or(last).map_or(0.0, |n| n.1)
+}
+
+/// Where a stretch of the source went: what of it was kept, on the clock of what was kept and in its order.
+/// Parts that follow each other there are one.
+pub fn went(from: f64, to: f64, kept: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let (mut before, mut out) = (0.0, Vec::<(f64, f64)>::new());
+    for (a, b) in kept {
+        let (x, y) = (from.max(*a), to.min(*b));
+        if y > x {
+            let one = (before + x - a, before + y - a);
+            match out.last_mut() {
+                Some(l) if one.0 - l.1 < 0.02 => l.1 = one.1,
+                _ => out.push(one),
+            }
         }
         before += b - a;
     }
-    before
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::speaking::STEP;
+
+    #[test]
+    fn what_comes_later_in_the_source_may_come_first() {
+        // the best moment first, then the beginning
+        let kept = [(20.0, 25.0), (3.0, 9.0)];
+        assert_eq!(moved_near(22.0, &kept), 2.0);
+        assert_eq!(moved_near(4.0, &kept), 6.0);
+        // taken out: where the next one of the source begins, or the last one ends
+        assert_eq!(moved_near(1.0, &kept), 5.0);
+        assert_eq!(moved_near(12.0, &kept), 0.0);
+        assert_eq!(moved_near(30.0, &kept), 5.0);
+        assert_eq!(went(8.0, 21.0, &kept), [(0.0, 1.0), (10.0, 11.0)]);
+        assert_eq!(went(10.0, 12.0, &kept), []);
+        // in the source's order a cut goes unnoticed
+        assert_eq!(went(1.0, 6.0, &[(0.0, 2.0), (5.0, 8.0)]), [(1.0, 3.0)]);
+    }
 
     fn word(text: &str, start: f64, end: f64) -> Word {
         Word {

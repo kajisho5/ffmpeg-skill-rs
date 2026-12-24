@@ -239,12 +239,24 @@ fn naming(language: &str, names: &[String]) -> Manner {
 
 /// Where somebody speaks in a track, 31 times a second. It is found out once for a file, so that every
 /// run divides it at the same places.
-fn chances_in(cache: &Cache, stream: i128, pcm: impl FnOnce() -> Vec<f32>) -> Vec<f32> {
+fn chances_in(
+    (cache, path): (&Cache, &str),
+    stream: i128,
+    pcm: impl FnOnce() -> Vec<f32>,
+) -> Vec<f32> {
+    let track = format!("a:{stream}");
     let find = || {
         let found = senses::voice::chances(&pcm());
         found.iter().map(|c| (c * 1e4).round() as i64).collect()
     };
-    let kept = cache.once("voice", &json!({"stream": stream.to_string()}), || {}, find);
+    let kept = cache.once_heard(
+        (path, &track),
+        "voice",
+        &json!({"stream": stream.to_string()}),
+        || {},
+        || Some(find()),
+    );
+    let kept = kept.unwrap_or_default();
     let each = kept.as_array().into_iter().flatten();
     each.map(|c| c.as_f64().unwrap_or(0.0) as f32 / 1e4)
         .collect()
@@ -252,7 +264,9 @@ fn chances_in(cache: &Cache, stream: i128, pcm: impl FnOnce() -> Vec<f32>) -> Ve
 
 /// [`chances_in`] for a file.
 pub fn chances(path: &str, stream: i128) -> Vec<f32> {
-    chances_in(&Cache::about(path, true), stream, || track(path, stream))
+    chances_in((&Cache::about(path, true), path), stream, || {
+        track(path, stream)
+    })
 }
 
 /// Seconds each of the [`chances`] stands for.
@@ -355,7 +369,7 @@ pub fn words(path: &str, ask: &Ask) -> Heard {
     }
     let listen = || {
         let pcm = track(path, ask.stream);
-        let chances = chances_in(&cache, ask.stream, || pcm.clone());
+        let chances = chances_in((&cache, path), ask.stream, || pcm.clone());
         let how = |l: &str| match ask.fillers {
             true => hesitating(l, of(FILLER_WORDS, l)),
             false => naming(l, ask.names),
@@ -374,7 +388,11 @@ pub fn words(path: &str, ask: &Ask) -> Heard {
         json!({"language": said.language, "from": said.from, "words": list})
     };
     let waiting = || info("another run is listening to this file: waiting for what it hears");
-    let kept = kept.unwrap_or_else(|| cache.once("words", &ours(ask.within), waiting, listen));
+    let one = format!("a:{}", ask.stream);
+    let on = ours(ask.within);
+    let kept =
+        kept.or_else(|| cache.once_heard((path, &one), "words", &on, waiting, || Some(listen())));
+    let kept = kept.unwrap_or_default();
     let mut heard = from_kept(&kept).unwrap_or(Heard {
         words: vec![],
         language: String::new(),

@@ -9,6 +9,7 @@ use crate::make::graph::{chosen, dimmed, scaled};
 use crate::make::source::by_clock;
 use ffskill::analysis::run_analysis;
 use ffskill::runner::{ffmpeg_base, limit_for, stream_child};
+use ffskill::state::joined;
 use senses::loss::Loss;
 use std::collections::BTreeMap;
 
@@ -45,7 +46,7 @@ pub fn strength(work: &Work, preset: &str, dir: &str) -> Option<Found> {
                 s.spawn(move || near(work, was, long, q, preset, dir))
             };
             let all: Vec<_> = round.iter().map(ask).collect();
-            all.into_iter().map(|t| t.join().ok().flatten()).collect()
+            all.into_iter().map(joined).collect()
         });
         for (q, n) in round.iter().zip(near) {
             tried.insert(*q, n?);

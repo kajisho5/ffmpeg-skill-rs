@@ -81,19 +81,19 @@ fn chapters(w: &Wish, work: &Work) -> Vec<Chapter> {
     let mut all = vec![];
     for (i, p) in work.parts.iter().enumerate() {
         let (kept, begins) = (p.stretches(), work.frame.seconds(work.begins(i)));
-        let went = |t: &Value| {
-            let t = t.as_f64().unwrap_or(0.0);
-            begins + pace::moved_near(t, &kept) / w.speed
-        };
         for c in p.src.meta["chapters"].as_array().into_iter().flatten() {
-            let (from, to) = (went(&c["start"]), went(&c["end"]));
-            // of a chapter that was cut out nothing is left to name
-            if to - from >= 0.2 {
-                let name = c["title"].as_str().unwrap_or("").to_string();
-                all.push(Chapter { from, to, name });
+            let time = |t: &Value| t.as_f64().unwrap_or(0.0);
+            for (from, to) in pace::went(time(&c["start"]), time(&c["end"]), &kept) {
+                let (from, to) = (begins + from / w.speed, begins + to / w.speed);
+                // of a chapter that was cut out nothing is left to name
+                if to - from >= 0.2 {
+                    let name = c["title"].as_str().unwrap_or("").to_string();
+                    all.push(Chapter { from, to, name });
+                }
             }
         }
     }
+    all.sort_by(|a, b| a.from.total_cmp(&b.from));
     all
 }
 

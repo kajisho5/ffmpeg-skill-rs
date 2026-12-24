@@ -20,11 +20,14 @@ use ffskill::probe::{Role, probe};
 use ffskill::runner::{
     ffmpeg_base, make_temp_dir, refuse_output_is_input, remove_temp_dir, run_ffmpeg,
 };
-use ffskill::state::{die_hint, note, st};
+use ffskill::state::{die_hint, joined, note, st};
 use out::{Kind, Quality};
 use serde_json::{Map, Value, json};
 use wish::{To, Wish};
 use work::Work;
+
+/// Bits for each pixel below which a picture loses its clearness.
+const CLEAR: f64 = 0.045;
 
 /// Verbs people use for one wish, and what they add to the call.
 #[rustfmt::skip]
@@ -126,11 +129,7 @@ fn run(w: &Wish, work: &mut Work, dir: &str) {
         } else {
             ready(w, now, dir)
         };
-        (
-            made,
-            eyes.join().unwrap_or_default(),
-            ears.join().unwrap_or_default(),
-        )
+        (made, joined(eyes), joined(ears))
     });
     work.settle(w, looked);
     if let Some(m) = &made {
@@ -415,6 +414,21 @@ fn bytes(path: &str) -> f64 {
 
 /// No bigger than `most`: at the usual quality where that is small enough already, and otherwise with
 /// the bits that fit, in a frame those bits can fill.
+/// What it would take for the picture to stay as large as it was: so much more room, or so much less time.
+fn whole_again(f: &editing::captions::Frame, sound: f64, most: f64, seconds: f64) -> String {
+    let fps = f.rate.0 as f64 / f.rate.1 as f64;
+    let needs = CLEAR * f.width as f64 * f.height as f64 * fps.min(30.0) + sound;
+    let (room, long) = (needs * seconds / (8.0 * 0.96), most * 8.0 * 0.96 / needs);
+    // rounded to the side that is enough
+    let size = (room / 1e5).ceil() / 10.0;
+    format!(
+        "{}x{} needs {size:.1} MB, or no more than {:.0} s",
+        f.width,
+        f.height,
+        long.floor().max(1.0)
+    )
+}
+
 fn small(
     w: &Wish,
     work: &mut Work,
@@ -454,7 +468,7 @@ fn small(
     let each = |k: f64| left / (f.width as f64 * f.height as f64 * k * k * fps.min(30.0));
     let mut k = 1.0;
     if w.size.is_none() {
-        while each(k) < 0.045 && f.width.min(f.height) as f64 * k > 240.0 {
+        while each(k) < CLEAR && f.width.min(f.height) as f64 * k > 240.0 {
             k *= 0.8;
         }
     }
@@ -500,10 +514,11 @@ fn small(
         work.frame.width = crate::make::graph::even(f.width as f64 * k) as u32;
         work.frame.height = crate::make::graph::even(f.height as f64 * k) as u32;
         work.did.push(format!(
-            "made smaller, to {}x{}, so the picture stays clear in {:.1} MB",
+            "made smaller, to {}x{}, so the picture stays clear in {:.1} MB; {}",
             work.frame.width,
             work.frame.height,
-            most / 1e6
+            most / 1e6,
+            whole_again(&f, sound, most, seconds)
         ));
     }
 }
@@ -677,10 +692,8 @@ fn told(w: &Wish, work: &Work, checks: &[Condition]) {
         if !notes.is_empty() {
             doc.insert("notes".into(), json!(notes));
         }
-        println!("{}", Value::Object(doc));
-        return;
+        return crate::again::told(&Value::Object(doc).to_string(), "", &made(w, work));
     }
-    println!("{}", work.output);
     let mut facts = vec![];
     if !matches!(work.kind, Kind::Sound | Kind::Words) {
         facts.push(format!("{}x{}", f.width, f.height));
@@ -694,12 +707,17 @@ fn told(w: &Wish, work: &Work, checks: &[Condition]) {
         facts.push(big);
         facts.push(crate::make::verdict(checks.len(), odd.len()));
     }
-    eprintln!("{}", facts.join(", "));
-    if !work.did.is_empty() {
-        eprintln!("{}", work.did.join("\n"));
-    }
+    let mut said = vec![facts.join(", ")];
+    said.extend(work.did.iter().cloned());
     for c in odd {
-        eprintln!("! {}: {} (wanted {})", c.name, c.got, c.want);
+        said.push(format!("! {}: {} (wanted {})", c.name, c.got, c.want));
     }
-    let _ = w;
+    crate::again::told(&work.output, &said.join("\n"), &made(w, work));
+}
+
+/// The files a call writes.
+fn made(w: &Wish, work: &Work) -> Vec<String> {
+    let mut all = vec![work.output.clone()];
+    all.extend(beside(w).cloned());
+    all
 }

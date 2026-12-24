@@ -10,7 +10,7 @@ use super::render::{self, How};
 use super::source::Source;
 use super::{page, picture};
 use editing::edit::{self, Edit};
-use editing::facts::Heard;
+use editing::facts::{Heard, Word};
 use editing::places::{FRAMES, PLACES};
 use editing::plan::{OldText, WHOLE};
 use editing::{camera, pace, plan, sentences};
@@ -638,7 +638,22 @@ fn did(src: &Source, h: &Heard, e: &Edit, plan: &plan::Plan, made: &render::Made
         did.push(super::left_out(plan.window.view));
     }
     if !plan.pages.is_empty() {
-        did.push(format!("{} captions from {}", plan.pages.len(), h.from));
+        // what is doubtful is told on the clock of the clip, where somebody can listen to it
+        let said = |w: &Word| {
+            let to = pace::went(w.start, w.end, &plan.kept).into_iter().next();
+            to.map(|(start, end)| Word {
+                start,
+                end,
+                ..w.clone()
+            })
+        };
+        let odd: Vec<Word> = h.words.iter().filter_map(said).collect();
+        did.push(format!(
+            "{} captions from {}{}",
+            plan.pages.len(),
+            h.from,
+            editing::captions::doubtful(&odd)
+        ));
     }
     if plan.title.is_some() {
         did.push("title over the first seconds".into());
@@ -766,34 +781,42 @@ impl Told<'_> {
                     doc.insert(k.into(), json!(v));
                 }
             }
-            println!("{}", Value::Object(doc));
-            return;
+            return crate::again::told(&Value::Object(doc).to_string(), "", &self.files());
         }
-        println!("{}", self.output);
         let checks = match (dry, odd.len()) {
             (true, _) => "nothing written (dry run)".into(),
             (_, n) => super::verdict(self.conditions.len(), n),
         };
-        eprintln!(
+        let mut said = vec![format!(
             "{}x{}, {:.1} s, {checks}",
             f.width,
             f.height,
             self.plan.seconds()
-        );
-        eprintln!("{}", self.did.join("\n"));
+        )];
+        said.extend(self.did.iter().cloned());
         for c in odd {
-            eprintln!("! {}: {} (wanted {})", c.name, c.got, c.want);
+            said.push(format!("! {}: {} (wanted {})", c.name, c.got, c.want));
         }
         for (what, why, run) in &self.not_done {
             let run = run.as_ref().map_or(String::new(), |r| format!(" -> {r}"));
-            eprintln!("! no {what}: {why}{run}");
+            said.push(format!("! no {what}: {why}{run}"));
         }
         if let Some(p) = &self.sheet {
-            eprintln!("before and after: {p}");
+            said.push(format!("before and after: {p}"));
         }
         if let Some(p) = &self.page {
-            eprintln!("review page: {p}");
+            said.push(format!("review page: {p}"));
         }
+        crate::again::told(self.output, &said.join("\n"), &self.files());
+    }
+
+    /// The files the call writes.
+    fn files(&self) -> Vec<String> {
+        let more = [&self.sheet, &self.page].into_iter().flatten();
+        let more = more.map(|p| p.to_string());
+        std::iter::once(self.output.to_string())
+            .chain(more)
+            .collect()
     }
 
     fn all(&self, src: &Source, h: &Heard, e: &Edit) {

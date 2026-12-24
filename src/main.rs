@@ -3,6 +3,7 @@
 // what the head of a match or an if-let holds is held to the end of its body: read it before
 #![warn(clippy::significant_drop_in_scrutinee)]
 
+mod again;
 mod edit;
 mod install;
 mod make;
@@ -159,6 +160,9 @@ fn main() {
     };
     ffskill::args::set_call(&name, words);
     let run = || {
+        if matches!(name.as_str(), "edit" | "make") {
+            again::begin(&name, &ffskill::args::argv());
+        }
         start();
         ffskill::planfile::at_end();
     };

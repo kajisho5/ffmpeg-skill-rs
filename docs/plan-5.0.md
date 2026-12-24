@@ -78,5 +78,9 @@ for `caption --font-size`.
 3. The release job builds five programs (Linux x64 and arm64, macOS arm64 and x64, Windows x64, which Windows on
    ARM runs too), runs the tests on the system each is for, packs them with `npm/build.py`, publishes to npm and
    attaches the same programs with their checksums to the GitHub release. Whole or not at all.
-4. A plugin installed from git, without npm, holds only the page `skill/SKILL.md`: it starts the program as
-   `npx -y ffmpeg-skill`.
+4. A plugin installed from git, without npm, holds only the page `skill/SKILL.md`: it starts the very version it was
+   written for with `npx`, which fetches it once. A new release reaches it with the plugin's own update, not in the
+   middle of somebody's work.
+5. A release can be taken back. `npm dist-tag add ffmpeg-skill@BEFORE latest`, by the owner, gives everybody who asks by
+   name the version before it, within minutes; `npm deprecate` tells whoever has the bad one. The branch `plugin` only
+   moves forward: it gets one more commit with the tree of the release before. Nothing is ever deleted from npm.
