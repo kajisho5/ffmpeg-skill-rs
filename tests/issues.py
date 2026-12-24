@@ -202,6 +202,16 @@ def premiere():
     return "an xmeml with both cuts, picture and sound"
 
 
+def steps_tell_all():
+    video("in.mp4", "1280x720", 1)
+    video("in2.mp4", "640x480", 1, rate=30)
+    Path("p.json").write_text(json.dumps({"output": "o.mp4", "clips": [{"src": "in.mp4"}, {"src": "in2.mp4"}]}))
+    d = doc("render p.json --staged --overwrite")
+    assert d["commands"] and not any("characters, all of them" in c for c in d["commands"]), d["commands"]
+    assert d.get("encode"), sorted(d)
+    return "a render has the commands of its steps, whole"
+
+
 def one_count():
     n = len([t for t in json.loads(run("tools --json").stdout)["tools"] if "same_as" not in t])
     wrong = []
@@ -238,7 +248,7 @@ def old_captions():
 
 
 CASES = [("947", broll_in_surround), ("948", mcp_schemas), ("853", mcp_one_form), ("942", dry_run_writes_nothing), ("940", small_ones), ("939 935", two_tracks), ("936 860", aspect_alone), ("895 887", beats),
-         ("892 889", gifs), ("894 696", chapters_and_fields), ("879", thai), ("849", premiere), ("850", one_count), ("945", no_grades), ("835", portuguese), ("902", old_captions)]
+         ("892 889", gifs), ("894 696", chapters_and_fields), ("879", thai), ("849", premiere), ("render", steps_tell_all), ("850", one_count), ("945", no_grades), ("835", portuguese), ("902", old_captions)]
 bad = 0
 for numbers, case in CASES:
     if args.only and args.only not in numbers.split():

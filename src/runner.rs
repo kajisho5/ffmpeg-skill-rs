@@ -240,6 +240,7 @@ fn capture_child(
     let mut child = match Command::new(&cmd[0])
         .args(&cmd[1..])
         .envs(crate::gpu::child_env())
+        .envs(sibling.then_some((WHOLE_ENV, "1")))
         .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1850,11 +1851,14 @@ pub fn check_existing_output(cmd: &[String]) {
     refuse_existing_outputs(std::slice::from_ref(output));
 }
 
+/// Set for a tool that is a step of another one, which reads the commands off what is shown.
+const WHOLE_ENV: &str = "_FFMPEG_SKILL_WHOLE";
+
 /// A command as it is shown while it runs. An agent pays for every letter it reads, and a graph of some
 /// thousand tells it nothing: such a one is named by what it writes. A dry run and `--json` have all of it.
 fn in_short(cmd: &[String], line: &str) -> String {
     const LONG: usize = 1200;
-    if line.len() <= LONG {
+    if line.len() <= LONG || std::env::var_os(WHOLE_ENV).is_some() {
         return line.into();
     }
     let writes = cmd.last().map_or("", String::as_str);

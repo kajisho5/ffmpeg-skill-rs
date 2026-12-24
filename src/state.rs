@@ -323,12 +323,10 @@ pub fn merge_collector(doc: &mut Map<String, Value>) {
 /// End the run (emit.die): "error: ..." and "hint: ..." on stderr, under --json the failure
 /// document on stdout, exit code 1 unless `opts.code` says otherwise.
 pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
-    let reason = opts.reason.clone();
+    let (reason, msg) = (opts.reason.clone(), msg.into());
     if kind != "interrupted" {
-        for file in left_behind() {
-            note(format!(
-                "{file} was written before this went wrong, and is not checked"
-            ));
+        for file in left_behind().iter().filter(|f| !msg.contains(f.as_str())) {
+            note(format!("{file} was written before this went wrong"));
         }
     }
     let code = say_failure(kind, msg, opts);

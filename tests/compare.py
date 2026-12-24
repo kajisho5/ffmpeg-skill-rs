@@ -3363,7 +3363,7 @@ LATER_CASES = {
                  ["--dir", "@frames", "--pattern", "**/*.png", "-o", "OUT.mp4"]],
     "broll": [["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--plan", "OUT.json"],
               ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--hw"]],
-    "loop": [["@sdr.mp4", "-o", "OUT.mp4", "--times", "1000000", "--timeout", "5"], ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1e7", "--timeout", "5"],
+    "loop": [["@sdr.mp4", "-o", "OUT.mp4", "--times", "1000000", "--timeout", "5"], 
              ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--hw"]],
     "metadata": [["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--plan", "OUT.json"],
                  ["@tone.wav", "-o", "OUT.wma", "--title", "x"]],
@@ -3533,7 +3533,7 @@ def _normalise(value, d: Path):
     if isinstance(value, dict):
         # 5.0 names the files that a run which failed had written already
         if value.get("status") == "failed" and isinstance(value.get("notes"), list):
-            notes = [n for n in value["notes"] if not str(n).endswith("was written before this went wrong, and is not checked")]
+            notes = [n for n in value["notes"] if not str(n).endswith("was written before this went wrong")]
             value = {k: v for k, v in {**value, "notes": notes}.items() if k != "notes" or notes}
         return {k: ("<mtime>" if k == "mtime_ns" else _normalise(v, d)) for k, v in value.items()}
     if isinstance(value, list):

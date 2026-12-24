@@ -3071,16 +3071,15 @@ fn render(
         ("check".into(), check),
         ("snap".into(), Value::Null),
         ("cache".into(), run.cache.report()),
-        (
-            "preview".into(),
-            if preview { json!(true) } else { Value::Null },
-        ),
         ("caption".into(), caption_report),
         ("intermediate_preset".into(), run.preset_used()),
         ("caption_srt".into(), caption_srt),
         ("verification".into(), json!(steps)),
         ("compare_project".into(), compared),
     ];
+    if preview {
+        extra.push(("preview".into(), json!(true)));
+    }
     extra.extend(render_path);
     extra.extend(pics.fields());
     run.emit(&output, extra);

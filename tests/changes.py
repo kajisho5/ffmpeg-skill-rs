@@ -178,6 +178,13 @@ def rendered(o, new, tool="render"):
         o = dict(o, said=[s for s in o["said"] if "--normalize on by default" not in s]) if "said" in o else o
     o = outcome(tool, o, new)
     o["files"] = {k: _written(k, v, new) if isinstance(v, str) else document(tool, v, new) for k, v in o["files"].items()}
+    if isinstance(o.get("doc"), dict):
+        if o["doc"].get("preview", "") is None:
+            del o["doc"]["preview"]
+        if o["doc"].get("status") == "failed" and isinstance(o["doc"].get("notes"), list):
+            o["doc"]["notes"] = [n for n in o["doc"]["notes"] if not str(n).endswith("was written before this went wrong")]
+            if not o["doc"]["notes"]:
+                del o["doc"]["notes"]
     doc = o.get("doc")
     if isinstance(doc, dict) and str(doc.get("output")).endswith(".json") and isinstance(doc.get("output_identity"), dict):
         doc["output_identity"]["size"] = 0  # a project, which is shorter now
@@ -587,9 +594,23 @@ def _table(text):
 _NO_PICTURE = ("audio", "check", "cropdetect", "look", "loudness", "metadata", "probe", "proxy", "report", "scenes", "sync", "verify")
 
 
+def _shown(v):
+    """Sentences 5.0 says otherwise, and a long command, which is shown by what it writes: all of it is in `commands`."""
+    if isinstance(v, dict):
+        return {k: _shown(x) if k != "said" else [_shown(x) for x in v[k] if not str(x).endswith("was written before this went wrong")] for k, x in v.items()}
+    if isinstance(v, list):
+        return [_shown(x) for x in v]
+    if isinstance(v, str):
+        v = re.sub(r" \(\d+ characters, all of them with --json\)$", "", v)
+        v = re.sub(r"^(\s*\$ \S*ffmpeg) .* (\S+)$", r"\1 ... \2", v)
+        v = re.sub(r"(?:hint: )?(?:--?[\w-]+ is not an option of this tool|ffmpeg-skill [a-z]+ --help lists what it takes)", "<its options>", v)
+        return v.replace("the following arguments are required: --dir, --pattern", "sequence needs --dir and --pattern")
+    return v
+
+
 def outcome(tool, o, new=False):
     """Everything one side's run left behind, brought to what the other's can be held against."""
-    o = dict(o)
+    o = _shown(dict(o))
     for key in ("doc", "said", "stdout"):
         if key in o:
             o[key] = document(tool, o[key], new)
