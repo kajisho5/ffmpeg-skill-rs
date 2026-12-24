@@ -10,6 +10,28 @@ use serde_json::{Map, Value, json};
 
 pub const STYLES: &[&str] = &["bold", "box"];
 
+/// What becomes of subtitles that are in the picture already.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Old {
+    /// Where new ones are written, the old ones are left out of the frame; where that would take too
+    /// much of the picture they stay, and no new ones are written over them.
+    #[default]
+    Auto,
+    Cut,
+    Keep,
+}
+
+impl Old {
+    pub const NAMES: &[&str] = &["auto", "cut", "keep"];
+    pub fn named(name: &str) -> Option<Old> {
+        let all = [Old::Auto, Old::Cut, Old::Keep];
+        Old::NAMES.iter().position(|n| *n == name).map(|i| all[i])
+    }
+    pub fn name(self) -> &'static str {
+        Old::NAMES[self as usize]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
     pub place: String,
@@ -26,6 +48,7 @@ pub struct Edit {
     pub fix: Vec<(f64, String)>,
     pub pauses: bool,
     pub captions: bool,
+    pub old_captions: Old,
     pub style: String,
     pub accent: Option<String>,
     /// Height of the captions' middle, 0 the top and 1 the bottom; None finds a free place.
@@ -52,6 +75,7 @@ impl Default for Edit {
             fix: vec![],
             pauses: false,
             captions: true,
+            old_captions: Old::Auto,
             style: "bold".into(),
             accent: None,
             captions_at: None,
@@ -196,6 +220,11 @@ impl Edit {
         put("fix", !self.fix.is_empty(), json!(self.fix));
         put("pauses", self.pauses, json!(true));
         put("captions", !self.captions, json!(false));
+        put(
+            "old_captions",
+            self.old_captions != Old::Auto,
+            json!(self.old_captions.name()),
+        );
         put("style", self.style != plain.style, json!(self.style));
         put("accent", self.accent.is_some(), json!(self.accent));
         put(
@@ -246,6 +275,11 @@ impl Edit {
                 }
                 "pauses" => e.pauses = yes()?,
                 "captions" => e.captions = yes()?,
+                "old_captions" => {
+                    let name = text()?;
+                    one_of("old_captions", &name, Old::NAMES)?;
+                    e.old_captions = Old::named(&name).unwrap_or_default();
+                }
                 "style" => e.style = text()?,
                 "accent" => e.accent = Some(text()?),
                 "captions_at" => e.captions_at = Some(number()?),
@@ -267,7 +301,7 @@ impl Edit {
                 }
                 "lufs" => e.lufs = number()?,
                 _ => {
-                    const KNOWN: [&str; 17] = [
+                    const KNOWN: [&str; 18] = [
                         "for",
                         "frame",
                         "max_seconds",
@@ -277,6 +311,7 @@ impl Edit {
                         "fix",
                         "pauses",
                         "captions",
+                        "old_captions",
                         "style",
                         "accent",
                         "captions_at",

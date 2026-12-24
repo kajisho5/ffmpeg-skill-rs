@@ -504,6 +504,10 @@ function fit() {
   const W = Math.round(w * s * dpr), H = Math.round(h * s * dpr);
   if (pic.width !== W || pic.height !== H) { pic.width = W; pic.height = H; }
 }
+/* of the source's picture only `view` is used (not the subtitles it has already), and of that the frame's window */
+const cropped = () => plan.part < 0.9999 || plan.view[0] > 0 || plan.view[1] < 1;
+const frameAt = edge => { const [top, bottom] = plan.view, high = bottom - top; return plan.across ? [edge, top, plan.part, high] : [0, top + edge * high, 1, plan.part * high]; };
+const downIn = y => (y - plan.view[0]) / (plan.view[1] - plan.view[0]);
 const shown = () => { const v = playing && cur().readyState < 2 ? other() : cur(); return v.readyState >= 2 ? v : null; };
 function draw() {
   if (!about || view === 'done') return;
@@ -516,8 +520,8 @@ function draw() {
   const edge = dragging && dragging.edge !== undefined ? dragging.edge : edgeAt(n);
   if (v) {
     const w = v.videoWidth, h = v.videoHeight;
-    if (plan.across) ctx.drawImage(v, edge * w, 0, plan.part * w, h, 0, 0, W, H);
-    else ctx.drawImage(v, 0, edge * h, w, plan.part * h, 0, 0, W, H);
+    const [x, y, wide, high] = frameAt(edge);
+    ctx.drawImage(v, x * w, y * h, wide * w, high * h, 0, 0, W, H);
   }
   if (zones) covered(W, H);
   const i = pageAt(c);
@@ -552,10 +556,10 @@ let hot = -1;
 function source(v, W, H) {
   if (v) ctx.drawImage(v, 0, 0, W, H);
   const unit = Math.max(2, W / 500);
-  if (plan && plan.part < 0.9999) {
+  if (plan && cropped()) {
     const inside = plan.kept.some(p => pos >= p[0] && pos < p[1]);
     const edge = dragging && dragging.what === 'frame' ? dragging.edge : edgeAt(Math.round(toClip(pos) * fps()));
-    const [x, y, w, h] = plan.across ? [edge * W, 0, plan.part * W, H] : [0, edge * H, W, plan.part * H];
+    const [x, y, w, h] = frameAt(edge).map((v, i) => v * (i % 2 ? H : W));
     ctx.fillStyle = '#0b0b0dab';
     ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(x + w, y, -w, h); ctx.fill('evenodd');
     ctx.strokeStyle = inside ? '#ffd60a' : '#7d7d89'; ctx.lineWidth = unit * 1.8;
@@ -573,8 +577,8 @@ function under([x, y]) {
   if (view === 'source') {
     const f = facesNow().findIndex(q => x >= q[0] && x <= q[0] + q[2] && y >= q[1] && y <= q[1] + q[3]);
     if (f >= 0) return {what: 'face', f};
-    if (plan.part >= 0.9999) return null;
-    const edge = edgeAt(Math.round(toClip(pos) * fps())), a = plan.across ? x : y;
+    if (plan.part >= 0.9999) return null; // nowhere to drag it to
+    const edge = edgeAt(Math.round(toClip(pos) * fps())), a = plan.across ? x : downIn(y);
     return a >= edge && a <= edge + plan.part ? {what: 'frame', from: a, edge0: edge, edge} : null;
   }
   const c = toClip(pos);
@@ -606,7 +610,7 @@ pic.onpointermove = e => {
   }
   if (!pressed.moved) return;
   if (dragging.what === 'frame') {
-    dragging.edge = clamp(dragging.edge0 + (plan.across ? p[0] : p[1]) - dragging.from, 0, 1 - plan.part);
+    dragging.edge = clamp(dragging.edge0 + (plan.across ? p[0] : downIn(p[1])) - dragging.from, 0, 1 - plan.part);
     if (Math.abs(dragging.edge + plan.part / 2 - 0.5) < 0.012) dragging.edge = 0.5 - plan.part / 2;
   } else dragging.at = clamp(dragging.at0 + p[1] - dragging.from, 0.06, 0.94);
   draw();
@@ -616,7 +620,7 @@ pic.onpointerup = () => {
   if (!p) return;
   if (!p.moved) {
     if (p.u && p.u.what === 'face') {
-      const f = facesNow()[p.u.f], [a, b] = shotAt(pos), mid = plan.across ? f[0] + f[2] / 2 : f[1] + f[3] / 2;
+      const f = facesNow()[p.u.f], [a, b] = shotAt(pos), mid = plan.across ? f[0] + f[2] / 2 : clamp(downIn(f[1] + f[3] / 2), 0, 1);
       const still = l => !(l[0] < b && l[1] > a);
       change({follow: [...(edit.follow || []).filter(x => x[0] < a || x[0] >= b), [+pos.toFixed(3), +mid.toFixed(3)]], look_at: (edit.look_at || []).filter(still)});
       toast(say('Follows this person in this shot.', 'このショットではこの人を追います。'));

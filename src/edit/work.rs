@@ -9,10 +9,10 @@ use crate::make::listen;
 use crate::make::sound;
 use crate::make::source::Source;
 use editing::captions::Frame;
-use editing::edit::Edit;
+use editing::edit::{Edit, Old};
 use editing::facts::{Face, Seen};
 use editing::pace::{self, Pace};
-use editing::plan::{Window, framed, whole};
+use editing::plan::{WHOLE, Window, framed, whole};
 use ffskill::state::{die, die_hint, note, st};
 use senses::voice;
 
@@ -201,7 +201,8 @@ fn stretches(
                     .map(|k| (k.0.max(from), k.1.min(to)))
                     .filter(|k| k.1 - k.0 > 0.01)
                     .collect();
-                let off = |t: f64, what: &str| (t > 0.05).then(|| format!("{t:.1} s off the {what}"));
+                let off =
+                    |t: f64, what: &str| (t > 0.05).then(|| format!("{t:.1} s off the {what}"));
                 let both = [off(from, "beginning"), off(end - to, "end")];
                 let both: Vec<String> = both.into_iter().flatten().collect();
                 did.push(if both.is_empty() {
@@ -210,7 +211,10 @@ fn stretches(
                     format!("took {}", both.join(" and "))
                 });
             }
-            _ => note(format!("there is nothing to hear in {}: nothing was trimmed", i.path)),
+            _ => note(format!(
+                "there is nothing to hear in {}: nothing was trimmed",
+                i.path
+            )),
         }
     }
     if w.no_pauses && src.sound {
@@ -455,7 +459,11 @@ fn channels(w: &Wish, work: &mut Work) {
         .flatten()
         .map(|f| Source::any(f))
         .collect();
-    let own = work.parts.iter().map(|p| &p.src).filter(|_| w.audio.is_none());
+    let own = work
+        .parts
+        .iter()
+        .map(|p| &p.src)
+        .filter(|_| w.audio.is_none());
     let all: Vec<(&str, i64)> = own
         .chain(&laid)
         .filter(|s| s.sound)
@@ -463,7 +471,9 @@ fn channels(w: &Wish, work: &mut Work) {
         .collect();
     work.mono = !all.is_empty() && all.iter().all(|s| s.1 == 1);
     if let Some((path, n)) = all.iter().find(|s| s.1 > 2) {
-        note(format!("the sound of {path} has {n} channels; what is made has two"));
+        note(format!(
+            "the sound of {path} has {n} channels; what is made has two"
+        ));
     }
 }
 
@@ -490,7 +500,10 @@ fn melted(seconds: f64, parts: &[Part], rate: (u32, u32), did: &mut Vec<String>)
         ));
     }
     if got > 0 {
-        did.push(format!("{} s crossfades", ffskill::py::g((long * 100.0).round() / 100.0)));
+        did.push(format!(
+            "{} s crossfades",
+            ffskill::py::g((long * 100.0).round() / 100.0)
+        ));
     }
     got
 }
@@ -543,29 +556,35 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
     for (i, p) in work.parts.iter().enumerate() {
         let before = work.begins(i);
         let cropped = matches!(p.shown, Shown::Window(None));
-        let written = w.title.is_some()
-            || w.burned()
-            || !w.letters.is_empty() && w.letters_at.is_none();
+        let written =
+            w.title.is_some() || w.burned() || !w.letters.is_empty() && w.letters_at.is_none();
         let chosen = w.focus.filter(|_| cropped);
-        let seen = if (cropped && !w.centre && chosen.is_none() || written)
-            && w.turn == 0
-            && !p.src.still
-            && p.src.seconds >= 0.5
-            && !st().dry_run
-        {
-            facts::seen(&p.src, &p.stretches(), &Cache::about(&p.src.path, true))
-        } else {
-            Seen::default()
-        };
+        let seen =
+            if (cropped && !w.centre && chosen.is_none() || written || w.old_captions == Old::Cut)
+                && w.turn == 0
+                && !p.src.still
+                && p.src.seconds >= 0.5
+                && !st().dry_run
+            {
+                facts::seen(&p.src, &p.stretches(), &Cache::about(&p.src.path, true))
+            } else {
+                Seen::default()
+            };
         let mut clip = p.src.clip.clone();
         clip.shown = turned(w, &p.src);
-        let nobody = Seen::default();
+        let old_captions = match w.old_captions {
+            Old::Auto if cropped && w.burned() => Old::Cut,
+            Old::Auto => Old::Keep,
+            o => o,
+        };
         let edit = Edit {
+            old_captions,
             look_at: chosen.map_or(vec![], |f| {
                 vec![(0.0, clip.seconds + 1.0, middle(f, clip.shown, frame))]
             }),
             ..Edit::default()
         };
+        let nobody = seen.empty();
         let (window, mut faces) = framed(
             &clip,
             &p.pieces,
@@ -615,12 +634,39 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
                 .into_iter()
                 .map(|(n, f)| (before + (n as f64 * k) as u64, f)),
         );
+        let old = seen.subtitles().is_some();
+        if window.view == WHOLE && (old || w.old_captions == Old::Cut) {
+            old_ones(w, old, cropped && window.across && window.part < 0.9999);
+        }
         out.windows.push(cropped.then_some(window));
     }
-    if w.focus.is_some() && !work.parts.iter().any(|p| matches!(p.shown, Shown::Window(_))) {
+    if w.focus.is_some()
+        && !work
+            .parts
+            .iter()
+            .any(|p| matches!(p.shown, Shown::Window(_)))
+    {
         note("--focus: nothing is cropped off here, so there is nothing to choose");
     }
     out
+}
+
+/// Subtitles the picture has already are still in the frame: what that means, and what to do.
+fn old_ones(w: &Wish, old: bool, cropped: bool) {
+    match w.old_captions {
+        Old::Keep => {}
+        Old::Cut if old => note(
+            "--old-captions cut: a frame without the old subtitles would lose too much of the picture, so they are still there",
+        ),
+        Old::Cut => note("--old-captions cut: no subtitles were found in the picture"),
+        Old::Auto if w.burned() => note(
+            "the picture has subtitles already, and now it has both: --old-captions cut zooms in until the old ones are outside",
+        ),
+        Old::Auto if cropped => note(
+            "the picture has subtitles already, and this frame may cut them off at its sides: --bars shows all of it, --old-captions cut leaves them out",
+        ),
+        Old::Auto => {}
+    }
 }
 
 /// Where the middle of the frame goes, in parts of the way it can move.
@@ -631,7 +677,11 @@ fn middle(f: Focus, (sw, sh): (i64, i64), (fw, fh): (u32, u32)) -> f64 {
             let (this, other) = if across { (x, y) } else { (y, x) };
             this.unwrap_or_else(|| {
                 if other.is_some() {
-                    let way = if across { "from left to right" } else { "up and down" };
+                    let way = if across {
+                        "from left to right"
+                    } else {
+                        "up and down"
+                    };
                     note(format!(
                         "--focus: this frame can only move {way}, so it stands in the middle"
                     ));
@@ -668,10 +718,10 @@ fn shown_as(w: &Wish, src: &Source, (fw, fh): (u32, u32), fit: Fit) -> Shown {
     let (sw, sh) = turned(w, src);
     let (own, wanted) = (sw as f64 / sh as f64, fw as f64 / fh as f64);
     // 854x480 is 16:9 to everybody
-    if (own / wanted - 1.0).abs() < 0.01 {
-        return Shown::All;
-    }
+    let same = (own / wanted - 1.0).abs() < 0.01;
     match fit {
+        Fit::Crop if w.old_captions == Old::Cut && !src.still => Shown::Window(None),
+        _ if same => Shown::All,
         Fit::Stretch => Shown::All,
         Fit::Bars => Shown::Bars,
         Fit::Blur => Shown::Blur,
@@ -728,8 +778,7 @@ fn say(w: &Wish, work: &mut Work) {
         did.insert(0, format!("joined {} files", w.inputs.len()));
     }
     let f = &work.frame;
-    if !matches!(work.kind, Kind::Sound | Kind::Words)
-        && (f.width as i64, f.height as i64) != shown
+    if !matches!(work.kind, Kind::Sound | Kind::Words) && (f.width as i64, f.height as i64) != shown
     {
         let how = match &work.parts[0].shown {
             Shown::Window(Some(_)) if w.focus.is_some() => ", cropped where --focus says".into(),
@@ -739,6 +788,7 @@ fn say(w: &Wish, work: &mut Work) {
                     win.path.in_frame, win.path.with_face
                 )
             }
+            Shown::Window(Some(win)) if win.part > 0.9999 => String::new(),
             Shown::Window(_) => ", cropped to the middle".to_string(),
             Shown::Bars => ", with bars".into(),
             Shown::Blur => ", with its own picture blurred at the sides".into(),
@@ -749,6 +799,13 @@ fn say(w: &Wish, work: &mut Work) {
             f.width, f.height, shown.0, shown.1
         ));
     }
+    let views = work.parts.iter().filter_map(|p| match &p.shown {
+        Shown::Window(Some(win)) if win.view != WHOLE => Some(win.view),
+        _ => None,
+    });
+    if let Some(v) = views.reduce(|a, b| (a.0.max(b.0), a.1.min(b.1))) {
+        did.push(crate::make::left_out(v));
+    }
     if w.turn > 0 {
         did.push(format!("turned by {} degrees", w.turn));
     }
@@ -758,7 +815,13 @@ fn say(w: &Wish, work: &mut Work) {
     if w.lit() && !matches!(work.kind, Kind::Sound | Kind::Words) {
         let by = |v: f64, more: &str, less: &str| {
             let part = (v * 100.0).round();
-            (part != 0.0).then(|| format!("{:.0}% {}", part.abs(), if part > 0.0 { more } else { less }))
+            (part != 0.0).then(|| {
+                format!(
+                    "{:.0}% {}",
+                    part.abs(),
+                    if part > 0.0 { more } else { less }
+                )
+            })
         };
         let all = [
             by(w.brightness, "brighter", "darker"),

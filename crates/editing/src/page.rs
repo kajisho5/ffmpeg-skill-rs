@@ -4,7 +4,7 @@
 use crate::breaks;
 use crate::captions;
 use crate::edit::{Edit, STYLES};
-use crate::facts::{Clip, Face, Heard, Look, Seen, Word};
+use crate::facts::{Clip, Face, Heard, Look, Seen, Word, Written};
 use crate::pages::{Page, Unit};
 use crate::places::{FRAMES, PLACES};
 use crate::plan::Plan;
@@ -20,6 +20,24 @@ fn part(v: f64) -> Value {
 
 fn pair(p: &(f64, f64)) -> Value {
     json!([few(p.0), few(p.1)])
+}
+
+/// Where the picture has something written, for [`read_written`].
+pub fn written(s: &Seen) -> Value {
+    let row = |w: &Written| json!([part(w.top as f64), part(w.bottom as f64), w.looks, w.pages]);
+    s.written.iter().map(row).collect()
+}
+
+pub fn read_written(v: &Value) -> Option<Vec<Written>> {
+    let row = |w: &Value| {
+        Some(Written {
+            top: w[0].as_f64()? as f32,
+            bottom: w[1].as_f64()? as f32,
+            looks: w[2].as_u64()? as u32,
+            pages: w[3].as_u64()? as u32,
+        })
+    };
+    v.as_array()?.iter().map(row).collect()
 }
 
 /// About a source: its picture and time, and what is known so far of its words and faces.
@@ -38,6 +56,7 @@ pub fn about(clip: &Clip, h: Option<&Heard>, seen: &Seen) -> Value {
         "rate": [clip.rate.0, clip.rate.1],
         "cuts": seen.cuts.iter().map(|c| few(*c)).collect::<Vec<_>>(),
         "faces": seen.looks.iter().map(look).collect::<Vec<_>>(),
+        "written": written(seen),
         "places": PLACES.iter().map(place).collect::<Vec<_>>(),
         "frames": FRAMES.iter().map(|f| json!([f.0, f.1.0, f.1.1])).collect::<Vec<_>>(),
         "styles": STYLES,
@@ -102,6 +121,7 @@ pub fn read(v: &Value) -> Option<(Clip, Heard, Seen)> {
             .iter()
             .map(Value::as_f64)
             .collect::<Option<_>>()?,
+        written: read_written(&v["written"]).unwrap_or_default(),
     };
     Some((clip, heard, seen))
 }
@@ -125,6 +145,7 @@ pub fn drawn(p: &Plan, e: &Edit) -> Value {
         "frame": [p.frame.width, p.frame.height],
         "frames": p.frame.frames,
         "kept": p.kept.iter().map(pair).collect::<Vec<_>>(),
+        "view": [part(p.window.view.0), part(p.window.view.1)],
         "across": p.window.across,
         "part": p.window.part,
         "moves": path.moves.iter().map(|m| json!([m.from, m.to, m.x0, m.x1])).collect::<Vec<_>>(),
@@ -205,6 +226,12 @@ mod tests {
         let seen = Seen {
             looks,
             cuts: vec![5.005],
+            written: vec![Written {
+                top: 0.92,
+                bottom: 0.96,
+                looks: 40,
+                pages: 9,
+            }],
         };
         // through text, as the page gets it; the program keeps its facts just as rounded
         let through = |c: &Clip, h: &Heard, s: &Seen| {

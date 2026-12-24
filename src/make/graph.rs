@@ -2,7 +2,7 @@
 
 use super::source::Source;
 use editing::camera::Move;
-use editing::plan::Window;
+use editing::plan::{WHOLE, Window};
 use ffskill::analysis::square_pixels;
 use ffskill::color::hdr_to_sdr_chain;
 use ffskill::runner::ffmpeg_filters;
@@ -121,6 +121,19 @@ pub fn even(v: f64) -> f64 {
 
 /// The window of a picture `shown` big as a frame of `w` x `h`.
 pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), src: &Source) -> String {
+    if window.view != WHOLE {
+        // what is above or below is not there for all that follows
+        let (top, bottom) = window.view;
+        let high = shown.1 as f64;
+        let y = if top == 0.0 { 0.0 } else { even(top * high) };
+        let high = even((bottom - top) * high - 2.0);
+        let left = Window {
+            view: WHOLE,
+            ..window.clone()
+        };
+        let rest = framed((shown.0, high as i64), &left, (w, h), src);
+        return format!("crop={}:{high}:0:{y},{rest}", shown.0 / 2 * 2);
+    }
     let (sw, sh) = (shown.0 as f64, shown.1 as f64);
     let (moves, part) = (&window.path.moves, window.part);
     if part > 0.9999 {

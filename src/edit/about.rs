@@ -28,13 +28,25 @@ const NOT_KEPT: [&str; 12] = [
 
 /// Every tag of a file, its names in small.
 fn tags(path: &str) -> Vec<(String, String)> {
-    let asked = ["-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json", path];
+    let asked = [
+        "-v",
+        "error",
+        "-show_entries",
+        "format_tags:stream_tags",
+        "-of",
+        "json",
+        path,
+    ];
     let Some(out) = ffprobe_quiet(&asked) else {
         return vec![];
     };
     let v: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
     // Ogg keeps them with its sound
-    let sound = v["streams"].as_array().into_iter().flatten().map(|s| &s["tags"]);
+    let sound = v["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|s| &s["tags"]);
     let ogg = path.to_lowercase().ends_with(".ogg") || path.to_lowercase().ends_with(".opus");
     let mut all: Vec<(String, String)> = vec![];
     for t in std::iter::once(&v["format"]["tags"]).chain(sound.take(if ogg { 1 } else { 0 })) {
@@ -153,7 +165,9 @@ pub fn options(w: &Wish, work: &Work, dir: &str) -> Option<(Option<String>, Vec<
     }
     let file = format!("{dir}/about.txt");
     if let Err(e) = std::fs::write(&file, text) {
-        die(format!("could not write what the file says about itself: {e}"));
+        die(format!(
+            "could not write what the file says about itself: {e}"
+        ));
     }
     Some((Some(file), more))
 }
@@ -192,7 +206,9 @@ pub fn checked(w: &Wish, work: &Work, got: &Value, out: &mut Vec<Condition>) {
         let left: Vec<&str> = has
             .iter()
             .map(|t| t.0.as_str())
-            .filter(|k| !NOT_KEPT.contains(k) && *k != "language" && !want.iter().any(|t| t.0 == *k))
+            .filter(|k| {
+                !NOT_KEPT.contains(k) && *k != "language" && !want.iter().any(|t| t.0 == *k)
+            })
             .collect();
         out.push(Condition {
             name: "no_tags",

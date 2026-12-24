@@ -112,7 +112,10 @@ struct Cleaner {
 impl Cleaner {
     fn clean(&mut self, s: &mut Sound, src: &Source, from: f64, to: f64) {
         // half a minute around what is used tells the room too, and no more than ten minutes in all
-        let all = (samples((from - 30.0).max(0.0)), samples((to + 30.0).min(src.seconds)));
+        let all = (
+            samples((from - 30.0).max(0.0)),
+            samples((to + 30.0).min(src.seconds)),
+        );
         let all = (all.0, all.1.min(all.0 + samples(600.0)));
         let noise = self
             .known
@@ -145,10 +148,7 @@ impl Cleaner {
 /// The used stretches of a part, as fast as they are wanted.
 fn of(p: &Part, w: &Wish, dir: &str, cleaner: &mut Cleaner) -> Sound {
     let kept = p.stretches();
-    let pieces: Vec<(u64, u64)> = kept
-        .iter()
-        .map(|k| (samples(k.0), samples(k.1)))
-        .collect();
+    let pieces: Vec<(u64, u64)> = kept.iter().map(|k| (samples(k.0), samples(k.1))).collect();
     let mut s = cut(&p.src, &pieces);
     if w.clean
         && let (Some(a), Some(b)) = (kept.first(), kept.last())
@@ -188,7 +188,8 @@ pub fn sound(w: &Wish, work: &Work, dir: &str) -> Option<(Sound, Vec<String>)> {
             let long = s.len();
             for (j, f) in s.iter().enumerate() {
                 // two that melt into each other are together as loud as one
-                let near = |n: usize| ((n as f64 + 0.5) / melt as f64 * 0.5 * std::f64::consts::PI).sin();
+                let near =
+                    |n: usize| ((n as f64 + 0.5) / melt as f64 * 0.5 * std::f64::consts::PI).sin();
                 let mut k = 1.0;
                 if i > 0 && j < melt {
                     k = near(j);
@@ -216,7 +217,10 @@ pub fn sound(w: &Wish, work: &Work, dir: &str) -> Option<(Sound, Vec<String>)> {
         }
         all.resize(total as usize, [0.0; 2]);
         let way = if w.delay > 0.0 { "later" } else { "earlier" };
-        did.push(format!("the sound {} s {way}", ffskill::py::g(w.delay.abs())));
+        did.push(format!(
+            "the sound {} s {way}",
+            ffskill::py::g(w.delay.abs())
+        ));
     }
     if let Some(f) = &w.music {
         let music = other(f, total, true, "--music");

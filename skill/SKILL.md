@@ -22,7 +22,7 @@ OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav, 
 - picture: `--rotate 90`, `--flip h`, `--fps 24`, `--grayscale`, `--brightness +10%` (also `--contrast`, `--saturation`)
 - on it: `--title "TEXT"` (the first 3 s), `--text "ANNA@1-4" --text-at bottom-left --text-color yellow`, `--logo logo.png --logo-at bottom-right`
 - fades: `--fade 1` at both ends, `--fade-in 1`, `--fade-out 1`
-- captions: `--captions subs.srt`, or `--captions auto` to write what is said; `--captions-to out.srt` (or `track`) puts them there instead of on the picture. They move with every cut
+- captions: `--captions subs.srt`, or `--captions auto` to write what is said; `--captions-to out.srt` (or `track`) puts them there instead of on the picture. They move with every cut. Subtitles the picture already has are left out of a cropped frame (`--old-captions keep` leaves them)
 - time: `--speed 2`, `--no-pauses`, `--trim` (only the silence at both ends)
 - sound: `--mute`, `--lufs -14`, `--clean` (hum and noise out), `--gain 6` (dB), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
 - one picture: `-o frame.jpg --at 4`
@@ -41,7 +41,7 @@ person can change the clip and gets a line to paste back to you).
 
 ## Look
 
-`ffmpeg-skill look IN` makes one picture of what is in a video. `ffmpeg-skill review IN` lets the person edit it by hand
+`ffmpeg-skill check IN` only measures (size, length, loudness) and writes nothing. `ffmpeg-skill look IN` makes one picture of what is in a video. `ffmpeg-skill review IN` lets the person edit it by hand
 in the browser.
 
 ## The answer

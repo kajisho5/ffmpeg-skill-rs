@@ -69,6 +69,15 @@ pub(crate) fn going_on(what: &str) {
     }
 }
 
+/// That subtitles the picture had are outside the frame, and what of the picture went with them.
+pub(crate) fn left_out((top, bottom): (f64, f64)) -> String {
+    format!(
+        "left the old subtitles out (the {} {:.0}%)",
+        if top == 0.0 { "lowest" } else { "upper" },
+        100.0 * (1.0 - bottom + top)
+    )
+}
+
 /// What the checks say in one phrase.
 pub(crate) fn verdict(all: usize, odd: usize) -> String {
     match (all, odd) {

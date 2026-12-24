@@ -9,3 +9,4 @@ pub mod letters;
 pub mod mel;
 pub mod voice;
 pub mod whisper;
+pub mod written;

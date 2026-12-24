@@ -1,11 +1,12 @@
-//! What is in the picture over time: the faces, a few times a second, and where one shot ends and
-//! the next begins, from one pass over the file. ffmpeg hands the pictures over; the program's own
+//! What is in the picture over time: the faces and the subtitles it already has, a few times a second,
+//! and where one shot ends and the next begins, from one pass over the file. ffmpeg hands the pictures over; the program's own
 //! face finder (the `senses` crate) looks at them.
 
 use crate::analysis::{PROBED_VIDEO, seek_args};
 use crate::runner::{limit_for, require_tool, stream_child, timed_out};
 pub use editing::facts::{Look, Seen};
 use senses::faces::{Finder, sizes};
+use senses::written::Watcher;
 
 /// How different two pictures are before it is another shot (scdet's own default is 10).
 const ANOTHER_SHOT: f64 = 10.0;
@@ -55,7 +56,15 @@ pub fn look(finder: &Finder, path: &str, shown: (i64, i64), from: f64, to: f64, 
     let mut seen = Seen::default();
     let (kx, ky) = (pw as f32 / sw as f32, ph as f32 / sh as f32);
     let limit = limit_for(&cmd);
+    let mut watcher = Watcher::new(sw, sh);
+    let mut grey = vec![0u8; sw * sh];
     let ran = stream_child(&cmd, pw * ph * 3, limit, |picture| {
+        for (g, p) in grey.chunks_exact_mut(sw).zip(picture.chunks_exact(pw * 3)) {
+            for (g, c) in g.iter_mut().zip(p.as_chunks::<3>().0) {
+                *g = ((29 * c[0] as u32 + 150 * c[1] as u32 + 77 * c[2] as u32) >> 8) as u8;
+            }
+        }
+        watcher.look(&grey);
         let mut faces = finder.faces(&picture, pw, ph);
         for f in &mut faces {
             // from parts of the padded picture to parts of the picture itself
@@ -86,5 +95,6 @@ pub fn look(finder: &Finder, path: &str, shown: (i64, i64), from: f64, to: f64, 
         })
         .filter(|t| *t > from)
         .collect();
+    seen.written = watcher.done();
     seen
 }

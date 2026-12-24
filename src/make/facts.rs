@@ -149,6 +149,7 @@ fn seen_to_json(s: &Seen) -> Value {
     json!({
         "looks": s.looks.iter().map(|l| json!([few(l.t), l.faces.iter().map(face).collect::<Vec<_>>()])).collect::<Vec<_>>(),
         "cuts": s.cuts.iter().map(|c| few(*c)).collect::<Vec<_>>(),
+        "written": editing::page::written(s),
     })
 }
 
@@ -185,10 +186,11 @@ fn seen_from_json(v: &Value) -> Option<Seen> {
             .iter()
             .map(Value::as_f64)
             .collect::<Option<_>>()?,
+        written: editing::page::read_written(&v["written"])?,
     })
 }
 
-/// The faces and the cuts in some stretches of the source.
+/// The faces, the cuts and the subtitles in some stretches of the source.
 pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
     // stretches a few seconds apart are read in one go
     let mut runs: Vec<(f64, f64)> = vec![];
@@ -226,8 +228,7 @@ pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
                 cache.put("seen", &on, &kept);
                 seen_from_json(&kept).unwrap_or(s)
             });
-        all.looks.extend(part.looks);
-        all.cuts.extend(part.cuts);
+        all.add(part);
     }
     all
 }

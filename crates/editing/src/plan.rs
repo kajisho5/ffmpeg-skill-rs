@@ -4,7 +4,7 @@
 use crate::breaks;
 use crate::camera::{self, Path, Shot};
 use crate::captions::{self, Frame};
-use crate::edit::Edit;
+use crate::edit::{Edit, Old};
 use crate::facts::{Clip, Face, Heard, Look, Seen, Word};
 use crate::pace::{self, Pace, Part};
 use crate::pages::Page;
@@ -25,11 +25,47 @@ pub struct Plan {
     /// Heights of the captions' and the title's middle, in parts of the frame.
     pub captions_at: f64,
     pub title: Option<captions::Title>,
+    pub old: OldText,
+}
+
+/// What became of subtitles the picture had already.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OldText {
+    /// It has none.
+    None,
+    /// They are outside the frame.
+    LeftOut,
+    /// They are still there, and nothing is written over them.
+    Stays,
+    /// They are still there, so the new ones that were wanted are not written.
+    Instead,
+    /// Old and new ones are there, as was asked for.
+    Both,
+}
+
+/// All of the picture's height.
+pub const WHOLE: (f64, f64) = (0.0, 1.0);
+/// More of the picture than the letters themselves: their edge, their shadow, the box behind them.
+const AROUND: f64 = 0.028;
+/// What has to be left of the picture's height without them.
+const LEAST: f64 = 0.7;
+
+/// What of the picture's height is free of subtitles from `top` to `bottom`: above them, or below.
+fn without((top, bottom): (f64, f64)) -> Option<(f64, f64)> {
+    let (above, below) = ((0.0, top - AROUND), (bottom + AROUND, 1.0));
+    let one = if above.1 >= 1.0 - below.0 {
+        above
+    } else {
+        below
+    };
+    (one.1 - one.0 >= LEAST).then_some(one)
 }
 
 /// The part of the source's picture that is shown.
 #[derive(Clone, Debug)]
 pub struct Window {
+    /// From where to where of the picture's height anything is used at all.
+    pub view: (f64, f64),
     /// It moves from side to side; else up and down.
     pub across: bool,
     /// How much of the picture's width (or height) it covers.
@@ -353,7 +389,16 @@ pub fn framed(
     (w, h): (u32, u32),
 ) -> (Window, Vec<(u64, Face)>) {
     let fps = src.rate.0 as f64 / src.rate.1 as f64;
-    let shape = (w as f64 / h as f64) / (src.shown.0 as f64 / src.shown.1 as f64);
+    let leave = match e.old_captions {
+        Old::Auto => e.captions,
+        o => o == Old::Cut,
+    };
+    let old = seen.subtitles().filter(|_| leave);
+    let view = old.and_then(without).unwrap_or(WHOLE);
+    let within = seen.within(view);
+    let seen = if view == WHOLE { seen } else { &within };
+    let high = src.shown.1 as f64 * (view.1 - view.0);
+    let shape = (w as f64 / h as f64) / (src.shown.0 as f64 / high);
     let (across, part) = if shape <= 1.0 {
         (true, shape)
     } else {
@@ -374,7 +419,15 @@ pub fn framed(
         })
         .filter(|(_, f)| f.x < 1.0 && f.x + f.w > 0.0 && f.y < 1.0 && f.y + f.h > 0.0)
         .collect();
-    (Window { across, part, path }, faces)
+    (
+        Window {
+            view,
+            across,
+            part,
+            path,
+        },
+        faces,
+    )
 }
 
 /// The plan, or why there is none.
@@ -438,7 +491,14 @@ pub fn plan(
     if let Some(a) = e.accent() {
         look.accent = a;
     }
-    let pages = if e.captions && !words.is_empty() {
+    let old = match (seen.subtitles(), e.old_captions) {
+        (None, _) => OldText::None,
+        (Some(_), _) if window.view != WHOLE => OldText::LeftOut,
+        (Some(_), Old::Keep) if e.captions => OldText::Both,
+        (Some(_), _) if e.captions => OldText::Instead,
+        _ => OldText::Stays,
+    };
+    let pages = if e.captions && !words.is_empty() && old != OldText::Instead {
         captions::pages(&words, &h.language, &frame, &look, room(&safe), letters)
     } else {
         vec![]
@@ -488,12 +548,21 @@ pub fn plan(
         look,
         captions_at,
         title,
+        old,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Letters half as wide as they are high.
+    struct Even;
+    impl Measure for Even {
+        fn width(&mut self, text: &str, style: &crate::style::Style) -> f32 {
+            text.chars().count() as f32 * style.size * 0.5
+        }
+    }
 
     /// A word every half second, 0.4 s long, over `seconds`.
     fn talk(seconds: f64) -> (Clip, Heard) {
@@ -577,5 +646,51 @@ mod tests {
         assert_eq!(at(&h.words, 1.2), Some(2));
         assert_eq!(at(&h.words, 1.45), Some(2));
         assert_eq!(at(&h.words, 9.0), None);
+    }
+
+    #[test]
+    fn a_frame_leaves_old_subtitles_out_where_enough_is_left() {
+        assert_eq!(
+            without((0.92, 0.96)).map(|v| (v.0, (v.1 * 1e3).round())),
+            Some((0.0, 892.0))
+        );
+        assert_eq!(
+            without((0.03, 0.08)).map(|v| ((v.0 * 1e3).round(), v.1)),
+            Some((108.0, 1.0))
+        );
+        assert_eq!(without((0.66, 0.74)), None);
+        let (clip, h) = talk(12.0);
+        let seen = |top: f32, bottom: f32| Seen {
+            looks: (0..60)
+                .map(|i| Look {
+                    t: i as f64 / 5.0,
+                    faces: vec![],
+                })
+                .collect(),
+            written: vec![crate::facts::Written {
+                top,
+                bottom,
+                looks: 40,
+                pages: 6,
+            }],
+            ..Seen::default()
+        };
+        let made = |s: &Seen, e: Edit| plan(&clip, &h, s, &e, &mut Even).unwrap();
+        let p = made(&seen(0.92, 0.96), Edit::default());
+        assert_eq!(p.old, OldText::LeftOut);
+        assert!(p.window.view.1 < 0.9 && !p.pages.is_empty());
+        // too much would go: they stay, and nothing is written over them
+        let p = made(&seen(0.66, 0.74), Edit::default());
+        assert_eq!(
+            (p.old, p.window.view, p.pages.len()),
+            (OldText::Instead, WHOLE, 0)
+        );
+        let keep = Edit {
+            old_captions: Old::Keep,
+            ..Edit::default()
+        };
+        let p = made(&seen(0.92, 0.96), keep);
+        assert_eq!((p.old, p.window.view), (OldText::Both, WHOLE));
+        assert!(!p.pages.is_empty());
     }
 }

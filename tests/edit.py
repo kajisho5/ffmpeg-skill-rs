@@ -209,7 +209,7 @@ class Run:
         (d / "about.txt").write_text(";FFMETADATA1\ntitle=The Title\nartist=Anna\n[CHAPTER]\nTIMEBASE=1/1\nSTART=0\nEND=3\ntitle=A\n"
                                      "[CHAPTER]\nTIMEBASE=1/1\nSTART=3\nEND=5\ntitle=B\n[CHAPTER]\nTIMEBASE=1/1\nSTART=5\nEND=7\ntitle=C\n", encoding="utf-8")
         ff("-i", str(d / "ramp.mp4"), "-i", str(d / "about.txt"), "-map_metadata", "1", "-map_chapters", "1", "-c", "copy", str(d / "told.mp4"))
-        ff(*_V, "gradients=s=256x64:x0=0:y0=0:x1=256:y1=0:nb_colors=2:c0=black:c1=white:r=25:d=1,format=yuv420p", "-c:v", "libx264", "-crf", "4", str(d / "steps.mp4"))
+        ff(*_V, "color=black:s=256x64:r=25:d=1,format=yuv420p,geq=lum='16+219*X/255':cb=128:cr=128", "-c:v", "libx264", "-crf", "4", str(d / "steps.mp4"))
         ff("-i", str(d / "told.mp4"), "-vn", "-c:a", "libmp3lame", str(d / "told.mp3"))
 
         def planes(name, t):
@@ -387,6 +387,57 @@ class Run:
             ("IN --size 160x90", [(0, 20)]))]
         return self.each(one, [j for j in jobs if self.wanted(j[0])])
 
+    def old(self):
+        """Subtitles that are in the picture already. The old ones are magenta, the new ones are not."""
+        d = self.work / "old"
+        d.mkdir()
+        ff("-f", "lavfi", "-i", "gradients=s=640x360:r=25:d=13:n=4:speed=0.05:seed=7:c0=0x305060:c1=0x506030:c2=0x604030:c3=0x203040,format=yuv420p",
+           "-f", "lavfi", "-i", "sine=f=440:d=13:sample_rate=48000", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "aac", str(d / "scene.mp4"))
+        ff("-i", str(d / "scene.mp4"), "-vf", "crop=202:360,scale=360:640", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-c:a", "copy", str(d / "upright.mp4"))
+        lines = ["We walked down to the sea", "before the sun came up", "Nobody else was there", "It took us an hour", "Then the light changed", "and everything was gold"]
+        said = [f"{t}@{0.3 + 2 * i:.1f}-{2.1 + 2 * i:.1f}" for i, t in enumerate(lines)]
+        (d / "new.srt").write_text("".join(f"{i + 1}\n00:00:{2 * i:02d},300 --> 00:00:{2 * i + 1:02d},900\nnew {i}\n\n" for i in range(6)))
+        for name, clip, texts, at in (("low", "scene", said, "bottom"), ("high", "scene", said, "top"), ("tall", "upright", said, "50%,68%"),
+                                      ("once", "scene", ["Anna Martin, designer@2-6"], "bottom"), ("always", "scene", ["The Morning Show"], "bottom")):
+            code, out = self.call(["edit", f"{clip}.mp4", "-o", f"{name}.mp4", *(x for t in texts for x in ("--text", t)), "--text-color", "#FF00FF",
+                                   "--text-at", at, *(("--text-size", "20") if name == "tall" else ()), "--crf", "12", "--overwrite"], d)
+            if code:
+                return [(name, False, out)]
+
+        def magenta(f):
+            """How many of six moments show any of it."""
+            seen = 0
+            for i in range(6):
+                _, cb, cr = jobs.picture(d / f, 1.2 + 2 * i, 320, 320)
+                seen += sum(b > 165 and r > 165 for b, r in zip(cb, cr)) > 25
+            return seen
+
+        # the call, what is said (or not, with "-"), and how many of the six old lines are still there
+        rows = [("low.mp4 -o a.mp4 --frame 9:16 --captions new.srt", r"left the old subtitles out \(the lowest \d+%\)", 0),
+                ("high.mp4 -o b.mp4 --frame 9:16 --captions new.srt", r"left the old subtitles out \(the upper \d+%\)", 0),
+                ("low.mp4 -o c.mp4 --frame 9:16 --captions new.srt --old-captions keep", "-old subtitles", 6),
+                ("low.mp4 -o d.mp4 --captions new.srt", r"now it has both: --old-captions cut", 6),
+                ("low.mp4 -o e.mp4 --captions new.srt --old-captions cut", r"left the old subtitles out", 0),
+                ("low.mp4 -o f.mp4 --frame 1:1", r"may cut them off at its sides: --bars", 6),
+                ("low.mp4 -o g.mp4 --frame 9:16 --center --captions new.srt", r"left the old subtitles out", 0),
+                ("low.mp4 -o h.mp4 --frame 9:16 --bars --captions new.srt", r"now it has both", 6),
+                ("tall.mp4 -o i.mp4 --captions new.srt", r"now it has both", 6),
+                ("tall.mp4 -o j.mp4 --captions new.srt --old-captions cut", r"would lose too much of the picture", 6),
+                ("once.mp4 -o k.mp4 --frame 1:1 --captions new.srt", "-subtitles", None),
+                ("always.mp4 -o l.mp4 --frame 1:1 --captions new.srt", "-subtitles", None),
+                ("scene.mp4 -o m.mp4 --frame 9:16 --captions new.srt", "-subtitles", 0),
+                ("scene.mp4 -o n.mp4 --captions new.srt --old-captions cut", r"no subtitles were found in the picture", 0)]
+
+        def one(row):
+            words, says, left = row
+            code, out = self.call(["edit", *words.split(), "--overwrite"], d)
+            name = re.search(r"-o (\S+)", words)[1]
+            heard = says[1:] not in out if says[0] == "-" else re.search(says, out) is not None
+            got = magenta(name) if code == 0 else None
+            return words, code == 0 and heard and left in (None, got), f"exit {code}, {got} old lines are there\n{out}"
+
+        return self.each(one, [r for r in rows if self.wanted(r[0], re.search(r"-o (\w+)", r[0])[1])])
+
     def guessed(self):
         d = self.work / "guessed"
         d.mkdir()
@@ -396,7 +447,7 @@ class Run:
             got, said = self.call(call.split(), d)
             out.append((call or "(nothing)", got == code and re.search(says, said) is not None, f"exit {got}\n{said}"))
         # what is missing is said before anything is made, and in a dry run too
-        bare = dict(self.env, XDG_DATA_HOME=str(d / "bare"), HOME=str(d / "bare"), APPDATA=str(d / "bare"), LOCALAPPDATA=str(d / "bare"))
+        bare = dict(self.env, FFMPEG_SKILL_MODELS=str(d / "bare"), XDG_DATA_HOME=str(d / "bare"), HOME=str(d / "bare"), APPDATA=str(d / "bare"), LOCALAPPDATA=str(d / "bare"))
         ff("-i", str(d / "plain.mp4"), "-an", "-c", "copy", str(d / "mute.mp4"))
         for call, says in (("edit plain.mp4 -o g8.mp4 --captions auto --dry-run", "speech model"), ("edit plain.mp4 plain.mp4 -o g8.mp4 --captions auto", "speech model"),
                            ("edit mute.mp4 -o g8.mp4 --captions auto --dry-run", "no sound")):
@@ -468,7 +519,7 @@ class Run:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", default=str(ROOT / "target" / "release" / "ffmpeg-skill"))
-    ap.add_argument("--part", default="ordinary,whole,wishes,awkward,colour,moment,guessed,local")
+    ap.add_argument("--part", default="ordinary,whole,wishes,awkward,colour,moment,old,guessed,local")
     ap.add_argument("--only", action="append", help="one request, clip or wish, by name")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--keep", help="work in this folder, and leave it")

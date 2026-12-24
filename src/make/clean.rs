@@ -123,7 +123,12 @@ fn low(s: &Sound) -> Vec<f32> {
         .collect();
     s.windows(TAPS)
         .step_by(16)
-        .map(|w| w.iter().zip(&taps).map(|(f, t)| (f[0] + f[1]) / 2.0 * t).sum())
+        .map(|w| {
+            w.iter()
+                .zip(&taps)
+                .map(|(f, t)| (f[0] + f[1]) / 2.0 * t)
+                .sum()
+        })
         .collect()
 }
 
@@ -248,7 +253,8 @@ impl Noise {
         // how often each band is how strong, to half a dB: eight looks in a row are one
         const STEPS: usize = 400;
         let mut often = vec![[0u32; STEPS]; HALF + 1];
-        let step = |v: f32| ((10.0 * v.max(1e-15).log10() + 150.0) * 2.0).clamp(0.0, 399.0) as usize;
+        let step =
+            |v: f32| ((10.0 * v.max(1e-15).log10() + 150.0) * 2.0).clamp(0.0, 399.0) as usize;
         let mut whole = vec![];
         let far = (s.len() / 4000).max(8 * HOP);
         for from in (0..s.len() - 8 * HOP - N).step_by(far) {
@@ -331,7 +337,10 @@ impl Noise {
             }
             f.run(&mut z, true);
             for (i, (c, w)) in z.iter().zip(&w).enumerate() {
-                if let Some(o) = usize::try_from(at + i as isize).ok().and_then(|j| out.get_mut(j)) {
+                if let Some(o) = usize::try_from(at + i as isize)
+                    .ok()
+                    .and_then(|j| out.get_mut(j))
+                {
                     o[0] += c.0 * w * scale;
                     o[1] += c.1 * w * scale;
                 }
@@ -347,7 +356,8 @@ impl Noise {
 fn tail(v: f32) -> f32 {
     if v < 1.0 {
         let v = v.max(1e-8);
-        -v.ln() - 0.577_215_7 + v - v * v / 4.0 + v * v * v / 18.0 - v * v * v * v / 96.0
+        -v.ln() - std::f32::consts::EULER_GAMMA + v - v * v / 4.0 + v * v * v / 18.0
+            - v * v * v * v / 96.0
     } else {
         (-v).exp() / v * (v * v + 2.334_733 * v + 0.250_621) / (v * v + 3.330_657 * v + 1.681_534)
     }
@@ -356,7 +366,9 @@ fn tail(v: f32) -> f32 {
 /// How loud the quiet moments are, in dB; None where there is not even that.
 fn quiet(s: &Sound) -> Option<f64> {
     let all: Vec<f32> = s
-        .chunks_exact(4800)
+        .as_chunks::<4800>()
+        .0
+        .iter()
         .map(|c| c.iter().map(|f| f[0] * f[0] + f[1] * f[1]).sum::<f32>() / 9600.0)
         .filter(|p| *p > 1e-10)
         .collect();
@@ -395,13 +407,17 @@ mod tests {
             part.iter().enumerate().map(one).sum::<f64>()
         };
         let (a, b) = (sum(f64::cos), sum(f64::sin));
-        20.0 * (2.0 * (a * a + b * b).sqrt() / part.len() as f64).max(1e-9).log10()
+        20.0 * (2.0 * (a * a + b * b).sqrt() / part.len() as f64)
+            .max(1e-9)
+            .log10()
     }
 
     #[test]
     fn a_transform_there_and_back_is_what_it_was() {
         let f = Fourier::new(64);
-        let x: Vec<C> = (0..64).map(|i| ((i * 7 % 13) as f32, (i * 5 % 11) as f32)).collect();
+        let x: Vec<C> = (0..64)
+            .map(|i| ((i * 7 % 13) as f32, (i * 5 % 11) as f32))
+            .collect();
         let mut y = x.clone();
         f.run(&mut y, false);
         let sum = x.iter().fold((0.0, 0.0), |s, v| (s.0 + v.0, s.1 + v.1));
@@ -420,7 +436,11 @@ mod tests {
         assert!(noise.hum.is_empty(), "{:?}", noise.hum);
         let (before, after) = noise.out_of(&mut s).unwrap();
         assert!(before - after > 15.0, "{before} {after}");
-        assert!((at(&s, 440.0, 3, 5) - tone).abs() < 0.5, "{} {tone}", at(&s, 440.0, 3, 5));
+        assert!(
+            (at(&s, 440.0, 3, 5) - tone).abs() < 0.5,
+            "{} {tone}",
+            at(&s, 440.0, 3, 5)
+        );
     }
 
     #[test]

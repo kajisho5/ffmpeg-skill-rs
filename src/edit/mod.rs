@@ -56,7 +56,12 @@ pub fn main() {
     let w = wish::read();
     let mut inputs: Vec<String> = w.inputs.iter().map(|i| i.path.clone()).collect();
     let words = w.captions.clone().filter(|c| c != "auto");
-    inputs.extend([&words, &w.audio, &w.music, &w.logo].into_iter().flatten().cloned());
+    inputs.extend(
+        [&words, &w.audio, &w.music, &w.logo]
+            .into_iter()
+            .flatten()
+            .cloned(),
+    );
     let mut work = work::plan(&w);
     refuse_output_is_input(
         &work.output,
@@ -317,7 +322,10 @@ fn ready(w: &Wish, work: &Work, dir: &str) -> Option<Made> {
     {
         // the delivered track itself is measured, and corrected where it has to be
         let file = format!("{dir}/sound.m4a");
-        if track::deliver(&s, lufs, -1.0, dir, &file, work.mono).0.is_none() {
+        if track::deliver(&s, lufs, -1.0, dir, &file, work.mono)
+            .0
+            .is_none()
+        {
             note("the sound is too quiet to measure: its loudness was left alone");
         }
         return Some(Made {
@@ -602,7 +610,10 @@ fn written(file: &str, work: &Work) -> Condition {
     let want = work.cues.unwrap_or(0);
     let late = cues.iter().filter(|c| c.1 > work.seconds() + 0.05).count();
     let got = if late > 0 {
-        json!(format!("{} captions, {late} of them after the end", cues.len()))
+        json!(format!(
+            "{} captions, {late} of them after the end",
+            cues.len()
+        ))
     } else {
         json!(format!("{} captions", cues.len()))
     };

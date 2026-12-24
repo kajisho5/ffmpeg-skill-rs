@@ -56,6 +56,22 @@ one check of the result:
 Captions, chapters and tags move with whatever is cut out or played faster. A sound of one channel stays one, as loud as
 it was.
 
+## Subtitles that are in the picture already
+
+4.x did not notice them: a clip brought to 9:16 with new captions said everything twice, and every check passed
+([#902](https://github.com/kajisho5/ffmpeg-skill/issues/902)). 5.0 finds lines that come back in the same rows with
+other words, while it looks for faces.
+
+| What is asked | What happens to the old ones |
+|---|---|
+| `make short`, or `edit` with another `--frame` and `--captions` | the frame ends above (or begins below) them, and the answer says so |
+| the same, where that would take more than 30% of the picture's height | `make short` writes no new captions over them and says so; `edit` writes what it was told to and warns |
+| `edit --captions` in the same frame | they stay, with a warning; `--old-captions cut` zooms in until they are outside |
+| another `--frame` without new captions | they stay, with a warning that the sides may cut them off |
+
+`--old-captions cut` and `--old-captions keep` decide it by hand. A name tag, a logo that never changes, a ticker and a
+slide full of words are not subtitles.
+
 ## Projects, plans and brand files
 
 | 4.x | 5.0 |

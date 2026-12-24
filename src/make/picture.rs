@@ -32,10 +32,10 @@ pub struct Shown<'a> {
     pub meta: &'a Value,
     /// Kept stretches of the source.
     pub kept: &'a [(f64, f64)],
-    /// A moment of the source, and the frame there: whether it moves from side to side, its edge and
-    /// how much it covers, in parts of the picture along that way.
+    /// A moment of the source, and the frame there: its left, its top, how wide and how high, in parts
+    /// of the picture.
     pub moment: f64,
-    pub window: Option<(bool, f64, f64)>,
+    pub window: Option<[f64; 4]>,
     pub language: &'a str,
     pub lines: Vec<String>,
 }
@@ -168,30 +168,18 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
     // the source, as large as the rest of the width allows
     let mut p = before?;
     let (w, h) = (p.width(), p.height());
-    if let Some((across, edge, part)) = s.window {
+    if let Some([x, y, fw, fh]) = s.window.map(|w| w.map(|v| v as f32)) {
         let (w, h) = (w as f32, h as f32);
-        let (edge, part) = (edge as f32, part as f32);
-        // the frame's box, and the two parts of the picture outside it
-        let (x, y, fw, fh) = if across {
-            (edge * w, 0.0, part * w, h)
-        } else {
-            (0.0, edge * h, w, part * h)
-        };
-        let outside = if across {
-            [(0.0, 0.0, x, h), (x + fw, 0.0, w - x - fw, h)]
-        } else {
-            [(0.0, 0.0, w, y), (0.0, y + fh, w, h - y - fh)]
-        };
-        for (a, b, c, d) in outside {
-            plate(
-                &mut p,
-                a,
-                b,
-                c.max(0.01),
-                d.max(0.01),
-                0.0,
-                Ink(11, 11, 13, 0.6),
-            );
+        // the frame's box, and what of the picture is outside it
+        let (x, y, fw, fh) = (x * w, y * h, fw * w, fh * h);
+        let outside = [
+            (0.0, 0.0, w, y),
+            (0.0, y + fh, w, h - y - fh),
+            (0.0, y, x, fh),
+            (x + fw, y, w - x - fw, fh),
+        ];
+        for (a, b, c, d) in outside.into_iter().filter(|o| o.2 > 0.5 && o.3 > 0.5) {
+            plate(&mut p, a, b, c, d, 0.0, Ink(11, 11, 13, 0.6));
         }
         for (a, b, c, d) in [
             (x, y, 4.0, fh),
@@ -244,7 +232,9 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
     for (i, l) in s.lines.iter().take(6).enumerate() {
         let (row, side) = ((i / 3) as f32, (i % 3) as f32);
         let x = EDGE + side * (WIDE as f32 - 2.0 * EDGE) / 3.0;
-        write(&mut on, l, x, 916.0 + row * 40.0, 21.0, TEXT);
+        // a long one is written smaller, so that it ends before the next begins
+        let size = 21.0 * (44.0 / l.chars().count() as f32).min(1.0);
+        write(&mut on, l, x, 916.0 + row * 40.0, size, TEXT);
     }
     std::fs::write(out, on.encode_png().ok()?).ok()
 }

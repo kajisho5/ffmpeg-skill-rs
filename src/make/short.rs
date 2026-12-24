@@ -12,6 +12,7 @@ use super::{page, picture};
 use editing::edit::{self, Edit};
 use editing::facts::Heard;
 use editing::places::{FRAMES, PLACES};
+use editing::plan::{OldText, WHOLE};
 use editing::{camera, pace, plan, sentences};
 use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common_of, opt, parse};
 use ffskill::emit::emit;
@@ -95,6 +96,14 @@ fn options() -> Vec<Opt> {
             "captions",
             "a cue file (.srt, .vtt) to use instead of listening, or off",
         ),
+        Opt {
+            choices: Some(edit::Old::NAMES.to_vec()),
+            ..text(
+                "--old-captions",
+                "old_captions",
+                "subtitles that are in the picture already: cut leaves them out of the frame (done where new ones are written), keep leaves them in",
+            )
+        },
         choice(&["--style"], "style", edit::STYLES, "bold"),
         text(
             "--accent",
@@ -204,6 +213,9 @@ fn wanted(a: &Parsed) -> Edit {
         && let Some(v) = a.float("lufs")
     {
         e.lufs = v;
+    }
+    if let Some(o) = text("old_captions").and_then(|o| edit::Old::named(&o)) {
+        e.old_captions = o;
     }
     if text("captions").as_deref() == Some("off") {
         e.captions = false;
@@ -467,12 +479,14 @@ pub fn main() {
             }),
             kept: &plan.kept,
             moment: src.time((from + to) / 2),
-            window: (plan.window.part < 0.9999).then(|| {
-                (
-                    plan.window.across,
-                    camera::at(moves, (to - from) / 2),
-                    plan.window.part,
-                )
+            window: (plan.window.part < 0.9999 || plan.window.view != WHOLE).then(|| {
+                let (edge, part) = (camera::at(moves, (to - from) / 2), plan.window.part);
+                let (top, high) = (plan.window.view.0, plan.window.view.1 - plan.window.view.0);
+                if plan.window.across {
+                    [edge, top, part, high]
+                } else {
+                    [0.0, top + edge * high, 1.0, part * high]
+                }
             }),
             language: &h.language,
             lines: did.clone(),
@@ -543,6 +557,9 @@ fn did(src: &Source, h: &Heard, e: &Edit, plan: &plan::Plan, made: &render::Made
             path.in_frame, path.with_face
         ));
     }
+    if plan.old == OldText::LeftOut {
+        did.push(super::left_out(plan.window.view));
+    }
     if !plan.pages.is_empty() {
         did.push(format!("{} captions from {}", plan.pages.len(), h.from));
     }
@@ -572,6 +589,20 @@ fn not_done(
             "captions",
             "no speech model is here yet, so the words are not known",
             Some("ffmpeg-skill setup speech"),
+        );
+    }
+    if plan.old == OldText::Instead {
+        say(
+            "new captions",
+            "the picture has subtitles already, and a frame without them would lose too much of it",
+            Some("--old-captions keep writes new ones as well"),
+        );
+    }
+    if plan.old == OldText::Stays && plan.window.part < 0.9999 {
+        say(
+            "room for the subtitles in the picture",
+            "the frame may cut them off at its sides",
+            Some("without --captions off they are left out and written anew"),
         );
     }
     if src.sound && h.speech.is_empty() {
