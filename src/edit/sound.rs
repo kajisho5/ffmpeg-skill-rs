@@ -100,6 +100,22 @@ fn ends(i: usize, n: usize, rise: f64, fall: f64) -> f32 {
     (k * k) as f32
 }
 
+/// Louder by so many dB from one moment to another. It takes 30 ms to get there, so nothing clicks.
+fn louder(s: &mut Sound, by: f64, from: f64, to: f64) {
+    let (k, rise) = (10f64.powf(by / 20.0), 0.03 * RATE as f64);
+    let (a, b) = (from * RATE as f64, to * RATE as f64);
+    let last = (b.ceil() as usize).min(s.len());
+    let end = s.len() as f64;
+    for (i, f) in s.iter_mut().enumerate().take(last).skip(a as usize) {
+        // where it begins at 0 or lasts to the end there is nothing to come from
+        let before = if from <= 0.0 { rise } else { i as f64 - a };
+        let after = if b >= end { rise } else { b - i as f64 };
+        let part = (before.min(after) / rise).clamp(0.0, 1.0);
+        let k = (1.0 + (k - 1.0) * part) as f32;
+        *f = [f[0] * k, f[1] * k];
+    }
+}
+
 /// Hum and noise out of each input's sound, learned from all of the input that is heard about it.
 #[derive(Default)]
 struct Cleaner {
@@ -233,8 +249,17 @@ pub fn sound(w: &Wish, work: &Work, dir: &str) -> Option<(Sound, Vec<String>)> {
             *f = [f[0] * k, f[1] * k];
         }
     }
+    for (by, from, to) in &w.gains {
+        louder(&mut all, *by, *from, *to);
+        did.push(format!(
+            "{:+.0} dB from {} to {} s",
+            by,
+            ffskill::py::g(*from),
+            ffskill::py::g(*to)
+        ));
+    }
     let loud = 10f64.powf(w.gain / 20.0) as f32;
-    let over = w.gain > 0.0 || w.music.is_some();
+    let over = w.gain > 0.0 || w.gains.iter().any(|g| g.0 > 0.0) || w.music.is_some();
     if over && w.lufs.is_none() && level::true_peak(&all) + w.gain > -1.0 {
         // what would be cut off is held down
         all = level::limited(&all, w.gain, -1.0);

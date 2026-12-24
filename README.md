@@ -271,7 +271,7 @@ Environment variables. None has to be set.
 |---|---|---|
 | to run it | Python 3.10 and FFmpeg | FFmpeg |
 | a request with five wishes | five tools, or a project file | one `edit`, one encode |
-| what an agent reads first | 15,475 characters | 6,213 characters |
+| what an agent reads first | 15,475 characters | 6,614 characters |
 | the review page | shows a finished file and takes notes | an editor that makes the file |
 | an upright frame | the middle, or a path you give | follows the face |
 | captions from speech | an engine you install | `setup speech` |

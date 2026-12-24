@@ -460,6 +460,46 @@ class Run:
             out.append((call, got == 1 and says in said and not (d / "g8.mp4").exists(), f"exit {got}\n{said}"))
         return out
 
+    def twice(self):
+        """A wish said twice: it adds up, or somebody is asked. The first one is never gone without a word."""
+        d = self.work / "twice"
+        d.mkdir()
+        ff(*AWKWARD["plain"], str(d / "a.mp4"))
+        for name, line in (("en", "Hello"), ("ja", "こんにちは"), ("talk.fr", "Bonjour")):
+            (d / f"{name}.srt").write_text(f"1\n00:00:00,500 --> 00:00:02,000\n{line}\n", encoding="utf-8")
+
+        def level(name, a, b):
+            return jobs.level_at(jobs.sound(d / name), 440, a, b)
+
+        def tracks(name):
+            r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream_tags=language", "-of", "csv=p=0", str(d / name)], capture_output=True, text=True)
+            return r.stdout.split()
+
+        def long(name):
+            return tasks.duration(tasks.probe(d / name))
+        whole = "a.mp4 -o {} --gain -12@1-2 --gain 0@0-0.5 --volume 0@2.5-9"
+        rows = [("a.mp4 -o {} --cut 0-0.5 --cut 2-2.5", "took out 1.0 s", lambda f: abs(long(f) - 2.0) < 0.1),
+                ("a.mp4 -o {} --only 0-0.5 --only 2-2.5", "", lambda f: abs(long(f) - 1.0) < 0.1),
+                ("a.mp4 -o {} --captions en.srt --captions ja.srt --captions talk.fr.srt --captions-to track", r"as a track \(ja\)", lambda f: tracks(f) == ["eng", "jpn", "fra"] or tracks(f) == ["eng", "jpn", "fre"]),
+                (whole, "-12 dB from 1 to 2 s", lambda f: abs(level(f, 1.1, 1.9) - level(f, 0.5, 0.9) + 12) < 0.5 and abs(level(f, 2.1, 2.4) - level(f, 0.5, 0.9)) < 0.5 and level(f, 2.6, 2.95) < -80),
+                ("a.mp4 -o {} --title A --title A", "", lambda f: True)]
+        out = []
+        for i, (words, says, holds) in enumerate(rows):
+            f = f"t{i}.mp4"
+            code, said = self.call(["edit", *words.format(f).split()], d)
+            out.append((words, code == 0 and re.search(says, said) is not None and holds(f), f"exit {code}\n{said}"))
+        for words, says in (("edit a.mp4 -o no.mp4 --title A --title B", r"--title is said 2 times: A \| B"), ("edit a.mp4 -o no.mp4 --from 1 --start 2", "--from is said 2 times"),
+                            ("edit a.mp4 -o no.mp4 --captions en.srt --captions ja.srt", "--captions-to track"), ("edit a.mp4 -o no.mp4 --gain 3 --volume 2", "how loud is said twice"),
+                            ("edit a.mp4 -o no.mp4 --size 720p --width 100", "both say the same"), ("edit a.mp4 -o no.mp4 --gain 3@7-9", "over at 3"),
+                            ("make short a.mp4 -o no.mp4 --title A --title B", "--title is said 2 times"),
+                            ("edit a.mp4 -o no.mp4 --split-screen", "ffmpeg-skill grid"), ("edit a.mp4 -o no.mp4 --audio-track 2", "audio IN -o OUT --audio-stream 1"),
+                            ("slideshow a.mp4", "edit a.jpg@0-3")):
+            code, said = self.call(words.split(), d)
+            out.append((words, code not in (0, -1) and re.search(says, said) is not None and not (d / "no.mp4").exists(), f"exit {code}\n{said}"))
+        code, said = self.call("cut a.mp4 -o last.mp4 --segments 0-1 --segments 1-1.5".split(), d)
+        out.append(("a tool says that only the last counts", code == 0 and "--segments was given 2 times: only the last counts, 1-1.5" in said, said))
+        return out
+
     def local(self):
         """FFmpeg and ffprobe are stood in for by scripts that write down how they are called."""
         if os.name == "nt":
@@ -524,7 +564,7 @@ class Run:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", default=str(ROOT / "target" / "release" / "ffmpeg-skill"))
-    ap.add_argument("--part", default="ordinary,whole,wishes,awkward,colour,moment,old,guessed,local")
+    ap.add_argument("--part", default="ordinary,whole,wishes,awkward,colour,moment,old,guessed,twice,local")
     ap.add_argument("--only", action="append", help="one request, clip or wish, by name")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--keep", help="work in this folder, and leave it")

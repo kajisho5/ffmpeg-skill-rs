@@ -84,15 +84,20 @@ fn end_with_the_reader() {
 /// Names people try for a tool that is called something else, and the call that does it.
 #[rustfmt::skip]
 const MEANT: &[(&[&str], &str)] = &[
-    (&["blur", "pixelate", "mosaic", "censor", "hide"], "redact IN -o OUT --x 300 --y 400 --width 120 --height 40"),
+    (&["blur", "blur-area", "pixelate", "mosaic", "censor", "hide"], "redact IN -o OUT --x 300 --y 400 --width 120 --height 40"),
     (&["slowmo", "slow-motion", "slowmotion", "slow", "timelapse"], "speedramp IN -o OUT --speed 0.5 --start 4 --end 6"),
     (&["pip", "picture-in-picture", "facecam"], "overlay MAIN -o OUT --video SMALL --position bottom-right --scale-percent 25"),
     (&["chromakey", "greenscreen", "green-screen", "key"], "edit IN -o OUT --behind PHOTO_OR_VIDEO"),
     (&["repeat"], "loop IN -o OUT --times 3"),
     (&["backwards", "rewind"], "reverse IN -o OUT"),
-    (&["steady", "stabilise", "deshake"], "stabilize IN -o OUT"),
+    (&["steady", "stabilise", "deshake", "stabilization"], "stabilize IN -o OUT"),
     (&["transcribe", "transcript"], "edit IN -o OUT.txt"),
     (&["info", "inspect"], "check IN"),
+    (&["split-screen", "side-by-side", "collage", "stack", "hstack", "xstack"], "grid A B C -o OUT --cols 2 --rows 2"),
+    (&["split", "segment", "segments", "chunks", "every"], "edit IN -o part1.mp4 --from 0:00 --to 1:00 (one call for each part)"),
+    (&["slideshow", "photos"], "edit a.jpg@0-3 b.jpg@0-3 -o OUT.mp4 --crossfade 0.5"),
+    (&["remove-bars", "no-bars", "crop-bars", "crop-black", "black-bars", "auto-crop", "autocrop"], "cropdetect IN (it writes out the call that takes them off)"),
+    (&["audio-track", "audio-stream"], "audio IN -o OUT --audio-stream 1 (0 is the first)"),
 ];
 
 fn main() {

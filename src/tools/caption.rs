@@ -533,6 +533,11 @@ fn container_language(code: &str, output: &str) -> String {
 }
 
 /// `ja` as MP4 writes it: `jpn`.
+/// A language of two letters that is known here.
+pub fn is_language(code: &str) -> bool {
+    ISO639_1_TO_2.iter().any(|(k, _)| *k == code)
+}
+
 pub fn iso639_2(code: &str) -> String {
     let primary = code.split('-').next().unwrap_or("").to_lowercase();
     ISO639_1_TO_2

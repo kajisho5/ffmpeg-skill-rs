@@ -21,6 +21,8 @@ call, and the file is measured after it is written. Everything 5.0 does another 
   (`caption --split`, `--part`, `--merge`). 15 minutes of talk, 224 captions put into another language by one small model:
   99 s for one agent, 74 s for two, 55 s for four; all captions there and no time changed. Hearing the 15 minutes takes
   110 s on four cores whoever asks, and is done once.
+- `edit --captions en.srt --captions ja.srt --captions-to track`: several languages to choose from. `edit --gain -6@0:30-0:40`:
+  quieter or louder for a while.
 - Subtitles that are in the picture already are found, and left out of a cropped frame (#902).
 
 ### Changed
@@ -28,14 +30,16 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 - Quicker, on 65 seconds of 1920x1080 talk and four cores: cut, vertical, captions and loudness together 105.9 s → 22.1 s;
   loudness 21.1 s → 4.1 s; pauses out 48.4 s → 19.8 s; captions 65.8 s → 36.1 s. A title or a word corrected in a clip of
   `make short`: 22 s → 8 s (`benchmarks/speed.py`).
-- What an agent reads first is 6,213 characters, down from 15,475. The 24 everyday requests of `benchmarks/tasks.py` take
+- What an agent reads first is 6,614 characters, down from 15,475. The 24 everyday requests of `benchmarks/tasks.py` take
   6,157 written tokens, down from 24,666, and come out right 72 times of 72, up from 67.
 - The MCP server is `ffmpeg-skill mcp`: four tools, plain schemas (#948), one form of a call (#853).
 - Results say one fact once, as a number, and `null` with a reason where something was not measured.
 - An option whose old value would silently mean something else is refused with the new call written out: `redact --rect`,
   `audio --denoise-strength`, `join --allow-silent N`.
 - `check` judges only what you state or the place you name. `export` no longer cuts a video to a place's length by itself.
-- A tool asked for by another name (`blur`, `slowmo`, `pip`) answers with the call that does it.
+- A tool asked for by another name (`blur`, `slowmo`, `pip`) answers with the call that does it, and so does an option of
+  `edit` that belongs to a tool of its own (`--split-screen`, `--audio-track`).
+- A wish said twice adds up (`--cut 1-2 --cut 5-6`) or is asked about; the 41 tools say that only the last one counts.
 
 ### Fixed
 

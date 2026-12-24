@@ -119,6 +119,8 @@ pub struct Wish {
     pub contrast: f64,
     pub saturation: f64,
     pub captions: Option<String>,
+    /// More files of captions: each becomes a track of its own.
+    pub more_captions: Vec<String>,
     pub captions_to: Vec<To>,
     /// Subtitles that are in the picture already.
     pub old_captions: Old,
@@ -134,6 +136,8 @@ pub struct Wish {
     pub fade: (f64, f64),
     pub mute: bool,
     pub gain: f64,
+    /// Louder or quieter by so many dB for a while, on the clock of what is made.
+    pub gains: Vec<(f64, f64, f64)>,
     pub lufs: Option<f64>,
     pub audio: Option<String>,
     pub music: Option<String>,
@@ -222,7 +226,7 @@ pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
     (&["--brightness"], "brightness", One, "+10% is a little brighter, -10% darker"),
     (&["--contrast"], "contrast", One, "+10% is a little stronger, -10% weaker"),
     (&["--saturation"], "saturation", One, "+20% is more colour, -20% less"),
-    (&["--captions", "--subtitles", "--subs", "--srt", "--burn-subtitles"], "captions", One, "write the words of this .srt or .vtt on the picture; auto: listen and write what is said"),
+    (&["--captions", "--subtitles", "--subs", "--srt", "--burn-subtitles"], "captions", One, "write the words of this .srt or .vtt on the picture; auto: listen and write what is said. Several, each a track to choose: --captions en.srt --captions ja.srt --captions-to track"),
     (&["--captions-to", "--subtitles-to", "--subs-to"], "captions_to", One, "where they go instead: a file (talk.srt, talk.vtt), or track: whoever watches can turn them on"),
     (&["--old-captions", "--old-subtitles", "--burned-in", "--hardsubs"], "old_captions", One, "subtitles that are in the picture already: cut leaves them out of the frame (done when it is cropped and new ones are written), keep leaves them in"),
     (&["--title"], "title", One, "a line over the first seconds"),
@@ -237,7 +241,7 @@ pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
     (&["--fade-in"], "fade_in", One, "only at the beginning"),
     (&["--fade-out"], "fade_out", One, "only at the end"),
     (&["--mute", "--no-audio", "--no-sound", "--remove-audio", "--remove-sound", "--silent", "-an"], "mute", No, "without sound"),
-    (&["--gain", "--louder"], "gain", One, "louder by so many dB (quieter with -): 6, -3dB"),
+    (&["--gain", "--louder"], "gain", One, "louder by so many dB (quieter with -): 6, -3dB; for a while: -6@1:30-1:40. As often as you like"),
     (&["--volume"], "volume", One, "times as loud: 2, 50%, or in dB: 6dB"),
     (&["--lufs", "--loudness"], "lufs", One, "the loudness to deliver: -14 for the apps, -16 for a podcast, -23 for TV"),
     (&["--normalize", "--normalise"], "normalize", No, "the loudness the apps play at (-14 LUFS)"),
@@ -570,6 +574,15 @@ fn unknown(opts: &[Opt]) {
         if !bare.starts_with("--") || names.iter().any(known) {
             continue;
         }
+        let tool = bare.trim_start_matches('-').replace('_', "-");
+        let own = crate::find(&tool).map(|_| format!("{tool} --help"));
+        let meant = crate::MEANT.iter().find(|m| m.0.contains(&tool.as_str()));
+        if let Some(call) = meant.map(|m| m.1.to_string()).or(own) {
+            misread(
+                format!("edit has no {bare}, but there is a call for it"),
+                format!("ffmpeg-skill {call}"),
+            );
+        }
         let longs: Vec<&str> = names
             .iter()
             .copied()
@@ -591,7 +604,54 @@ pub fn read() -> Wish {
     let mut a = parse_many(TOOL, &opts, "input", &[]);
     ffskill::args::apply_common(TOOL, &opts, &mut a);
     let mut words: Vec<String> = a.inputs.clone();
-    let text = |k: &str| a.str(k).filter(|v| !v.trim().is_empty());
+    fn names(k: &str) -> &str {
+        WISHES.iter().find(|w| w.1 == k).map_or(k, |w| w.0[0])
+    }
+    // said twice: stretches add up, and of anything else only the caller knows which one is meant
+    let text = |k: &str| {
+        let Some(all) = a.again.get(k) else {
+            return a.str(k).filter(|v| !v.trim().is_empty());
+        };
+        if ["cut", "only", "captions_to", "flip"].contains(&k) {
+            return Some(all.join(","));
+        }
+        misread(
+            format!(
+                "{} is said {} times: {}",
+                names(k),
+                all.len(),
+                all.join(" | ")
+            ),
+            if k == "title" {
+                "one --title; more on the picture is --text, as often as you like"
+            } else {
+                "say it once"
+            },
+        )
+    };
+    let every = |k: &str| {
+        let one = || a.str(k).into_iter().collect::<Vec<_>>();
+        let mut all = a.again.get(k).cloned().unwrap_or_else(one);
+        all.retain(|v| !v.trim().is_empty());
+        all
+    };
+    for (one, other) in [
+        ("size", "width"),
+        ("size", "height"),
+        ("long", "first"),
+        ("lufs", "normalize"),
+    ] {
+        if a.given.contains(&one) && a.given.contains(&other) {
+            misread(
+                format!(
+                    "{} and {} both say the same thing",
+                    names(one),
+                    names(other)
+                ),
+                "one of them is enough",
+            );
+        }
+    }
     let mut output = text("output");
     if output.is_none() && words.len() > 1 {
         // `edit in.mp4 out.mp4`, as ffmpeg takes it; two files that are there could mean either
@@ -604,9 +664,6 @@ pub fn read() -> Wish {
             );
         }
         output = words.pop();
-    }
-    fn names(k: &str) -> &str {
-        WISHES.iter().find(|w| w.1 == k).map_or(k, |w| w.0[0])
     }
     let wrong = |k: &str, v: &str, like: &str| -> ! {
         misread(
@@ -679,26 +736,54 @@ pub fn read() -> Wish {
             (None, Some(h)) => Some(Size::Height(h)),
             _ => None,
         });
-    let decibels = |k: &str, plain_is_db: bool| {
-        text(k).map(|v| match measured(&v) {
-            Some((n, u)) if u == "db" || (u.is_empty() && plain_is_db) => n,
-            Some((n, u)) if n > 0.0 && (u.is_empty() || u == "x") => 20.0 * n.log10(),
-            Some((n, u)) if n > 0.0 && u == "%" => 20.0 * (n / 100.0).log10(),
-            _ => wrong(
-                k,
-                &v,
-                if plain_is_db {
-                    "6 or -3dB"
-                } else {
-                    "2, 50% or 6dB"
-                },
-            ),
-        })
+    let decibels = |k: &str, v: &str, plain_is_db: bool, for_a_while: bool| match measured(v) {
+        Some((n, u)) if u == "db" || (u.is_empty() && plain_is_db) => n,
+        Some((0.0, _)) if for_a_while => -120.0,
+        Some((n, u)) if n > 0.0 && (u.is_empty() || u == "x") => 20.0 * n.log10(),
+        Some((n, u)) if n > 0.0 && u == "%" => 20.0 * (n / 100.0).log10(),
+        _ => wrong(
+            k,
+            v,
+            if plain_is_db {
+                "6 or -3dB, or for a while: -6@1:30-1:40"
+            } else {
+                "2, 50% or 6dB, or for a while: 50%@1:30-1:40"
+            },
+        ),
     };
+    let (mut gain, mut gains) = (None, vec![]);
+    for (k, plain_is_db) in [("gain", true), ("volume", false)] {
+        for v in every(k) {
+            if let Some((by, when)) = v.split_once('@') {
+                let spans = ranges(when).unwrap_or_else(|_| {
+                    wrong(
+                        k,
+                        &v,
+                        if plain_is_db {
+                            "-6@1:30-1:40"
+                        } else {
+                            "50%@1:30-1:40"
+                        },
+                    )
+                });
+                let by = decibels(k, by, plain_is_db, true);
+                gains.extend(spans.iter().map(|s| (by, s.0, s.1)));
+            } else if gain.replace(decibels(k, &v, plain_is_db, false)).is_some() {
+                misread(
+                    "how loud is said twice",
+                    "once for all of it, and for a while as often as you like: --gain 3 --gain -6@1:30-1:40",
+                );
+            }
+        }
+    }
+    // what is listened for comes first, so that it is listened for once
+    let mut captions = every("captions");
+    captions.sort_by_key(|c| c != "auto");
+    let more_captions = captions.split_off(captions.len().min(1));
     let mirror = text("flip").map_or((false, false), |v| match v.to_lowercase().as_str() {
         "h" | "horizontal" | "horizontally" | "x" => (true, false),
         "v" | "vertical" | "vertically" | "y" => (false, true),
-        "both" | "hv" => (true, true),
+        "both" | "hv" | "h,v" | "v,h" => (true, true),
         _ => wrong("flip", &v, "h or v"),
     });
     let fades = positive("fade", "1");
@@ -778,8 +863,10 @@ pub fn read() -> Wish {
         brightness: by("brightness").unwrap_or(0.0),
         contrast: 1.0 + by("contrast").unwrap_or(0.0),
         saturation: 1.0 + by("saturation").unwrap_or(0.0),
-        captions: text("captions")
+        captions: captions
+            .pop()
             .or_else(|| (words_only || !captions_to.is_empty()).then(|| "auto".into())),
+        more_captions,
         captions_to,
         old_captions: text("old_captions").map_or(Old::Auto, |v| match v.to_lowercase().as_str() {
             "remove" | "off" | "out" | "crop" => Old::Cut,
@@ -815,9 +902,8 @@ pub fn read() -> Wish {
             positive("fade_out", "1").or(fades).unwrap_or(0.0),
         ),
         mute: a.flag("mute"),
-        gain: decibels("gain", true)
-            .or_else(|| decibels("volume", false))
-            .unwrap_or(0.0),
+        gain: gain.unwrap_or(0.0),
+        gains,
         lufs: text("lufs")
             .map(|v| match measured(&v) {
                 Some((n, _)) if (-40.0..=-5.0).contains(&n) => n,
@@ -898,7 +984,17 @@ fn check(w: &Wish, a: &Parsed) {
     {
         misread(format!("--to {t} is not after --from {f}"), "");
     }
-    let heard = w.audio.is_some() || w.music.is_some() || w.lufs.is_some() || w.gain != 0.0;
+    let heard = w.audio.is_some()
+        || w.music.is_some()
+        || w.lufs.is_some()
+        || w.gain != 0.0
+        || !w.gains.is_empty();
+    if !w.more_captions.is_empty() && w.captions_to != [To::Track] {
+        misread(
+            format!("--captions is said {} times", w.more_captions.len() + 1),
+            "with --captions-to track each becomes a track to choose; on the picture there is room for one",
+        );
+    }
     if w.mute && (heard || w.clean || w.delay != 0.0) {
         misread(
             "--mute takes the sound away: it does not go with a wish about the sound",

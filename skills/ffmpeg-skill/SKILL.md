@@ -15,7 +15,7 @@ before or check afterwards: the answer gives size and length and says whether ev
 OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav, or srt vtt txt (what is said).
 
 - part: `--from 0:10 --to 0:40`, `--first 15`, `--last 5`, `--cut 12-15` (without it), `--only 0:05-0:09,1:00-1:04`
-- join: several INs in order; `a.mp4@5-12` is a part of one; `--crossfade 1`
+- join: several INs in order; `a.mp4@5-12` is a part of one; `--crossfade 1`. Photos too: `a.jpg@0-3 b.jpg@0-3`
 - shape: `--frame 9:16` (1:1, 4:5, 16:9) fills the frame and follows a face; `--center` crops the middle, `--focus left` (or 30%, or the point 350,360) what you say, `--bars` shows all of it with black bars
 - size: `--size 1280x720`, `720p`, `50%`, `--width 320`; `--max-mb 10`; `--smaller`
 - `--for tiktok` (or reels, shorts, x, linkedin, youtube): that place's frame and loudness
@@ -23,9 +23,9 @@ OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav, 
 - on it: `--title "TEXT"` (the first 3 s), `--text "ANNA@1-4" --text-at bottom-left --text-color yellow` (the captions too), `--logo logo.png --logo-at bottom-right`
 - green screen: `--behind beach.jpg` (or a video)
 - fades: `--fade 1` at both ends, `--fade-in 1`, `--fade-out 1`
-- captions: `--captions subs.srt`, or `--captions auto` to write what is said; `--captions-to out.srt` (or `track`) puts them there instead of on the picture. They move with every cut. Subtitles the picture already has are left out of a cropped frame (`--old-captions keep` leaves them)
+- captions: `--captions subs.srt`, or `--captions auto` to write what is said; `--captions-to out.srt` (or `track`) puts them there instead of on the picture; two languages to choose from: `--captions en.srt --captions ja.srt --captions-to track`. They move with every cut. Subtitles the picture already has are left out of a cropped frame (`--old-captions keep` leaves them)
 - time: `--speed 2`, `--no-pauses`, `--no-ums` (every um and uh out; needs `ffmpeg-skill setup speech`), `--trim` (only the silence at both ends)
-- sound: `--mute`, `--lufs -14`, `--clean` (hum and noise out), `--gain 6` (dB), `--sound-delay -0.2` (earlier; 0.2 is later), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
+- sound: `--mute`, `--lufs -14`, `--clean` (hum and noise out), `--gain 6` (dB; only for a while: `--gain -6@0:30-0:40`), `--sound-delay -0.2` (earlier; 0.2 is later), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
 - `--rotate 90` turns clockwise: a picture that fell over to the right needs `--rotate 270`
 - one picture: `-o frame.jpg --at 4`
 - about the file: `--chapters "0:00 Intro, 0:20 Talk"`, `--tag artist=Anna`, `--no-tags`
@@ -47,7 +47,9 @@ person can change the clip and gets a line to paste back to you).
     ffmpeg-skill speedramp IN -o OUT --speed 0.5 --start 4 --end 6                   # only this part slower or faster
     ffmpeg-skill overlay SCREEN -o OUT --video FACE --position bottom-right --scale-percent 25   # small in the corner
     ffmpeg-skill stabilize IN -o OUT          # also: reverse IN -o OUT, loop IN -o OUT --times 3
-    ffmpeg-skill check IN --platform youtube  # is it ready for this place
+    ffmpeg-skill check IN --platform youtube  # is it ready for this place; --content: black, frozen or silent parts
+    ffmpeg-skill grid A B C -o OUT --cols 2 --rows 2   # side by side in one picture
+    ffmpeg-skill cropdetect IN                # finds black bars and writes out the call that takes them off
 
 `ffmpeg-skill` lists all 41 (denoise, color, multicam, ...), `ffmpeg-skill NAME --help` says what one takes.
 

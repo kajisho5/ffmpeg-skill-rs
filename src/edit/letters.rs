@@ -133,7 +133,23 @@ fn listened(w: &Wish, work: &Work) -> Vec<Heard> {
 
 /// The cues of a file, or what is heard, as pages on the output's clock. None: no captions are wanted.
 pub fn said(w: &Wish, work: &Work) -> Option<Said> {
-    let wanted = w.captions.as_deref()?;
+    Some(of(w, work, w.captions.as_deref()?))
+}
+
+/// The language that a file of captions says in its name: `talk.fr.srt`, `ja.srt`, `talk_pt-BR.vtt`.
+fn named(path: &str) -> Option<String> {
+    let stem = std::path::Path::new(path).file_stem()?.to_str()?;
+    let last = stem.rsplit(['.', '_', ' ']).next()?.to_lowercase();
+    let code = last
+        .split('-')
+        .next_back()
+        .filter(|c| c.len() == 2 && last.len() != 5);
+    let code = code.unwrap_or(last.split('-').next()?).to_string();
+    ffskill::tools::caption::is_language(&code).then_some(code)
+}
+
+/// The same for one file of captions, or `auto`.
+pub fn of(w: &Wish, work: &Work, wanted: &str) -> Said {
     let mut f = work.frame;
     // in a file of their own a line is as long as it is read best, about 42 letters
     let mut widest = 0.0;
@@ -172,13 +188,13 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
         if out.is_empty() {
             note("nobody says anything: there are no captions");
         }
-        return Some(Said {
+        return Said {
             did: format!("captions from {from}{}", captions::doubtful(&odd)),
             pages: out,
             language,
             look,
             letters,
-        });
+        };
     }
     let cues = ffskill::captions::parse_srt(wanted);
     if cues.is_empty() {
@@ -223,13 +239,13 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
     if out.is_empty() {
         note("no cue falls into what is kept: there are no captions");
     }
-    Some(Said {
+    Said {
         did: format!("{} captions", out.len()),
         pages: out,
-        language: language.into(),
+        language: named(wanted).unwrap_or_else(|| language.into()),
         look,
         letters,
-    })
+    }
 }
 
 /// The captions as the text of a `.srt`, a `.vtt` or, without times, a `.txt`.

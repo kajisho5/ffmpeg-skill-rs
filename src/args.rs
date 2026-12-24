@@ -210,6 +210,8 @@ pub struct Parsed {
     pub vals: HashMap<&'static str, Val>,
     /// the dests given on the command line
     pub given: Vec<&'static str>,
+    /// every value, in order, of what takes one and was given several
+    pub again: HashMap<&'static str, Vec<String>>,
 }
 
 impl Parsed {
@@ -686,6 +688,9 @@ pub fn parse_two_and_more(tool: &str, opts: &[Opt], required: &[&str]) -> Parsed
     parse_inner(tool, opts, 3, "reference, second", required)
 }
 
+/// They say themselves what a value given twice means.
+const WORDED: [&str; 2] = ["edit", "make short"];
+
 fn parse_inner(
     tool: &str,
     opts: &[Opt],
@@ -713,6 +718,7 @@ fn parse_inner(
     let mut vals: HashMap<&'static str, Val> =
         opts.iter().map(|o| (o.dest, o.default.clone())).collect();
     let mut given: Vec<&'static str> = vec![];
+    let mut each: HashMap<&'static str, Vec<String>> = HashMap::new();
     let mut input: Option<String> = None;
     let mut inputs: Vec<String> = vec![];
     // nargs="+": the run of positionals argparse takes, closed by the first option after it
@@ -876,6 +882,12 @@ fn parse_inner(
         };
         let alone = a.contains('=');
         let v = convert(tool, o, &raw, json_mode);
+        if !matches!(o.ty, Ty::Several | Ty::Append) {
+            let all = each.entry(o.dest).or_default();
+            if !all.contains(&raw) {
+                all.push(raw.clone());
+            }
+        }
         let v = match (o.ty, v, vals.remove(o.dest)) {
             (Ty::Several, Val::Str(s), had) => {
                 let mut l = match had {
@@ -951,11 +963,25 @@ fn parse_inner(
         input = inputs.first().cloned();
     }
     let input = input.unwrap_or_default();
+    each.retain(|_, all| all.len() > 1);
+    if !TRYING.get() && !WORDED.contains(&tool) {
+        for o in opts {
+            if let Some(all) = each.get(o.dest) {
+                crate::state::note(format!(
+                    "{} was given {} times: only the last counts, {}",
+                    display(o),
+                    all.len(),
+                    all.last().map_or("", |v| v)
+                ));
+            }
+        }
+    }
     Parsed {
         input,
         inputs,
         vals,
         given,
+        again: each,
     }
 }
 

@@ -66,8 +66,8 @@ pub struct Work {
     pub about: Option<(Option<String>, Vec<String>)>,
     /// How many captions there are.
     pub cues: Option<usize>,
-    /// Captions that go into the file as a track, and their language.
-    pub track: Option<(String, String)>,
+    /// Captions that go into the file as tracks, and their languages.
+    pub tracks: Vec<(String, String)>,
 }
 
 /// What was looked for in the pictures: the window of each cropped input, and the faces in the output.
@@ -473,7 +473,7 @@ pub fn plan(w: &Wish) -> Work {
         faces: vec![],
         about: None,
         cues: None,
-        track: None,
+        tracks: vec![],
         keep_picture: false,
         keep_sound: false,
         mono: false,
@@ -564,6 +564,9 @@ fn in_time(w: &Wish, work: &Work) {
         && let Some(l) = w.letters.iter().find(|l| l.from >= end)
     {
         late("--text", &l.text, l.from);
+    }
+    if let Some(g) = w.gains.iter().find(|g| g.1 >= end) {
+        late("--gain", &format!("{:+} dB", ffskill::py::g(g.0)), g.1);
     }
     if let Some(c) = w.chapters.iter().find(|c| c.0 >= end) {
         late("--chapters", &c.1, c.0);
@@ -801,6 +804,7 @@ fn keep(w: &Wish, work: &mut Work) {
         && !w.clean
         && w.delay == 0.0
         && w.gain == 0.0
+        && w.gains.is_empty()
         && w.lufs.is_none()
         && w.place.is_none()
         && w.audio.is_none()

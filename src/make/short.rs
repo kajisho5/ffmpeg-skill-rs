@@ -440,6 +440,17 @@ fn share(all: &[sentences::Sentence], k: usize, n: usize) -> std::ops::Range<usi
 pub fn main() {
     let opts = options();
     let mut a = parse(TOOL, &opts);
+    // said twice: numbers and stretches add up, and of anything else only the caller knows which one is meant
+    for (k, all) in std::mem::take(&mut a.again) {
+        if !["keep", "drop", "only", "cut"].contains(&k) {
+            let name = opts.iter().find(|o| o.dest == k).map_or(k, |o| o.names[0]);
+            die_hint(
+                format!("{name} is said {} times: {}", all.len(), all.join(" | ")),
+                "say it once",
+            );
+        }
+        a.vals.insert(k, Val::Str(all.join(",")));
+    }
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let text = |k: &str| a.str(k).filter(|v| !v.is_empty());
