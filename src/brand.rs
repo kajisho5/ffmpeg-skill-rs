@@ -4,7 +4,7 @@
 //! and overlay's layer_defaults().
 
 use crate::py::py_str;
-use crate::state::{DieOpts, die, die_with, not_ported, note, py_crash};
+use crate::state::{DieOpts, die, die_with, note};
 pub use editing::near::close_match;
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -145,14 +145,6 @@ fn check_brand_keys(data: &Map<String, Value>, path: &str) {
     }
 }
 
-fn depth(v: &Value) -> usize {
-    match v {
-        Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
-        Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
-        _ => 0,
-    }
-}
-
 /// load_brand(path): the brand document (the defaults when no path), with `_stated` (what the file
 /// said) and `_path`.
 pub fn load_brand(path: Option<&str>) -> Value {
@@ -167,25 +159,12 @@ pub fn load_brand(path: Option<&str>) -> Value {
             None,
         );
     }
-    crate::bounds::refuse_input_outside(path);
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            let msg = crate::os::strerror(&e);
-            input(format!("brand file {path} cannot be read: {msg}"), None)
-        }
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        not_ported("ffmpeg-skill", "a brand file that is not UTF-8")
-    };
-    let text = text.trim_start_matches('\u{feff}');
-    let data: Value = match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(_) => not_ported("ffmpeg-skill", "a brand file that is not valid JSON"),
-    };
-    if depth(&data) > 64 {
-        not_ported("ffmpeg-skill", "a brand file nested past 64 levels");
+    if let Err(e) = std::fs::File::open(path) {
+        let msg = crate::os::strerror(&e);
+        input(format!("brand file {path} cannot be read: {msg}"), None)
     }
+    let data = crate::pyjson::read_json(path)
+        .unwrap_or_else(|e| input(format!("brand file is not valid JSON: {e}"), None));
     let Value::Object(data) = data else {
         input(
             format!(
@@ -251,6 +230,9 @@ pub fn load_brand(path: Option<&str>) -> Value {
             let joined = crate::os::path_child(&base, p);
             brand.insert(key.into(), json!(joined));
         }
+        if let Some(Value::String(p)) = brand.get(key) {
+            crate::planfile::reads(p);
+        }
     }
     brand.insert("_path".into(), json!(path));
     brand.insert("_stated".into(), Value::Object(data));
@@ -290,50 +272,40 @@ pub fn brand_caption_style(brand: &Value) -> Map<String, Value> {
     style
 }
 
-/// int(value) as Python computes it, or the traceback's last line when it raises.
-pub fn py_int(v: &Value) -> i128 {
-    match v {
-        Value::Bool(b) => i128::from(*b),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                return i128::from(i);
-            }
-            if let Some(u) = n.as_u64() {
-                return i128::from(u);
-            }
-            let f = n.as_f64().unwrap_or(0.0);
-            if f.abs() >= 1e30 {
-                not_ported("ffmpeg-skill", "a brand number past 1e30");
-            }
-            f.trunc() as i128
-        }
-        Value::String(s) => crate::state::parse_py_int(s).unwrap_or_else(|| {
-            py_crash(&format!(
-                "ValueError: invalid literal for int() with base 10: {}",
-                crate::py::repr(s)
-            ))
-        }),
-        other => py_crash(&format!(
-            "TypeError: int() argument must be a string, a bytes-like object or a real number, not '{}'",
-            type_name(other)
-        )),
+/// A brand's entry that has to be a text, None where it says nothing. `name`: where it stands in the file.
+pub fn text_of(brand: &Value, value: &Value, name: &str) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        v => unusable(
+            brand,
+            name,
+            &format!("must be a string, got {}", type_name(v)),
+        ),
     }
 }
 
-/// float(value) as Python computes it, or the traceback's last line when it raises.
-pub fn py_float_of(v: &Value) -> f64 {
-    match v {
-        Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        Value::String(s) => crate::state::parse_py_float(s).unwrap_or_else(|| {
-            py_crash(&format!(
-                "ValueError: could not convert string to float: {}",
-                crate::py::repr(s)
-            ))
-        }),
-        other => py_crash(&format!(
-            "TypeError: float() argument must be a string or a real number, not '{}'",
-            type_name(other)
-        )),
-    }
+/// An entry of a brand that no tool can do anything with.
+pub fn unusable(brand: &Value, name: &str, why: &str) -> ! {
+    let path = brand["_path"].as_str().unwrap_or("");
+    input(format!("brand file {path}: \"{name}\" {why}"), None)
+}
+
+/// A brand's entry that has to be a number; a text that reads as one is one.
+pub fn number_of(brand: &Value, value: &Value, name: &str) -> f64 {
+    let read = match value {
+        Value::Bool(b) => Some(f64::from(u8::from(*b))),
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => crate::state::parse_py_float(s),
+        _ => None,
+    };
+    read.filter(|n| n.is_finite()).unwrap_or_else(|| {
+        let got = crate::compact(value);
+        unusable(brand, name, &format!("must be a number, got {got}"))
+    })
+}
+
+/// As `number_of`, without what is after the point.
+pub fn whole_of(brand: &Value, value: &Value, name: &str) -> i128 {
+    number_of(brand, value, name) as i128
 }

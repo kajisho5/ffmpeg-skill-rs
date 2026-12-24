@@ -17,7 +17,6 @@ use editing::{camera, pace, plan, sentences};
 use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common_of, opt, parse};
 use ffskill::emit::emit;
 use ffskill::probe::{Role, probe};
-use ffskill::runner::refuse_env;
 use ffskill::state::{die, die_hint, note, st};
 use senses::letters::Letters;
 use serde_json::{Map, Value, json};
@@ -375,7 +374,6 @@ fn ask(
 }
 
 pub fn main() {
-    refuse_env("make");
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));

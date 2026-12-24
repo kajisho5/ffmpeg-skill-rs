@@ -5,9 +5,6 @@
 //! squared first, a VFR source (or --fps) conformed, the result re-encoded on the encoder line
 //! that keeps what the source is, the chosen sound track re-encoded to AAC, subtitle and data
 //! streams kept where the container takes them. tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{display_size, square_pixels, square_pixels_note};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread};
@@ -18,7 +15,7 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str};
-use crate::runner::{ffmpeg_base, refuse_env, run_keeping_subtitles};
+use crate::runner::{ffmpeg_base, run_keeping_subtitles};
 use crate::state::{die, info, note};
 use serde_json::json;
 
@@ -63,7 +60,6 @@ fn options() -> Vec<Opt> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &["degrees"]);
     a.vals.insert("crf", Val::Int(18));

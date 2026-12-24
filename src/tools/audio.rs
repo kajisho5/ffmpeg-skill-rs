@@ -8,15 +8,10 @@
 //! stream per source, named and tagged; --mute writes the picture alone. The written file is
 //! measured where the call asked for a number (length in samples, rate, channels, true peak, the
 //! envelope's windows, the EQ's peak). tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, an --eq-file or --gain-envelope file that cannot be
-//! read or is not JSON serde reads (Python's own parser messages are not reproduced), and the
-//! environment variables listed in runner::refuse_env.
 
 use crate::analysis::{dry_run_input_pending, own_length, probe_soft, py_splitlines, sound_clock};
 use crate::args::{
     Opt, Parsed, Ty, Val, apply_common, choice, common_plain, opt, parse_opts, refuse_unread,
-    usage_error,
 };
 use crate::decision::{
     KEEP_TOP_BAND, LOSSLESS_AUDIO_EXT, PAD_SOUND_FROM_ZERO, audio_codec_for, conform_filter,
@@ -34,10 +29,10 @@ use crate::probe::{Role, probe, probe_stream};
 use crate::py::{g, path_suffix, py_str, repr, round_int};
 use crate::round_to;
 use crate::runner::{
-    absent_word, ffmpeg_base, refuse_env, refuse_output_is_input, require_tool, run_ffmpeg,
+    absent_word, ffmpeg_base, refuse_output_is_input, require_tool, run_ffmpeg,
     run_keeping_subtitles, run_quiet,
 };
-use crate::state::{DieOpts, die, die_with, info, py_crash, refuse, st, warn};
+use crate::state::{DieOpts, die, die_with, info, refuse, st, warn};
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "audio";
@@ -960,6 +955,22 @@ fn length_step(path: &str, codec: &str, expected: i128) -> Value {
     step
 }
 
+/// The limiter with its ceiling brought down by `over` dB, and that ceiling; where it states none it
+/// ran at alimiter's own, 0 dB.
+fn lowered(limiter: &str, over: f64) -> (String, f64) {
+    let (before, now) = limiter.split_once("alimiter=").unwrap_or(("", limiter));
+    let (old, after) = match now.strip_prefix("limit=") {
+        Some(stated) => {
+            let end = stated.find(|c: char| !c.is_ascii_digit() && c != '.');
+            let (digits, after) = stated.split_at(end.unwrap_or(stated.len()));
+            (digits.parse().unwrap_or(1.0), after.to_string())
+        }
+        None => (1.0, format!(":{now}")),
+    };
+    let inner: f64 = (old / db_to_linear(over)).max(0.0625);
+    (format!("{before}alimiter=limit={inner:.6}{after}"), inner)
+}
+
 /// true_peak_limiter(limiter, rate)
 fn true_peak_limiter(limiter: &str, rate: i64) -> String {
     format!(
@@ -1093,7 +1104,8 @@ fn load_gain_envelope(a: &A, dur: f64) -> Env {
                 &path,
             );
         }
-        let doc = eq::read_json_file(&p, "a --gain-envelope file");
+        let doc = crate::pyjson::read_json_said(&p)
+            .unwrap_or_else(|e| gain_bad(format!("--gain-envelope {p} {e}"), &path));
         if !doc.is_object() || !doc.get("points").is_some_and(Value::is_array) {
             gain_bad(
                 format!("--gain-envelope {p} must be a JSON object holding a `points` list"),
@@ -1792,25 +1804,9 @@ fn write_tracks(a: &A, meta: &Value, output: &str) {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut p = parse_opts(TOOL, &opts, true, &[]);
-    if p.given.contains(&"stereo") && p.given.contains(&"mono") {
-        let second = if p.given.iter().position(|x| *x == "stereo")
-            < p.given.iter().position(|x| *x == "mono")
-        {
-            ("--mono", "--stereo")
-        } else {
-            ("--stereo", "--mono")
-        };
-        usage_error(
-            TOOL,
-            &format!(
-                "argument {}: not allowed with argument {}",
-                second.0, second.1
-            ),
-        );
-    }
+    crate::args::one_of(TOOL, &opts, &p, &["stereo", "mono"], false);
     apply_common(TOOL, &opts, &mut p);
     let a = A {
         p: &p,
@@ -2701,7 +2697,7 @@ pub fn main() {
     let r = probe(&output, Role::Output);
     let au = r["audio"].clone();
     if !au.is_object() {
-        py_crash("TypeError: 'NoneType' object is not subscriptable");
+        crate::probe::output_failed(&output, "it holds no sound");
     }
     if truthy(&r["video"]) && audio_out && !dry {
         die(format!("{output} unexpectedly contains a video stream"));
@@ -2784,51 +2780,14 @@ pub fn main() {
                 break;
             }
             let measured = step["measured"].as_f64().unwrap();
-            // re.search(r"alimiter=(?:limit=([\d.]+))?", limiter): without --limit-ceiling the
-            // filter states no limit= and runs at alimiter's own 1 (0 dB)
-            let Some(pos) = limiter.find("alimiter=") else {
-                py_crash("TypeError: 'NoneType' object is not subscriptable");
-            };
-            let head = pos + "alimiter=".len();
-            let digits: String = limiter[head..]
-                .strip_prefix("limit=")
-                .map(|r| {
-                    r.chars()
-                        .take_while(|c| c.is_ascii_digit() || *c == '.')
-                        .collect()
-                })
-                .unwrap_or_default();
-            let matched = if digits.is_empty() {
-                head
-            } else {
-                head + "limit=".len() + digits.len()
-            };
-            let old = if digits.is_empty() {
-                1.0
-            } else {
-                match crate::state::parse_py_float(&digits) {
-                    Some(v) => v,
-                    None => py_crash(&format!(
-                        "ValueError: could not convert string to float: {}",
-                        repr(&digits)
-                    )),
-                }
-            };
-            let inner = old / db_to_linear(measured - ceiling + 0.05);
-            let lowered = format!(
-                "{}alimiter=limit={:.6}{}{}",
-                &limiter[..pos],
-                inner.max(0.0625),
-                if digits.is_empty() { ":" } else { "" },
-                &limiter[matched..]
-            );
+            let (lowered, inner) = lowered(&limiter, measured - ceiling + 0.05);
             cmd[at] = cmd[at].replace(&limiter, &lowered);
             limiter = lowered;
             info(&format!(
                 "true peak {} dBTP over the {} ceiling: pass {passes} with the 4x limit at {:.2} dB",
                 g(measured),
                 g(ceiling),
-                20.0 * inner.max(0.0625).log10()
+                20.0 * inner.log10()
             ));
             dropped_streams = write(&cmd);
             step = true_peak_step(&output, ceiling);

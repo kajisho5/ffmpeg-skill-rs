@@ -4,9 +4,6 @@
 //! areas, --ink measures the non-background pixels of each written picture. HDR and BT.2020 SDR
 //! frames are converted for an SDR display, an untagged SDR picture labelled BT.709, a
 //! non-square-pixel picture squared first. tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     PROBED_VIDEO, default_font_file, display_size, input_length, is_still_input, picture_seek,
@@ -25,9 +22,7 @@ use crate::py::{
     escape_drawtext, g, path_join, path_parent, path_stem, path_suffix, py_divmod, repr, round_int,
 };
 use crate::round_to;
-use crate::runner::{
-    ffmpeg_base, ffmpeg_filters, refuse_env, require_tool, run_ffmpeg, still_input_args,
-};
+use crate::runner::{ffmpeg_base, ffmpeg_filters, require_tool, run_ffmpeg, still_input_args};
 use crate::state::{die, info, note, record_fallback, st};
 use serde_json::{Value, json};
 
@@ -332,7 +327,6 @@ fn comma(s: &str) -> String {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);

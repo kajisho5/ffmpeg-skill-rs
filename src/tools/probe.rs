@@ -2,91 +2,41 @@
 //! container, the picture, the sound, subtitles, chapters, tags and timecode, read with one
 //! ffprobe call, plus the reads probe.py adds where they apply (an HDR10 stream's first frame, a
 //! still's EXIF rotation, the packet ends of NUT, FLV and MPEG-TS). --field prints one value,
-//! --compact one line per file. tests/compare.py checks it against probe.py.
-//!
-//! Not ported yet: --analyze and --keyframes-near (both refused as not ported).
+//! --compact one line per file, --analyze adds the picture's levels, --keyframes-near the points a
+//! stream copy can start at. tests/compare.py checks it against probe.py.
 
-use crate::{Failure, compact, pretty, py_float, usage};
-use serde_json::Value;
+use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_many, refuse_unread};
+use crate::cutting::keyframe_times;
+use crate::decision::{time_arg, truthy};
+use crate::py::g;
+use crate::state::{DieOpts, die, die_with, st};
+use crate::{compact, pretty, py_float, round_to};
+use serde_json::{Value, json};
 
-const USAGE: &str = "usage: probe [-h] [--compact] [--field FIELD] [--keyframe-window S] [--dry-run] [--json] inputs [inputs ...]";
+const TOOL: &str = "probe";
 
-struct Args {
-    inputs: Vec<String>,
-    compact: bool,
-    field: Option<String>,
-    keyframe_window: Option<String>,
-    dry_run: bool,
-    json: bool,
-}
-
-fn parse_args() -> Args {
-    let argv: Vec<String> = crate::args::argv();
-    let mut a = Args {
-        inputs: vec![],
-        compact: false,
-        field: None,
-        keyframe_window: None,
-        dry_run: false,
-        json: false,
-    };
-    let mut unknown: Vec<String> = vec![];
-    let mut i = 0;
-    while i < argv.len() {
-        let s = argv[i].as_str();
-        let mut value = |name: &str| -> String {
-            i += 1;
-            argv.get(i).cloned().unwrap_or_else(|| {
-                usage(
-                    "probe",
-                    USAGE,
-                    &format!("argument {name}: expected one argument"),
-                )
-            })
-        };
-        match s {
-            "--compact" => a.compact = true,
-            "--field" => a.field = Some(value(s)),
-            "--keyframe-window" => a.keyframe_window = Some(value(s)),
-            "--dry-run" => a.dry_run = true,
-            "--json" | "--json-brief" => a.json = true,
-            "--progress" | "--fast" | "--overwrite" => {}
-            "--timeout" => {
-                value(s);
-            }
-            "--analyze" | "--keyframes-near" | "--plan" => {
-                usage("probe", USAGE, &format!("{s} is not ported to Rust yet"))
-            }
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                std::process::exit(0)
-            }
-            _ if s.starts_with('-') && s.len() > 1 => {
-                unknown.push(s.to_string());
-                if argv.get(i + 1).is_some_and(|n| !n.starts_with('-')) && s.starts_with("--") {
-                    i += 1;
-                    unknown.push(argv[i].clone());
-                }
-            }
-            _ => a.inputs.push(s.to_string()),
-        }
-        i += 1;
-    }
-    if !unknown.is_empty() {
-        usage(
-            "probe",
-            USAGE,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        );
-    }
-    if a.inputs.is_empty() {
-        usage(
-            "probe",
-            USAGE,
-            "the following arguments are required: inputs",
-        );
-    }
-    a
+fn options() -> Vec<Opt> {
+    let mut o = vec![
+        opt(&["--compact"], "compact", Ty::Flag, "", Val::Bool(false)),
+        opt(&["--field"], "field", Ty::Str, "", Val::None),
+        opt(&["--analyze"], "analyze", Ty::Flag, "", Val::Bool(false)),
+        opt(
+            &["--keyframes-near"],
+            "keyframes_near",
+            Ty::Str,
+            "",
+            Val::None,
+        ),
+        opt(
+            &["--keyframe-window"],
+            "keyframe_window",
+            Ty::Float,
+            "--keyframes-near: seconds either side of each time to read (default 5)",
+            Val::Float(5.0),
+        ),
+    ];
+    o.extend(common_plain());
+    o
 }
 
 /// probe.py's probe(): the shared probe, a pending input's stub published as "not measured".
@@ -152,6 +102,9 @@ fn compact_line(r: &Value) -> String {
         if v["bt2020_or_hdr"] == true {
             line += &format!(" [{}]", s(&v["hdr_format"]));
         }
+        if r["levels"]["looks_like_log"] == true {
+            line += " [Log?]";
+        }
     } else {
         line += " | no video";
     }
@@ -166,110 +119,135 @@ fn compact_line(r: &Value) -> String {
     } else {
         line += " | no audio";
     }
+    for k in r["keyframes"].as_array().into_iter().flatten() {
+        let near = |side: &str| k[side].as_f64().map_or("-".into(), g);
+        let within = k["keyframes"].as_array().map_or(0, Vec::len);
+        line += &format!(
+            " | keyframes near {}s: {}/{} ({within} within {}s)",
+            g(k["at"].as_f64().unwrap_or(0.0)),
+            near("before"),
+            near("after"),
+            g(k["window"].as_f64().unwrap_or(0.0))
+        );
+    }
     line
 }
 
-pub fn main() {
-    let a = parse_args();
-    if let Some(w) = &a.keyframe_window {
-        match crate::state::parse_py_float(w) {
-            None => usage(
-                "probe",
-                USAGE,
-                &format!("argument --keyframe-window: invalid float value: '{w}'"),
-            ),
-            // runner.finite_float(): a --json caller gets a failure document for it
-            Some(v) if !v.is_finite() => {
-                let msg = format!(
-                    "--keyframe-window: {} is not a finite number",
-                    crate::py::repr(w)
-                );
-                if a.json {
-                    Failure {
-                        kind: "input",
-                        message: msg,
-                        hint: None,
-                        reason: None,
-                        details: None,
-                    }
-                    .exit(true);
-                }
-                usage("probe", USAGE, &format!("argument {msg}"))
-            }
-            Some(_) => {}
-        }
-    }
-    // apply_common(): an option typed with nothing in it is refused, then a number outside its range
-    if a.field.as_deref().is_some_and(|f| f.trim().is_empty()) {
-        Failure {
-            kind: "input",
-            message: "--field is empty; give it a value, or leave the option out".into(),
-            hint: Some(
-                "print only this top-level field (e.g. duration) or dotted path (video.fps)".into(),
-            ),
-            reason: None,
-            details: None,
-        }
-        .exit(a.json);
-    }
-    if let Some(v) = a
-        .keyframe_window
-        .as_deref()
-        .and_then(crate::state::parse_py_float)
-        && v != 5.0
-        && (v < 0.0 || v > 1e6)
-    {
-        Failure {
-            kind: "input",
-            message: format!(
-                "--keyframe-window {} is outside what this option takes",
-                crate::py::g(v)
-            ),
-            hint: Some(
-                "--keyframes-near: seconds either side of each time to read (default 5)".into(),
-            ),
-            reason: None,
-            details: None,
-        }
-        .exit(a.json);
-    }
-    if a.keyframe_window.is_some() {
-        // read only with --keyframes-near, which is not ported: given alone it is refused, as probe.py does
-        Failure { kind: "input",
-                  message: "--keyframe-window was given, and it is only read with --keyframes-near: add --keyframes-near, or leave --keyframe-window out".into(),
-                  hint: Some("add --keyframes-near, or leave --keyframe-window out".into()), reason: None, details: None }.exit(a.json);
-    }
-    {
-        let mut s = crate::state::st();
-        s.json = a.json;
-        s.dry_run = a.dry_run;
-    }
-    let results: Vec<Value> = a.inputs.iter().map(|p| probe(p)).collect();
-    if let Some(field) = &a.field {
-        for r in &results {
-            let mut cur = r;
-            let null = Value::Null;
-            for key in field.split('.') {
-                cur = cur.as_object().and_then(|o| o.get(key)).unwrap_or(&null);
-            }
-            match cur {
-                Value::String(s) if !a.json => println!("{s}"),
-                Value::Null if !a.json => println!(),
-                other => println!("{}", compact(other)),
-            }
-        }
-        return;
-    }
-    if a.compact {
-        for r in &results {
-            println!("{}", compact_line(r));
-        }
-        return;
-    }
-    let doc = if results.len() == 1 {
-        results[0].clone()
-    } else {
-        Value::Array(results)
+/// For each time from the file's start, the picture's keyframes within `window` of it and the nearest
+/// on either side, on the same clock. A read that fails is an error, not an empty neighbourhood.
+fn keyframes(r: &Value, times: &[f64], window: f64) -> Value {
+    let path = r["file"].as_str().unwrap_or("");
+    let origin = r["start_time"].as_f64().unwrap_or(0.0);
+    let near = |t: &f64| {
+        let t = *t;
+        let read = keyframe_times(path, origin + t - window, origin + t + window, "V:0");
+        let Some(read) = read else {
+            die_with(
+                "ffmpeg",
+                format!(
+                    "ffprobe could not read the keyframes of {path} around {}s",
+                    g(t)
+                ),
+                DieOpts::default(),
+            )
+        };
+        // the read starts at the keyframe before the window, which may lie outside it
+        let mut keys: Vec<f64> = read.iter().map(|k| round_to(k - origin, 6)).collect();
+        keys.retain(|k| t - window - 1e-6 <= *k && *k <= t + window + 1e-6);
+        let before = keys.iter().rev().find(|k| **k <= t + 1e-6);
+        let after = keys.iter().find(|k| **k >= t - 1e-6);
+        json!({"at": t, "window": window, "keyframes": keys, "before": before, "after": after})
     };
-    println!("{}", pretty(&doc));
+    times.iter().map(near).collect()
+}
+
+/// The picture's levels; of an HDR stream they are its code values, and no word on Log.
+fn levels(r: &Value) -> Value {
+    let mut found = crate::levels::analyze_levels(r["file"].as_str().unwrap_or(""));
+    let v = &r["video"];
+    if truthy(&v["hdr"]) && found["error"].is_null() {
+        let named = [&v["color_transfer"], &v["hdr_format"]];
+        let name = named.into_iter().find(|n| truthy(n));
+        let name = name.map_or("HDR".into(), crate::py::py_str);
+        found["looks_like_log"] = Value::Null;
+        found["reason"] = json!(format!(
+            "not_measured: the stream is tagged HDR ({name}), and the Log guess is made for an SDR-tagged picture"
+        ));
+        found["note"] = json!(format!(
+            "the stream is tagged HDR ({name}): these are its code values on an 8-bit scale, not display-referred SDR levels, and whether it looks like Log was not judged"
+        ));
+    }
+    found
+}
+
+/// One field of each file, a line each: a text as itself and nothing where there is none; under --json
+/// every line is JSON.
+fn print_field(results: &[Value], field: &str) {
+    let as_json = st().json;
+    for r in results {
+        let mut at = Some(r);
+        for key in field.split('.') {
+            at = at.and_then(|v| v.as_object()).and_then(|o| o.get(key));
+        }
+        match at.unwrap_or(&Value::Null) {
+            Value::String(s) if !as_json => println!("{s}"),
+            Value::Null if !as_json => println!(),
+            other => println!("{}", compact(other)),
+        }
+    }
+}
+
+pub fn main() {
+    let opts = options();
+    let mut a = parse_many(TOOL, &opts, "inputs", &[]);
+    apply_common(TOOL, &opts, &mut a);
+    let near = a.str("keyframes_near");
+    let asks = near.as_ref().is_some_and(|n| !n.is_empty());
+    refuse_unread(
+        &a,
+        &opts,
+        &[("keyframe_window", asks, "with --keyframes-near")],
+    );
+    let window = a.float("keyframe_window").unwrap_or(5.0);
+    if !window.is_finite() || window <= 0.0 {
+        die(format!(
+            "--keyframe-window must be a positive, finite number of seconds, got {}",
+            g(window)
+        ));
+    }
+    let near: Option<Vec<String>> = near.map(|n| {
+        let times = n.split(',').map(str::trim).filter(|t| !t.is_empty());
+        times.map(String::from).collect()
+    });
+    if near.as_ref().is_some_and(Vec::is_empty) {
+        die("--keyframes-near takes one or more times (e.g. 12.4,47), got none");
+    }
+    let mut results: Vec<Value> = a.inputs.iter().map(|p| probe(p)).collect();
+    for r in results.iter_mut() {
+        if let Some(near) = &near {
+            let fps = r["video"]["fps"].as_f64();
+            let read = |t: &String| time_arg(t, "--keyframes-near", fps);
+            let times: Vec<f64> = near.iter().map(read).collect();
+            if r["dry_run"] != true {
+                r["keyframes"] = match truthy(&r["video"]) {
+                    true => keyframes(r, &times, window),
+                    false => json!([]),
+                };
+            }
+        }
+    }
+    if a.flag("analyze") {
+        for r in results.iter_mut().filter(|r| truthy(&r["video"])) {
+            r["levels"] = levels(r);
+        }
+    }
+    if let Some(field) = a.str("field") {
+        print_field(&results, &field);
+    } else if a.flag("compact") {
+        results.iter().for_each(|r| println!("{}", compact_line(r)));
+    } else if results.len() == 1 {
+        println!("{}", pretty(&results[0]));
+    } else {
+        println!("{}", pretty(&Value::Array(results)));
+    }
 }

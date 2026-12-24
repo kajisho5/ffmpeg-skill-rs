@@ -6,17 +6,7 @@
 //! pass/fail table printed (and written as Markdown with --report); a failed step fails the run as
 //! kind verification. tests/compare.py runs both on the same inputs.
 //!
-//! The steps run as the ported binaries beside this one. A run whose plan holds a step whose tool
-//! (or mode) is not ported yet is refused before anything is written: today the copy cut is the
-//! only such step that runs (`cut` is ported for one-span stream copies), so a run of sound-only
-//! files with --quick, and of files probe cannot read, is what this port runs to the end.
-//!
-//! Not ported yet (refused, exit 2): a plan with a step other than the copy cut (the accurate
-//! cut, fit, caption, overlay, look, color, the HDR check, probe --analyze, export, loudness,
-//! silence and audio steps); a copy cut the cut tool's port does not do as cut.py does (under
-//! --fast, onto an existing file without --overwrite, of a sound codec outside COPY_CODECS);
-//! --profile, --protect-ranges and --source (the pacing gate); --plan; and the environment
-//! variables listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): --profile, --protect-ranges and --source (the pacing gate).
 
 use crate::analysis::guard_sidecar;
 use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_many};
@@ -26,10 +16,8 @@ use crate::os::path_child;
 use crate::probe::{Role, probe};
 use crate::py::{path_str, path_with_suffix, py_str, repr};
 use crate::round_to;
-use crate::runner::{
-    file_arg, make_temp_dir, realpath, refuse_env, remove_temp_dir, run_sibling, same_file,
-};
-use crate::state::{DieOpts, die, die_with, info, not_ported, refuse, st};
+use crate::runner::{file_arg, make_temp_dir, realpath, remove_temp_dir, run_sibling, same_file};
+use crate::state::{DieOpts, die, die_with, info, refuse, st};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 use std::time::Instant;
@@ -44,21 +32,6 @@ const MEDIA_EXT: [&str; 37] = [
     ".mpeg", ".mpg", ".mts", ".mxf", ".nut", ".ogg", ".ogv", ".opus", ".ts", ".vob", ".wav",
     ".webm", ".wma", ".wmv", ".y4m",
 ];
-
-/// The sound codecs the cut tool's port copies into MP4 as cut.py does (checked one by one).
-const COPY_CODECS: [&str; 8] = [
-    "aac",
-    "mp3",
-    "flac",
-    "vorbis",
-    "opus",
-    "pcm_s16le",
-    "pcm_s16be",
-    "pcm_s24le",
-];
-
-/// The steps whose tool runs here, and the binary that runs each.
-const RUNNABLE: [(&str, &str); 1] = [("cut copy", "cut")];
 
 fn options() -> Vec<Opt> {
     let mut o = vec![
@@ -250,16 +223,65 @@ fn fget<'a>(f: &'a [(String, Value)], k: &str) -> Option<&'a Value> {
 
 struct Job {
     file: String,
-    /// the codec of the sound the copy cut carries
-    codec: String,
     entry: Map<String, Value>,
     plan: Vec<(String, Vec<String>)>,
+    /// The cue file the caption step reads.
+    cues: Option<String>,
+}
+
+const CHECK_HDR: &str = "__check_hdr__";
+const CUES: &str = "0:00-0:02 Verification caption\n0:02-0:04 Second | line\n";
+
+/// Whether the re-encoded cut is still HDR.
+fn hdr_kept(name: &str, path: &str) -> Value {
+    let t0 = Instant::now();
+    let (meta, failure) = probe_capturing(path);
+    let seconds = round_to(t0.elapsed().as_secs_f64(), 1);
+    let Some(meta) = meta else {
+        let said = fget(&failure, "message").map(py_str).unwrap_or_default();
+        let mut r = json!({"step": name, "ok": false, "seconds": seconds, "error": cell(&said)});
+        failure.into_iter().for_each(|(k, v)| r[k] = v);
+        return r;
+    };
+    let v = &meta["video"];
+    let ok = truthy(&v["bt2020_or_hdr"]) && v["bit_depth"].as_i64().unwrap_or(8) >= 10;
+    if ok {
+        return json!({"step": name, "ok": true, "seconds": seconds, "error": ""});
+    }
+    let lost = format!(
+        "re-encode lost HDR: {}/{}",
+        py_str(&v["color_transfer"]),
+        py_str(&v["pix_fmt"])
+    );
+    json!({"step": name, "ok": false, "seconds": seconds, "error": lost,
+           "kind": "verification", "reason": "hdr_lost", "message": lost})
+}
+
+/// The cue file the caption step reads, written, or why its name is not taken over.
+fn write_cues(path: &str, overwrite: bool) -> Result<(), String> {
+    let there = std::fs::symlink_metadata(path).ok();
+    if there.as_ref().is_some_and(|m| !m.is_file()) {
+        return Err(format!(
+            "refusing to write the cue file the caption step reads through {}: it is a link or not a regular file",
+            repr(path)
+        ));
+    }
+    if there.is_some() && !overwrite {
+        return Err(format!(
+            "refusing to overwrite the existing cue file {} the caption step reads: pass --overwrite to replace it",
+            repr(path)
+        ));
+    }
+    crate::runner::write_own(path, CUES);
+    Ok(())
 }
 
 /// step(name, argv, timeout): one step run as its tool and what it said.
 fn step(name: &str, argv: &[String], timeout: f64, overwrite: bool, fast: bool) -> Value {
+    if argv[0] == CHECK_HDR {
+        return hdr_kept(name, &argv[1]);
+    }
     let t0 = Instant::now();
-    let tool = RUNNABLE.iter().find(|(n, _)| *n == name).unwrap().1;
     let mut args = vec![file_arg(&argv[1])];
     args.extend(argv[2..].iter().cloned());
     if overwrite {
@@ -271,7 +293,7 @@ fn step(name: &str, argv: &[String], timeout: f64, overwrite: bool, fast: bool) 
     args.push("--json".into());
     let limit = (timeout != 0.0).then_some(timeout);
     let secs = |t0: Instant| round_to(t0.elapsed().as_secs_f64(), 1);
-    let Some((code, stdout, stderr)) = run_sibling(tool, &args, limit) else {
+    let Some((code, stdout, stderr)) = run_sibling(&argv[0], &args, limit) else {
         let msg = format!("timeout after {timeout:.0}s");
         return json!({"step": name, "ok": false, "seconds": secs(t0), "error": msg,
                       "kind": "timeout", "reason": "step_timeout", "message": msg});
@@ -325,16 +347,15 @@ pub fn main() {
         println!("{}", crate::compact(&meta));
         return;
     }
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_many(TOOL, &opts, "paths", &[]);
     apply_common(TOOL, &opts, &mut a);
     let s = |k: &str| a.str(k).filter(|v| !v.is_empty());
     if s("profile").is_some() || s("protect_ranges").is_some() || s("source").is_some() {
-        not_ported(
-            TOOL,
-            "--profile, --protect-ranges and --source (the pacing gate)",
-        );
+        return crate::pacing_cut::check(&a);
+    }
+    if crate::planfile::asked() {
+        die("verify does not support --plan: its steps run for real (it ignores --dry-run too)");
     }
     let ignored_dry_run = st().dry_run;
     if ignored_dry_run {
@@ -372,9 +393,7 @@ pub fn main() {
             }
             d = parent;
         }
-        if std::fs::create_dir_all(&outdir).is_err() && !Path::new(&outdir).is_dir() {
-            not_ported(TOOL, "an --out folder that cannot be made");
-        }
+        crate::runner::make_folder(&outdir);
         st().rmdirs = made;
     }
     if let Some(r) = &report {
@@ -400,7 +419,6 @@ pub fn main() {
     let stems = unique_stems(&files);
     let quick = a.flag("quick");
     let mut jobs: Vec<Job> = vec![];
-    let mut cues_of: Vec<Option<String>> = vec![];
     for (f, stem_name) in files.iter().zip(&stems) {
         let mut entry = Map::new();
         entry.insert("file".into(), json!(f));
@@ -426,11 +444,10 @@ pub fn main() {
                                         "message": "no other step runs on a file probe cannot read"}]);
             jobs.push(Job {
                 file: f.clone(),
-                codec: String::new(),
                 entry,
                 plan: vec![],
+                cues: None,
             });
-            cues_of.push(None);
             continue;
         };
         let pick = |src: &Value, keys: &[&str]| -> Value {
@@ -565,7 +582,7 @@ pub fn main() {
                     ));
                     plan.push((
                         "hdr preserved".into(),
-                        v(&["__check_hdr__", &format!("{stem}_acc.mp4")]),
+                        v(&[CHECK_HDR, &format!("{stem}_acc.mp4")]),
                     ));
                 }
                 plan.push(("probe analyze".into(), v(&["probe", &cut, "--analyze"])));
@@ -642,17 +659,17 @@ pub fn main() {
         entry["skipped"] = Value::Array(skipped);
         jobs.push(Job {
             file: f.clone(),
-            codec: py_str(&meta["audio"]["codec"]),
             entry,
             plan,
+            cues,
         });
-        cues_of.push(cues);
     }
 
     // every name the run writes against every input, before the first is written
     let mut every_written: Vec<String> = vec![];
-    for (job, cues) in jobs.iter().zip(&cues_of) {
-        let mut written: Vec<(String, String)> = cues
+    for job in &jobs {
+        let mut written: Vec<(String, String)> = job
+            .cues
             .iter()
             .map(|c| ("cue file".to_string(), c.clone()))
             .collect();
@@ -695,54 +712,20 @@ pub fn main() {
         let sib: Vec<&str> = every_written.iter().map(String::as_str).collect();
         guard_sidecar(r, &[], &sib);
     }
-    // the port runs only the steps whose tool is ported: anything else is refused here, before the
-    // first file is written
-    if let Some((name, _)) = jobs
-        .iter()
-        .flat_map(|j| j.plan.iter())
-        .find(|(n, _)| !RUNNABLE.iter().any(|(r, _)| r == n))
-    {
-        if let Some(t) = &tmp {
-            remove_temp_dir(t);
-        } else if s("out").is_none() {
-            let _ = std::fs::remove_dir(&outdir);
-        }
-        not_ported(TOOL, &format!("the {} step", repr(name)));
-    }
-    // and only what the cut tool's port does as cut.py does: a stream copy of a sound MP4 holds,
-    // without --fast, onto a name that is free or may be replaced
-    let why = if fast {
-        Some("--fast (forwarded to the cut step, which does not take it yet)".to_string())
-    } else {
-        jobs.iter()
-            .flat_map(|j| j.plan.iter().map(move |p| (j, p)))
-            .find_map(|(j, (_, argv))| {
-                let out = &argv[argv.iter().position(|x| x == "-o").unwrap() + 1];
-                if !overwrite && Path::new(out).exists() {
-                    Some(format!("a cut step onto the existing {}", repr(out)))
-                } else if !COPY_CODECS.contains(&j.codec.as_str()) {
-                    Some(format!("a cut step that copies {} sound", j.codec))
-                } else {
-                    None
-                }
-            })
-    };
-    if let Some(why) = why {
-        if let Some(t) = &tmp {
-            remove_temp_dir(t);
-        } else if s("out").is_none() {
-            let _ = std::fs::remove_dir(&outdir);
-        }
-        not_ported(TOOL, &why);
-    }
-
     st().rmdirs.clear();
     let mut results: Vec<Map<String, Value>> = vec![];
     for job in jobs {
         info(&format!("=== {}", job.file));
         let mut entry = job.entry;
+        let cues = job.cues.as_deref().map(|c| write_cues(c, overwrite));
         for (name, argv) in &job.plan {
-            let r = step(name, argv, timeout, overwrite, fast);
+            let r = match &cues {
+                Some(Err(taken)) if argv[0] == "caption" => {
+                    json!({"step": name, "ok": false, "seconds": 0.0, "error": cell(taken),
+                           "kind": "input", "reason": "output_exists", "message": taken})
+                }
+                _ => step(name, argv, timeout, overwrite, fast),
+            };
             info(&format!(
                 "  {}  {name:<16} {:6.1}s  {}",
                 if r["ok"] == true { "PASS" } else { "FAIL" },

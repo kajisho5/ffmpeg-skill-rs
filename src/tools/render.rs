@@ -35,18 +35,18 @@ use crate::projectdiff::compare_plan;
 use crate::py::{
     g, path_name, path_parent, path_stem, path_str, path_suffix, path_with_suffix, repr,
 };
-use crate::pyjson::{JsonError, os_call_error, os_error, read_json};
+use crate::pyjson::{os_call_error, read_json};
 use crate::runner::{
     AUDIO_CODECS, AUDIO_MEDIA_EXT, absent_word, abspath, basename, child_args, dirname, ext_of,
-    make_dir_in, make_temp_dir, place_output, realpath, refuse_env, refuse_output_is_input,
+    make_dir_in, make_temp_dir, place_output, realpath, refuse_output_is_input,
     refuse_unwritten_output, require_tool, run_quiet, run_tool, run_tool_env, same_file,
 };
 use crate::stage::{
     Extra, STAGE_ENV, absorb_stage, chars, check_not_run, doc_of, dry_run_first, failed_rows,
-    guidance_warns, option_args, py_text, refuse_unported_child, run_check, stderr_records,
+    guidance_warns, option_args, py_text, run_check, stderr_records,
 };
 use crate::stagecache::{AUDIT_LOG, Cache, STAGE_ORDER, audit, owned_identity};
-use crate::state::{DieOpts, die, die_with, info, not_ported, record_skip, refuse, st, warn};
+use crate::state::{DieOpts, die, die_with, info, record_skip, refuse, st, warn};
 use crate::timeline;
 use crate::{compact, round_to};
 use serde_json::{Map, Value, json};
@@ -459,7 +459,6 @@ impl Run {
             self.watched = Some((d, before));
         }
         let (code, stdout, stderr) = run_tool_env(name, &cmd, env);
-        refuse_unported_child(TOOL, name, code, &stderr);
         for (is_command, line) in stderr_records(&stderr) {
             if is_command {
                 st().commands.push(line);
@@ -797,10 +796,7 @@ fn side(v: &Value) -> Option<i64> {
     if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if t.trim_start_matches('0').len() > 9 {
-        not_ported(TOOL, "a frame side of more than 9 digits");
-    }
-    t.parse().ok()
+    t.parse().ok().filter(|n| *n < 1_000_000_000)
 }
 
 // ---- the one-pass render -----------------------------------------------------------------------
@@ -888,7 +884,6 @@ fn stage_recipe(
     }
     spec["recipe"] = json!(true);
     let (code, stdout, stderr) = run_tool_env(name, &cmd, &[(STAGE_ENV, compact(&spec))]);
-    refuse_unported_child(TOOL, name, code, &stderr);
     for (is_command, line) in stderr_records(&stderr) {
         if !is_command && !line.trim().is_empty() {
             info(&format!("    {line}"));
@@ -1108,7 +1103,7 @@ impl Run {
             let (w, h) = if sized {
                 let ratio = Some(&f.fit["aspect"])
                     .filter(|x| truthy(x))
-                    .and_then(|x| aspect_ratio(&py_text(x), TOOL));
+                    .and_then(|x| aspect_ratio(&py_text(x)));
                 frame_size(ratio, side(&f.fit["width"]), side(&f.fit["height"]), sw, sh)
             } else {
                 (sw, sh)
@@ -1346,7 +1341,7 @@ fn preview_width(current: &str, fit: &Value, first: &str) -> i64 {
         (w, h) = display_size(&probe(first, Role::Input)["video"]);
         let ratio = Some(&fit["aspect"])
             .filter(|x| truthy(x))
-            .and_then(|x| aspect_ratio(&py_text(x), TOOL));
+            .and_then(|x| aspect_ratio(&py_text(x)));
         let (fw, fh) = (side(&fit["width"]), side(&fit["height"]));
         let sized = ratio.is_some() || fw.unwrap_or(0) != 0 || fh.unwrap_or(0) != 0;
         if w != 0 && h != 0 && sized {
@@ -1448,7 +1443,7 @@ fn export_timeline(proj: &Value, rel: &dyn Fn(&Value) -> String, dest: &str, pro
     frame_from_preset(&mut frame, &proj["export"]);
     let fit = &proj["fit"];
     if fit.is_object() {
-        if truthy(&fit["aspect"]) && aspect_ratio(&py_text(&fit["aspect"]), TOOL).is_none() {
+        if truthy(&fit["aspect"]) && aspect_ratio(&py_text(&fit["aspect"])).is_none() {
             die(format!(
                 "--export-timeline: fit.aspect {}: use W:H with whole numbers, like 16:9 (ffmpeg-skill fit refuses it too)",
                 json_repr(&fit["aspect"])
@@ -1643,7 +1638,6 @@ fn render_pack(names: &[String], a: &Parsed) {
         argv.extend(child_args());
         argv.push("--json".into());
         let (code, stdout, stderr) = run_tool(TOOL, &argv);
-        refuse_unported_child(TOOL, TOOL, code, &stderr);
         let doc = doc_of(&stdout);
         for (is_command, text) in stderr_records(&stderr) {
             if is_command {
@@ -1834,7 +1828,6 @@ impl Pictures {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_optional_input(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
@@ -1902,6 +1895,11 @@ pub fn main() {
     if a.input.is_empty() {
         die("give a project.json (or --init FILE, or --template NAME INPUT)");
     }
+    if crate::planfile::asked() {
+        die(
+            "ffmpeg-skill render has no --plan: the project file is the plan (use --dry-run to preview it)",
+        );
+    }
     let (proj, base) = load_project(&a);
     validate(&proj, timeline_to.is_some(), stop);
     if let Some(path) = write_project {
@@ -1961,8 +1959,7 @@ fn load_project(a: &Parsed) -> (Value, String) {
         }
         let proj = match read_json(&a.input) {
             Ok(p) => p,
-            Err(JsonError::Value(m)) => die(format!("cannot read project: {m}")),
-            Err(JsonError::NotPorted(m)) => not_ported(TOOL, m),
+            Err(m) => die(format!("cannot read project: {m}")),
         };
         if !proj.is_object() {
             die(format!(
@@ -2013,8 +2010,7 @@ fn load_project(a: &Parsed) -> (Value, String) {
             }
         }
         render_pack(&names, a);
-        crate::state::remove_temp_dirs();
-        std::process::exit(0);
+        crate::state::leave();
     }
     let fill = Fill {
         input: a.input.clone(),
@@ -2267,7 +2263,6 @@ fn render(
             .map(|c| rel(&c["src"]))
             .collect();
     }
-    run.cache.no_hw = a.flag("no_hw");
     if let Some(dir) = val(a, "cache") {
         let d = path_str(&dir);
         let ready = if dry {
@@ -2455,7 +2450,7 @@ fn render(
         if of("fit") == "crop" {
             let aspect = of("aspect");
             let ratio = if truthy(aspect) {
-                aspect_ratio(&py_text(aspect), TOOL)
+                aspect_ratio(&py_text(aspect))
             } else {
                 None
             };
@@ -2663,8 +2658,7 @@ fn render(
             argv.extend(["-o".into(), next.clone(), "--overwrite".into()]);
             argv.extend(child_args());
             argv.push("--json".into());
-            let (code, stdout, stderr) = run_tool("fit", &argv);
-            refuse_unported_child(TOOL, "fit", code, &stderr);
+            let (code, stdout, _) = run_tool("fit", &argv);
             if code == 0 {
                 framed = doc_of(&stdout);
             }
@@ -2919,9 +2913,7 @@ fn render(
                 .iter()
                 .map(|e| format!("{} {}\n", py_text(&e["at"]), py_text(&e["title"])))
                 .collect();
-            if let Err(e) = crate::os::write_text(&path, text) {
-                crate::state::py_crash(&format!("OSError: {}", os_error(&e, &path)));
-            }
+            crate::runner::write_own(&path, &text);
             run.cache.content_keyed.push(abspath(&path));
             path
         } else {
@@ -2970,7 +2962,7 @@ fn render(
                 vec![("platform", platform.clone()), ("content", json!(content))],
             );
         } else {
-            check = run_check(TOOL, &output, platform, content, &[]);
+            check = run_check(&output, platform, content, &[]);
             check_failed = run.report_check(&check, &label, &output, &done);
             done.push("check".into());
         }
@@ -3011,7 +3003,7 @@ fn render(
                     argv.push(format!("{flag}={}", py_text(&v)));
                 }
             }
-            let doc = run_check(TOOL, &output, &Value::Null, false, &argv);
+            let doc = run_check(&output, &Value::Null, false, &argv);
             run.check_stopped(
                 &doc["error"],
                 &doc,

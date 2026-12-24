@@ -194,7 +194,13 @@ pub fn words(path: &str, ask: &Ask) -> Heard {
         .or_else(|| cache.get("words", &ours));
     let heard = kept.as_ref().and_then(from_kept).unwrap_or_else(|| {
         let pcm = track(path, ask.stream);
-        let how = |l: &str| ask.fillers.then(|| hesitating(l)).unwrap_or_default();
+        let how = |l: &str| {
+            if ask.fillers {
+                hesitating(l)
+            } else {
+                Default::default()
+            }
+        };
         let said = listen::hear_so(&pcm, &model, language.as_deref(), how, |_, _| {});
         let list: Vec<Value> = said
             .words

@@ -5,9 +5,6 @@
 //! exactly and put back at the even position before it, a VFR source (or --fps) conformed as it is
 //! decoded, subtitle and data streams kept where the container takes them.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{display_size, square_pixels, square_pixels_note};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread};
@@ -18,7 +15,7 @@ use crate::decision::{
 use crate::emit::{emit, result_video};
 use crate::probe::{Role, probe};
 use crate::py::{py_str, repr};
-use crate::runner::{ffmpeg_base, refuse_env, run_keeping_subtitles};
+use crate::runner::{ffmpeg_base, run_keeping_subtitles};
 use crate::state::{die, info, note};
 use serde_json::json;
 
@@ -122,7 +119,6 @@ fn rect_numbers(s: &str) -> Option<Vec<(i128, String)>> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));
@@ -315,7 +311,7 @@ pub fn main() {
     let dropped = run_keeping_subtitles(cmd, &output);
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
+    let v = result_video(&output, &result);
     info(&format!(
         "wrote {output} ({}, {}x{}, {mode} at x={x} y={y} {w}x{h})",
         fmt_secs(result["duration"].as_f64()),

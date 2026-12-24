@@ -374,7 +374,7 @@ fn source_carry(output: &str, extra: &[(String, Value)]) -> Option<Value> {
 }
 
 /// (the last video encoder the commands name, or `copy`; its command line)
-fn video_encoders(commands: &[String]) -> (Option<String>, Option<String>) {
+pub fn video_encoders(commands: &[String]) -> (Option<String>, Option<String>) {
     let (mut enc, mut line, mut copied) = (None, None, false);
     for c in commands {
         let words: Vec<&str> = c.split_whitespace().collect();
@@ -411,9 +411,9 @@ fn option_value(line: &str, key: &str) -> Option<String> {
 }
 
 fn encoder_report(doc: &mut Map<String, Value>) {
-    let (commands, fast) = {
+    let (commands, fast, gpu, dry) = {
         let s = st();
-        (s.commands.clone(), s.fast)
+        (s.commands.clone(), s.fast, s.gpu.clone(), s.dry_run)
     };
     let (enc, line) = video_encoders(&commands);
     if let Some(enc) = &enc {
@@ -434,12 +434,32 @@ fn encoder_report(doc: &mut Map<String, Value>) {
                 .and_then(|c| c.parse::<i64>().ok());
             doc.insert(
                 "encode".into(),
-                json!({"codec": codec, "crf": crf, "preset": preset, "hw": enc.ends_with("_videotoolbox") || enc.ends_with("_nvenc"), "policy": null}),
+                json!({"codec": codec, "crf": crf, "preset": preset, "hw": crate::gpu::family(enc).is_some(), "policy": gpu.policy()}),
             );
         }
     }
     if fast {
         doc.insert("preview".into(), json!(true));
+    }
+    if gpu.concerned() {
+        doc.insert("hw".into(), gpu.report(enc.as_deref(), dry));
+    }
+}
+
+/// What the graphics chip's quality setting is worth, said with the result's notes.
+fn chip_notes(doc: &mut Map<String, Value>) {
+    let (commands, gpu) = {
+        let s = st();
+        (s.commands.clone(), s.gpu.clone())
+    };
+    let (enc, line) = video_encoders(&commands);
+    let mut said = gpu.quality_notes(&enc.unwrap_or_default(), &line.unwrap_or_default());
+    let notes = doc.get("notes").and_then(Value::as_array).cloned();
+    let mut notes = notes.unwrap_or_default();
+    said.retain(|n| !notes.contains(&json!(n)));
+    if !said.is_empty() {
+        notes.extend(said.into_iter().map(Value::String));
+        doc.insert("notes".into(), Value::Array(notes));
     }
 }
 
@@ -617,7 +637,8 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         (s.json, s.json_brief, s.commands.clone())
     };
     if !as_json {
-        println!("{output}");
+        let plan = crate::planfile::write(Some(output), &extra);
+        println!("{}", plan.as_deref().unwrap_or(output));
         crate::state::remove_temp_dirs();
         return;
     }
@@ -797,10 +818,15 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
         }
     }
     encoder_report(&mut doc);
+    let plan = crate::planfile::write(Some(output), &extra);
     for (k, v) in extra {
         doc.insert(k, v);
     }
+    chip_notes(&mut doc);
     merge_collector(&mut doc);
+    if let Some(p) = plan {
+        doc.insert("plan".into(), json!(p));
+    }
     let out = if brief_mode {
         brief(&doc, if probed { &meta } else { &Value::Null })
     } else {
@@ -1138,6 +1164,9 @@ pub fn emit_none_with(mut extra: Vec<(String, Value)>, verification_paths: &[Str
         (s.json, s.json_brief, s.dry_run, s.commands.clone())
     };
     if !as_json {
+        if let Some(plan) = crate::planfile::write(None, &extra) {
+            println!("{plan}");
+        }
         return;
     }
     const RESULT_FIELDS: [&str; 7] = [
@@ -1205,10 +1234,15 @@ pub fn emit_none_with(mut extra: Vec<(String, Value)>, verification_paths: &[Str
     doc.insert("lossless".into(), json!(false));
     doc.insert("verification".into(), Value::Array(steps));
     encoder_report(&mut doc);
+    let plan = crate::planfile::write(None, &extra);
     for (k, v) in extra {
         doc.insert(k, v);
     }
+    chip_notes(&mut doc);
     merge_collector(&mut doc);
+    if let Some(p) = plan {
+        doc.insert("plan".into(), json!(p));
+    }
     let out = if brief_mode {
         brief(&doc, &Value::Null)
     } else {
@@ -1222,13 +1256,12 @@ pub fn print_json(v: &Value) {
     println!("{}", pretty(v));
 }
 
-/// `result["video"]` where a tool's info line reads its fields: a written file with no picture
-/// (a clip too short to hold a frame) has none, and the reference then fails with a traceback,
-/// which the port keeps.
-pub fn result_video(result: &Value) -> &Value {
+/// The picture of a file this run wrote; one that holds none was shorter than a frame.
+pub fn result_video<'a>(output: &str, result: &'a Value) -> &'a Value {
     let v = &result["video"];
     if v.is_null() {
-        crate::state::py_crash("TypeError: 'NoneType' object is not subscriptable");
+        let why = "it holds no picture: what was asked for is shorter than one frame";
+        crate::probe::output_failed(output, why);
     }
     v
 }

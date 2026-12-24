@@ -5,9 +5,6 @@
 //! A's copied (--audio a), or A's with each window muted to the sample and B's laid in (b), or
 //! both mixed (mix), ended with the A-roll to the sample.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     display_size, input_length, is_still_input, square_pixels, square_pixels_note,
@@ -25,8 +22,8 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, round_int};
-use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg, still_loop_args};
-use crate::state::{DieOpts, die, die_with, info, note, py_crash, record_fallback, st};
+use crate::runner::{ffmpeg_base, run_ffmpeg, still_loop_args};
+use crate::state::{DieOpts, die, die_with, info, note, record_fallback, st};
 use serde_json::{Value, json};
 
 const TOOL: &str = "broll";
@@ -76,7 +73,6 @@ struct Cut {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &["insert", "at"]);
     a.vals.insert("crf", Val::Int(18));
@@ -499,16 +495,7 @@ pub fn main() {
             DieOpts::default(),
         );
     }
-    let shown = match &result["duration"] {
-        Value::Null
-            if result
-                .as_object()
-                .is_some_and(|m| m.contains_key("duration")) =>
-        {
-            py_crash("TypeError: unsupported format string passed to NoneType.__format__")
-        }
-        v => v.as_f64().unwrap_or(0.0),
-    };
+    let shown = got.unwrap_or(0.0);
     info(&format!(
         "wrote {output} ({shown:.3}s, {} cutaway(s), audio={audio})",
         cuts.len()

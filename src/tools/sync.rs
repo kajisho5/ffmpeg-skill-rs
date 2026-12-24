@@ -4,12 +4,9 @@
 //! the reference's picture with the second's sound laid on (--replace-audio), or the second
 //! shifted to line up (--trim-second).
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{input_length, sound_clock};
-use crate::args::{Opt, Ty, Val, apply_common, common, opt, parse_two_and_more, usage_error};
+use crate::args::{Opt, Ty, Val, apply_common, common, opt, parse_two_and_more};
 use crate::decision::{
     KEEP_TOP_BAND, aac_args, audio_codec_for, default_output_ext, frame_rate, grid_at_or_after,
     length_output_t, output_timecode_args_at, seek_margin, silence_filter, stream_starts, truthy,
@@ -20,7 +17,7 @@ use crate::probe::{Role, probe};
 use crate::py::{g, round_int};
 use crate::round_to;
 use crate::runner::{
-    default_selection_maps, ext_of, fail_if_classified, ffmpeg_base, probed_maps, refuse_env,
+    default_selection_maps, ext_of, fail_if_classified, ffmpeg_base, probed_maps,
     refuse_output_is_input, run_ffmpeg,
 };
 use crate::state::{die, info, record_skip, st, warn};
@@ -249,22 +246,10 @@ fn movflags(cmd: &mut Vec<String>, output: &str) {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut p = parse_two_and_more(TOOL, &opts, &[]);
-    if p.flag("replace_audio") && p.flag("trim_second") {
-        let argv: Vec<String> = crate::args::argv();
-        let first_replace = argv.iter().position(|x| x.starts_with("--r")).unwrap_or(0)
-            < argv.iter().position(|x| x.starts_with("--t")).unwrap_or(0);
-        usage_error(
-            TOOL,
-            if first_replace {
-                "argument --trim-second: not allowed with argument --replace-audio"
-            } else {
-                "argument --replace-audio: not allowed with argument --trim-second"
-            },
-        );
-    }
+    let one = ["replace_audio", "trim_second"];
+    crate::args::one_of(TOOL, &opts, &p, &one, false);
     p.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut p);
     let crf = p.int("crf").unwrap_or(18) as i64;

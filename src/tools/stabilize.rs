@@ -4,9 +4,6 @@
 //! --zoom is the only zoom). Both passes see an even frame (an odd one scaled, recorded as a
 //! fallback) and YUV (an RGB source converted with the encoder line's matrix, or to yuv444p).
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{PROBED_VIDEO, dry_run_input_pending, run_analysis};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
@@ -18,7 +15,7 @@ use crate::emit::{emit, result_video};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str};
 use crate::runner::{
-    classify_ffmpeg_failure, ffmpeg_base, make_temp_dir, probed_maps, refuse_env, remove_temp_dir,
+    classify_ffmpeg_failure, ffmpeg_base, make_temp_dir, probed_maps, remove_temp_dir,
     require_filter, require_tool, run_keeping_subtitles,
 };
 use crate::state::{DieOpts, die, die_with, info, note, record_fallback};
@@ -60,7 +57,6 @@ fn options() -> Vec<Opt> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));
@@ -197,7 +193,7 @@ pub fn main() {
     remove_temp_dir(&tmp);
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
+    let v = result_video(&output, &result);
     info(&format!(
         "wrote {output} ({}, {}x{})",
         fmt_secs(result["duration"].as_f64()),

@@ -7,12 +7,12 @@ use crate::cuetimes::{cue_time, cue_times_match};
 use crate::decision::{parse_time, truthy};
 use crate::probe::{Role, probe};
 use crate::project::{brand_asset_files, float_of, is_platform_preset, rebase, under, validate};
-use crate::pyjson::{JsonError, read_json};
+use crate::pyjson::read_json;
 use crate::round_to;
 use crate::runner::{absent_word, abspath, dirname, realpath};
 use crate::stage::py_text;
 use crate::stagecache::file_key;
-use crate::state::{die, not_ported, refuse};
+use crate::state::{die, refuse};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -402,8 +402,7 @@ fn derive(old: &Value, new: &Value, end: f64) -> Scope {
 pub fn compare_plan(path: &str, new: &Value) -> Value {
     let old = match read_json(path) {
         Ok(v) => v,
-        Err(JsonError::Value(m)) => die(format!("--compare-project: cannot read {path}: {m}")),
-        Err(JsonError::NotPorted(m)) => not_ported("render", m),
+        Err(m) => die(format!("--compare-project: cannot read {path}: {m}")),
     };
     if !old.is_object() || old.get("plan_version").is_some() {
         die(format!("--compare-project {path}: not a render project"));

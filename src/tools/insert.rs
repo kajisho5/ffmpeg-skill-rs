@@ -4,9 +4,6 @@
 //! drifting the window); a non-square-pixel image squared first, its RGB or BT.601 pixels
 //! converted to the BT.709 the SDR line is tagged with.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{display_size, square_pixels, square_pixels_note};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts};
@@ -17,8 +14,8 @@ use crate::decision::{
 use crate::emit::{emit, result_video};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_float, py_str, round_int};
-use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg, still_input_args};
-use crate::state::{die, info, note, py_crash};
+use crate::runner::{ffmpeg_base, run_ffmpeg, still_input_args};
+use crate::state::{die, info, note};
 
 const TOOL: &str = "insert";
 
@@ -69,7 +66,6 @@ fn options() -> Vec<Opt> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &["duration"]);
     a.vals.insert("crf", Val::Int(18));
@@ -210,16 +206,14 @@ pub fn main() {
     run_ffmpeg(cmd, true);
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
-    let Some(out_fps) = v["fps"].as_f64() else {
-        py_crash("TypeError: unsupported format string passed to NoneType.__format__")
-    };
+    let v = result_video(&output, &result);
+    let out_fps = v["fps"].as_f64().map_or_else(|| "?".into(), g);
     info(&format!(
         "wrote {output} ({}, {}x{}, {}fps)",
         fmt_secs(result["duration"].as_f64()),
         py_str(&v["width"]),
         py_str(&v["height"]),
-        g(out_fps)
+        out_fps
     ));
     emit(&output, vec![]);
 }

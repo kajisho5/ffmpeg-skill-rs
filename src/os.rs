@@ -243,6 +243,22 @@ pub fn write_text(path: &str, text: impl AsRef<str>) -> std::io::Result<()> {
     std::fs::write(path, text_mode(text.as_ref()))
 }
 
+/// A line put to the end of a file of the user's own, made where it is missing, for nobody else to read.
+pub fn append_private(path: &str, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let (mut folder, mut file) = (std::fs::DirBuilder::new(), std::fs::OpenOptions::new());
+    folder.recursive(true);
+    file.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        folder.mode(0o700);
+        file.mode(0o600);
+    }
+    folder.create(crate::os::dirname(path))?;
+    file.open(path)?.write_all(line.as_bytes())
+}
+
 /// The eight random characters of a name tempfile makes.
 pub fn temp_name() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};

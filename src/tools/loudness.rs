@@ -8,9 +8,6 @@
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
 //! With --measure-only, --bands gives the level per band and --stereo-width how wide it is (bands.rs).
-//!
-//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{dry_run_input_pending, loudnorm_pass, own_length, py_strip, sound_clock};
 use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_opts};
@@ -23,8 +20,8 @@ use crate::probe::{Role, probe};
 use crate::py::{g, py_float, py_str, repr};
 use crate::round_to;
 use crate::runner::{
-    classify_ffmpeg_failure, ext_of, ffmpeg_base, probed_maps, refuse_env, refuse_unwritten_output,
-    run_ffmpeg, run_keeping_subtitles,
+    classify_ffmpeg_failure, ext_of, ffmpeg_base, probed_maps, refuse_unwritten_output, run_ffmpeg,
+    run_keeping_subtitles,
 };
 use crate::state::{DieOpts, die, die_with, info, note, parse_py_float, refuse, st};
 use serde_json::{Map, Value, json};
@@ -199,7 +196,7 @@ fn get<'a>(m: &'a Map<String, Value>, k: &str) -> &'a Value {
 }
 
 /// measure(path, I, tp, lra): pass 1, with its silent and too-short answers.
-fn measure(path: &str, i: f64, tp: f64, lra: f64) -> Map<String, Value> {
+pub fn measure(path: &str, i: f64, tp: f64, lra: f64) -> Map<String, Value> {
     if dry_run_input_pending(path) {
         return json!({"input_i": "-20.0", "input_tp": "-3.0", "input_lra": "8.0", "input_thresh": "-30.0",
                       "target_offset": "0.0", "silent": false, "placeholder": true})
@@ -207,7 +204,7 @@ fn measure(path: &str, i: f64, tp: f64, lra: f64) -> Map<String, Value> {
         .unwrap()
         .clone();
     }
-    let (out, found) = loudnorm_pass(path, i, tp, lra, true);
+    let (out, found) = loudnorm_pass(path, i, tp, lra);
     let Some(Value::Object(mut data)) = found.filter(|_| out.code == 0) else {
         let t: Vec<char> = py_strip(&out.stderr).chars().collect();
         let tail: String = t[t.len().saturating_sub(1500)..].iter().collect();
@@ -618,7 +615,7 @@ fn versions(args: &Args, meta: &Value, plan: &[(String, f64, f64)]) {
     }
     let as_json = st().json;
     emit_none_with(extra, &outputs);
-    if !as_json {
+    if !as_json && !crate::planfile::asked() {
         println!("{}", outputs.join("\n"));
     }
 }
@@ -637,7 +634,6 @@ fn print_measured(mut measured: Value, more: Vec<(String, Value)>) {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &[]);
     apply_common(TOOL, &opts, &mut a);

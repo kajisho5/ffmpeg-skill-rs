@@ -260,13 +260,23 @@ pub fn decode_pcm_mono(path: &str, rate: i64) -> Vec<f64> {
     decode_pcm_mono_at(path, rate, None, 0.0)
 }
 
-/// decode_pcm_mono(path, rate): a file that cannot be decoded ends the run.
-pub fn decode_pcm_mono_checked(path: &str, rate: i64) -> Vec<f64> {
-    decoded(path, rate, None, 0.0).unwrap_or_else(|stderr| {
+/// decode_pcm_mono(path, rate, seconds=, start=): a file that cannot be decoded ends the run.
+pub fn decode_pcm_mono_checked(
+    path: &str,
+    rate: i64,
+    seconds: Option<f64>,
+    start: f64,
+) -> Vec<f64> {
+    decoded(path, rate, seconds, start).unwrap_or_else(|stderr| {
+        let err = stderr.trim();
+        let mut opts = DieOpts::default();
+        if let Some((reason, hint, details)) = crate::runner::classify_ffmpeg_failure(err) {
+            (opts.reason, opts.hint, opts.details) = (Some(reason), Some(hint), Some(details));
+        }
         die_with(
             "ffmpeg",
-            format!("could not decode audio from {path}:\n{}", stderr.trim()),
-            DieOpts::default(),
+            format!("could not decode audio from {path}:\n{err}"),
+            opts,
         )
     })
 }
@@ -278,6 +288,7 @@ pub fn decode_pcm_mono_at(path: &str, rate: i64, seconds: Option<f64>, start: f6
 
 /// The samples, or what ffmpeg says when there are none.
 fn decoded(path: &str, rate: i64, seconds: Option<f64>, start: f64) -> Result<Vec<f64>, String> {
+    crate::planfile::reads(path);
     let ffmpeg = require_tool("ffmpeg");
     let origin = num(&probe_soft(path)["start_time"]).unwrap_or(0.0) + start;
     let mut cmd: Vec<String> = [
@@ -698,7 +709,10 @@ pub fn read_text_or_die(path: &str, flag: &str) -> String {
         crate::state::die(format!("{flag}: {path} is a directory, not a text file"));
     }
     let bytes = match std::fs::read(p) {
-        Ok(b) => b,
+        Ok(b) => {
+            crate::planfile::reads(path);
+            b
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             crate::state::die(format!("{flag}: {path} does not exist"))
         }
@@ -759,13 +773,7 @@ pub fn loudnorm_json(stderr: &str) -> Option<Value> {
 /// loudness.py's measuring pass: the first audio track through loudnorm at I/TP/LRA (written as
 /// Python's str() of a float), listed in `commands` with `record`; the run and the summary it
 /// printed, if any.
-pub fn loudnorm_pass(
-    path: &str,
-    i: f64,
-    tp: f64,
-    lra: f64,
-    record: bool,
-) -> (Output, Option<Value>) {
+pub fn loudnorm_pass(path: &str, i: f64, tp: f64, lra: f64) -> (Output, Option<Value>) {
     use crate::py::py_float;
     let cmd = vec![
         require_tool("ffmpeg"),
@@ -788,7 +796,7 @@ pub fn loudnorm_pass(
         "null".into(),
         "-".into(),
     ];
-    let out = run_analysis(cmd, false, record);
+    let out = run_analysis(cmd, false, true);
     let found = loudnorm_json(&out.stderr);
     (out, found)
 }

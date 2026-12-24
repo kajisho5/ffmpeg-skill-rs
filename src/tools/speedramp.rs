@@ -4,9 +4,6 @@
 //! and laid on the output's grid by frame count, the sound by atempo (led by the samples it drops)
 //! and conformed to its sample count, the segments joined by one concat per stream, chapters moved
 //! with the ramp. tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{input_length, refuse_still};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
@@ -19,8 +16,8 @@ use crate::decision::{
 use crate::emit::{emit, result_video};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_float, py_str, repr, round_int};
-use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg, with_mapped_chapters};
-use crate::state::{die, info, note, py_crash};
+use crate::runner::{ffmpeg_base, run_ffmpeg, with_mapped_chapters};
+use crate::state::{die, info, note};
 use serde_json::json;
 
 const TOOL: &str = "speedramp";
@@ -81,7 +78,6 @@ fn plain_factor(s: &str) -> bool {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));
@@ -144,7 +140,7 @@ pub fn main() {
         }
     }
     if segments.is_empty() {
-        py_crash("IndexError: list index out of range");
+        die("no segment was given");
     }
     if (segments[0].0 - 0.0).abs() > 0.01 {
         die(format!(
@@ -299,7 +295,7 @@ pub fn main() {
     run_ffmpeg(cmd, true);
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
+    let v = result_video(&output, &result);
     info(&format!(
         "wrote {output} ({}, {}x{}, {n} speed segments)",
         fmt_secs(result["duration"].as_f64()),

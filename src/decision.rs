@@ -219,7 +219,6 @@ fn x264_raw_untagged(crf: i64, preset: &str) -> Vec<String> {
 }
 
 fn x264_raw(crf: i64, preset: &str) -> Vec<String> {
-    refuse_vt_in_place_of("libx264");
     let mut a: Vec<String> = [
         "-c:v",
         "libx264",
@@ -362,34 +361,35 @@ fn svt_preset(p: &str) -> i64 {
     }
 }
 
-/// decision._cpu_encoder_args: (--codec, --quality, --preset, source) as encoder options.
+/// decision.encoder_args: (--codec, --quality, --preset, source) as encoder options.
 pub fn encoder_args(codec: &str, crf: i64, preset: &str, meta: &Value) -> Vec<String> {
     encoder_args_keep(codec, crf, preset, meta, true)
-}
-
-/// _vt_in_place_of(cpu_encoder): on Apple Silicon a build without libx264/libx265 encodes with
-/// VideoToolbox unasked. That line is part of --hw, which is not ported.
-pub fn refuse_vt_in_place_of(cpu_encoder: &str) {
-    let vt = match cpu_encoder {
-        "libx264" => "h264_videotoolbox",
-        "libx265" => "hevc_videotoolbox",
-        _ => return,
-    };
-    if st().no_hw || !crate::os::apple_silicon() {
-        return;
-    }
-    let have = ffmpeg_encoders();
-    if !have.is_empty() && !have.contains(cpu_encoder) && have.contains(vt) {
-        crate::state::not_ported(
-            "ffmpeg-skill",
-            "a VideoToolbox line in place of a missing CPU encoder",
-        );
-    }
 }
 
 /// encoder_args(codec, crf, preset, meta, keep_bt709): with keep_bt709=False the SDR line carries
 /// no BT.709 tags (color.py --retag's re-encode labels the frames itself).
 fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bool) -> Vec<String> {
+    let cpu = cpu_encoder_args(codec, crf, preset, meta, keep);
+    crate::gpu::or_chip(codec, crf, meta, keep, cpu)
+}
+
+/// x264_args(crf, preset): the SDR line, tagged BT.709 or not.
+fn x264_line(crf: i64, preset: &str, keep: bool) -> Vec<String> {
+    let cpu = match keep {
+        true => x264_raw(crf, preset),
+        false => x264_raw_untagged(crf, preset),
+    };
+    crate::gpu::or_chip("h264", crf, &Value::Null, keep, cpu)
+}
+
+/// _cpu_encoder_args(codec, crf, preset, meta, keep_bt709): a codec's line on the CPU.
+pub fn cpu_encoder_args(
+    codec: &str,
+    crf: i64,
+    preset: &str,
+    meta: &Value,
+    keep: bool,
+) -> Vec<String> {
     let v = video(meta);
     let hdr = truthy(&v["bt2020_or_hdr"]);
     match codec {
@@ -408,7 +408,6 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
             }
         }
         "hevc" => {
-            refuse_vt_in_place_of("libx265");
             if hdr {
                 let mut a: Vec<String> = vec![
                     "-c:v".into(),
@@ -462,7 +461,8 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
             let pix = if hdr { "yuv420p10le" } else { "yuv420p" };
             let encs = ffmpeg_encoders();
             let mut a: Vec<String>;
-            if encs.contains("libsvtav1") {
+            // with a list that cannot be read, the encoder most builds have
+            if encs.is_empty() || encs.contains("libsvtav1") {
                 a = vec![
                     "-c:v".into(),
                     "libsvtav1".into(),
@@ -518,11 +518,6 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
                 } else if keep {
                     a.extend(sdr_bt709("libaom-av1").1);
                 }
-            } else if encs.is_empty() {
-                crate::state::not_ported(
-                    "ffmpeg-skill",
-                    "--codec av1 with an encoder list that cannot be read",
-                );
             } else {
                 refuse(
                     "missing_tool",
@@ -592,7 +587,7 @@ pub fn video_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     let mut line = if let Some(c) = codec {
         encoder_args(&c, crf, preset, meta)
     } else if !truthy(&v["bt2020_or_hdr"]) {
-        x264_raw(crf, preset)
+        x264_line(crf, preset, true)
     } else {
         encoder_args("hevc", crf, preset, meta)
     };
@@ -749,10 +744,10 @@ pub fn limit_denominator(f: Frac, max_d: i128) -> Frac {
 
 pub fn exact_rate(fps: f64) -> Frac {
     exact_rate_opt(fps).unwrap_or_else(|| {
-        crate::state::not_ported(
-            "ffmpeg-skill",
-            "a timecode relabel at a frame rate no timeline can use",
-        )
+        crate::state::die(format!(
+            "frame rate {} is not usable for a timeline",
+            crate::py_float(fps)
+        ))
     })
 }
 
@@ -1448,6 +1443,13 @@ pub fn silence_filter(rate: Option<i64>, lead: Option<f64>, tail: Option<f64>) -
     parts.join(",")
 }
 
+fn too_long(seconds: f64) -> ! {
+    crate::state::die(format!(
+        "{} s of still picture are more than can be counted in frames",
+        crate::py::g(seconds)
+    ))
+}
+
 /// tpad_length(seconds, meta): how long tpad=start_duration={seconds:.3f} really pads.
 pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
     let v = video(meta);
@@ -1464,7 +1466,7 @@ pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
     let neg = text.starts_with('-');
     let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
     let Ok(m) = digits.parse::<i128>() else {
-        crate::state::not_ported("ffmpeg-skill", "a padding too long to count in frames");
+        too_long(seconds);
     };
     let m = if neg { -m } else { m };
     // floor(m/1000 * n/d + 1/2)
@@ -1472,9 +1474,7 @@ pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
         m.checked_mul(exact.0)
             .and_then(|x| x.checked_mul(2))
             .and_then(|x| x.checked_add(1000 * exact.1))
-            .unwrap_or_else(|| {
-                crate::state::not_ported("ffmpeg-skill", "a padding too long to count in frames")
-            }),
+            .unwrap_or_else(|| too_long(seconds)),
         2000 * exact.1,
     );
     let frames = num.div_euclid(den);
@@ -1664,13 +1664,7 @@ pub fn cfr_at_input(
     if f.is_empty() {
         return graph.to_string();
     }
-    let count = graph.matches(src).count();
-    if count != 1 {
-        crate::state::not_ported(
-            "ffmpeg-skill",
-            &format!("cfr_at_input over a graph that reads {src} {count} times"),
-        );
-    }
+    debug_assert_eq!(graph.matches(src).count(), 1, "{graph} reads {src} once");
     if let Some(o) = origin {
         f = if o != 0.0 {
             format!("setpts=PTS-{o:.6}/TB,{f},settb=AVTB")
@@ -1783,7 +1777,7 @@ pub fn video_args_for_source(crf: i64, preset: &str, source: &Value) -> Vec<Stri
     };
     let mut line = match codec {
         Some(c) => encoder_args(&c, crf, preset, &Value::Null),
-        None => x264_raw(crf, preset),
+        None => x264_line(crf, preset, true),
     };
     line.extend(fix);
     line
@@ -1797,6 +1791,7 @@ pub fn default_output_ext(input: &str, suffix: &str, ext: &str) -> String {
 
 /// decision.escape_filter_path(): a file's path as a filter option's value.
 pub fn escape_filter_path(path: &str) -> String {
+    crate::planfile::reads(path);
     crate::os::HERE.filter_path(path)
 }
 
@@ -1988,7 +1983,7 @@ pub fn video_args_mixed(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
         return encoder_args(&c, crf, preset, meta);
     }
     if !truthy(&v["bt2020_or_hdr"]) {
-        x264_raw(crf, preset)
+        x264_line(crf, preset, true)
     } else {
         encoder_args("hevc", crf, preset, meta)
     }
@@ -2029,9 +2024,10 @@ pub fn seek_margin(meta: &Value, at: f64) -> f64 {
 /// x264_args(crf, preset, keep_bt709=False): the SDR line with no BT.709 tags and no matrix
 /// conversion.
 pub fn x264_args_untagged(crf: i64, preset: &str) -> Vec<String> {
-    match st().codec.clone() {
+    let codec = st().codec.clone();
+    match codec {
         Some(c) if c != "h264" => encoder_args_keep(&c, crf, preset, &Value::Null, false),
-        _ => x264_raw_untagged(crf, preset),
+        _ => x264_line(crf, preset, false),
     }
 }
 

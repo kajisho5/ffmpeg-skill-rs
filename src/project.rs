@@ -15,8 +15,6 @@ use crate::state::{DieOpts, die, die_hint, die_with, parse_py_float, warn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
-const TOOL: &str = "render";
-
 const PROJECT_KEYS: [&str; 18] = [
     "output",
     "frame",
@@ -439,7 +437,7 @@ pub fn validate(proj: &Value, timeline: bool, stop_after: Option<&str>) {
 
 /// brand_asset_files(path): (key, path) of the logo and the font a brand file names.
 pub fn brand_asset_files(path: &str) -> Vec<(&'static str, String)> {
-    let Some(data) = crate::pyjson::read_json_soft(TOOL, path) else {
+    let Some(data) = crate::pyjson::read_json_soft(path) else {
         return vec![];
     };
     let base = dirname(&realpath(path));
@@ -487,7 +485,7 @@ pub fn input_files(proj: &Value, rel: &dyn Fn(&str) -> String) -> Vec<String> {
     add(&proj["brand"], false);
     if let Some(b) = proj["brand"].as_str().filter(|b| !b.is_empty()) {
         let brand = rel(b);
-        let data = crate::pyjson::read_json_soft(TOOL, &brand).unwrap_or(Value::Null);
+        let data = crate::pyjson::read_json_soft(&brand).unwrap_or(Value::Null);
         for k in ["logo", "font_file"] {
             // resolved against the brand file, as load_brand() resolves them
             if let Some(v) = data[k].as_str().filter(|v| !v.contains("://"))

@@ -4,16 +4,13 @@
 //! that keeps the source's dynamic range, the sound (or none, --no-audio) at 96k AAC, and the
 //! result verified and reported as proxy.py reports it. tests/compare.py runs both on the same
 //! inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::args::{Opt, Ty, Val, apply_common, common, opt, parse};
 use crate::decision::{cfr_args, default_output, even, fmt_secs, video_args, with_cfr};
 use crate::emit::emit;
 use crate::probe::{Role, fraction, probe};
 use crate::py::{py_float, py_str};
-use crate::runner::{ffmpeg_base, refuse_env, run_keeping_subtitles};
+use crate::runner::{ffmpeg_base, run_keeping_subtitles};
 use crate::state::{die, info, note};
 use serde_json::{Value, json};
 
@@ -110,7 +107,6 @@ fn square_pixels(v: &Value) -> String {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(30));

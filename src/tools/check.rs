@@ -7,9 +7,6 @@
 //! with it. tests/compare.py runs both on the same inputs.
 //!
 //! --levels counts the luma and chroma outside a broadcaster's legal range (levels.rs).
-//!
-//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{display_size, dry_run_input_pending, own_length, run_analysis};
 use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse};
@@ -20,7 +17,7 @@ use crate::emit::emit_none;
 use crate::levels::{component_depth, measure_signal_range};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr};
-use crate::runner::{file_identity, refuse_env, require_tool};
+use crate::runner::{file_identity, require_tool};
 use crate::state::{DieOpts, die, die_with, parse_py_float, parse_py_int, st};
 use serde_json::{Value, json};
 
@@ -555,7 +552,6 @@ fn levels_row(
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);

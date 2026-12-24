@@ -3,9 +3,6 @@
 //! source is, the sound re-encoded to AAC, subtitle and data streams kept where the container
 //! takes them, and the result verified and reported as deinterlace.py reports it.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
 use crate::decision::source_rate;
@@ -15,7 +12,7 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str};
-use crate::runner::{ffmpeg_base, refuse_env, run_keeping_subtitles};
+use crate::runner::{ffmpeg_base, run_keeping_subtitles};
 use crate::state::{die, info};
 use serde_json::json;
 
@@ -47,7 +44,6 @@ fn options() -> Vec<Opt> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));

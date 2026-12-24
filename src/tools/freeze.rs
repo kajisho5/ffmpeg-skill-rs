@@ -5,9 +5,6 @@
 //! the picture regridded by frame count and the sound padded by the held frames' length, chapters
 //! after the freeze moved by it. A VFR source is conformed to its delivered grid as it is decoded.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{input_length, refuse_still};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts};
@@ -19,9 +16,7 @@ use crate::decision::{
 use crate::emit::{emit, result_video};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, round_int};
-use crate::runner::{
-    ffmpeg_base, refuse_env, run_ffmpeg, run_keeping_subtitles, with_mapped_chapters,
-};
+use crate::runner::{ffmpeg_base, run_ffmpeg, run_keeping_subtitles, with_mapped_chapters};
 use crate::state::{die, info};
 use serde_json::json;
 
@@ -46,7 +41,6 @@ fn options() -> Vec<Opt> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &["hold"]);
     a.vals.insert("crf", Val::Int(18));
@@ -228,7 +222,7 @@ pub fn main() {
     };
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
+    let v = result_video(&output, &result);
     info(&format!(
         "wrote {output} ({}, {}x{}, froze {}s at {}s, mode={mode})",
         fmt_secs(result["duration"].as_f64()),

@@ -4,9 +4,6 @@
 //! sound padded to it), chapters mirrored with the picture, re-encoded on the encoder line that
 //! keeps what the source is, and a `memory_heavy` warning when the decoded frames reverse holds
 //! pass 2 GiB. tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::PROBED_VIDEO;
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
@@ -18,7 +15,7 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::py_str;
-use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg, with_mapped_chapters};
+use crate::runner::{ffmpeg_base, run_ffmpeg, with_mapped_chapters};
 use crate::state::{die, info, warn};
 use serde_json::json;
 
@@ -40,7 +37,6 @@ fn nz(v: &serde_json::Value) -> Option<f64> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));

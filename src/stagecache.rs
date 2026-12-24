@@ -100,7 +100,7 @@ pub fn fingerprint(path: &str, complete: bool) -> std::io::Result<Value> {
         json!({"path": crate::runner::abspath(path), "size": m.len(), "sha256_head_tail": digest});
     if complete {
         out["sha256_full"] = if m.len() > 2 * CHUNK {
-            json!(sha256_hex(&std::fs::read(path)?))
+            json!(crate::sha256::of_file(path)?)
         } else {
             json!(digest)
         };
@@ -205,8 +205,6 @@ pub struct Cache {
     pub entries: usize,
     pub would_hit: Vec<String>,
     pub from: Option<String>,
-    /// --no-hw: the CPU was asked for, which reaches the export's encoder choice too
-    pub no_hw: bool,
     /// small files this run writes itself: keyed by their whole content (A100)
     pub content_keyed: Vec<String>,
 }
@@ -302,10 +300,15 @@ impl Cache {
             .filter(|a| a != "--dry-run")
             .collect();
         // the tool as 4.x writes it in a key, so the comparison with it can share a cache
+        // a file of the graphics chip is not the CPU's bytes, nor one of the house's settings another's
+        let (chip, asked, house) = crate::gpu::cache_facts();
         let mut payload = json!({"stage": stage, "tool": format!("{script}.py"), "args": args, "inputs": hashed,
             "child": child, "codec": null, "ext": crate::py::path_suffix(dest),
-            "hw": [false, self.no_hw], "ffmpeg": self.ffmpeg,
+            "hw": [chip, asked], "ffmpeg": self.ffmpeg,
             "skill": SKILL_VERSION, "contract": CONTRACT_VERSION});
+        if !house.is_empty() {
+            payload["encode_policy"] = json!(house);
+        }
         // only with --brand: the files the brand file names, whose bytes its own do not cover
         let mut named: Vec<Value> = vec![];
         for w in argv.windows(2) {
@@ -398,8 +401,7 @@ impl Cache {
                 )),
             },
             Ok(_) => Err("not a JSON object".to_string()),
-            Err(crate::pyjson::JsonError::Value(m)) => Err(m),
-            Err(crate::pyjson::JsonError::NotPorted(m)) => Err(m.to_string()),
+            Err(m) => Err(m),
         };
         let (meta, expected) = match meta {
             Ok(m) => m,
@@ -443,7 +445,12 @@ impl Cache {
         if std::fs::hard_link(&art, dest).is_err()
             && let Err(e) = std::fs::copy(&art, dest)
         {
-            crate::state::py_crash(&format!("OSError: {}", os_error(&e, dest)));
+            let why = os_error(&e, dest);
+            crate::state::die_with(
+                "output",
+                format!("a stage kept from an earlier run cannot be put in place: {why}"),
+                crate::state::DieOpts::default(),
+            );
         }
         self.saved_seconds += meta["seconds"].as_f64().unwrap_or(0.0);
         Some(meta)

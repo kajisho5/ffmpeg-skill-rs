@@ -5,54 +5,43 @@
 //! every item whatever happened to it, a stop by SIGINT or SIGTERM included. Every step is given
 //! the batch's directories (bounds.rs): what it writes stays inside them, a nested batch's inside
 //! both. batch.rs has what is read before an item runs.
-//!
-//! Not ported (refused, exit 2): --plan, --hw, a step in a mode its own port refuses, met by a dry
-//! run of the batch before the first item (one only the real run meets, or one of a file --watch
-//! finds later, stops the batch where it is), a recipe or project that is not UTF-8 or holds what
-//! the JSON reader here cannot (NaN, a whole number past 64 bits, a lone surrogate), a project
-//! whose clips are neither a list nor null, an existing cache file that is not UTF-8, and the
-//! environment variables listed in runner::refuse_env.
 
 use crate::analysis::py_splitlines;
 use crate::args::{Opt, Ty, Val, apply_common, common, opt, parse_named};
 use crate::batch::{
     TOOL, clip_index, final_path, has_project, intermediate_ext, item_side_inputs_key,
-    names_output, read, recipe_key, row_output, scan, shown, side_inputs_key, step_writes, steps,
+    names_output, read, recipe_key, row_output, scan, side_inputs_key, step_writes, steps,
     writes_nothing,
 };
 use crate::bounds::{
     OWNED_ENV, WRITE_ROOTS_ENV, as_file, batch_groups, outside_refusal, refuse_output_outside,
 };
-use crate::brand::type_name;
 use crate::decision::truthy;
 use crate::emit::emit_none_with;
 use crate::planrun::TOOLS;
 use crate::project::rebase;
 use crate::py::{g, path_join, path_name, path_stem, path_str, repr};
-use crate::pyjson::{JsonError, os_error, parse_json, read_json};
+use crate::pyjson::{os_error, parse_json, read_json, utf8};
 use crate::runner::{
     Lock, abspath, basename, child_args, child_limit_of, dirname, make_dir_in, realpath,
-    refuse_env, reserve_sibling, run_sibling, run_tool_within,
+    reserve_sibling, run_tool_within,
 };
 use crate::signals;
-use crate::stage::{py_text, unported_child};
+use crate::stage::py_text;
 use crate::stagecache::{audit, file_key, owned_identity};
 use crate::state::{
-    DieOpts, die, die_with, info, not_ported, note, py_crash, record_skip, remove_temp_dirs,
-    say_failure, st, warn,
+    DieOpts, die, die_with, info, note, record_skip, remove_temp_dirs, say_failure, shown, st, warn,
 };
 use crate::{pretty, round_to};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 const JOBS_CAP: i128 = 8;
 const WITHOUT_OUT: &str = "step_writes_without_out";
-/// Set for the dry run a batch makes of itself first: one pass, whatever --watch says.
-const FIRST_LOOK_ENV: &str = "_FFMPEG_SKILL_RS_BATCH_FIRST_LOOK";
 
 /// Why an item has no result of its own.
 enum Fail {
@@ -60,8 +49,8 @@ enum Fail {
     Item(Value),
     /// a refusal already printed, with its exit code (the reference's SystemExit)
     Exit(i32),
-    /// an exception in the reference: its class and message
-    Raised(&'static str, String),
+    /// a file of the batch's own that could not be written
+    Storage(String),
     /// the running step was stopped by a signal
     Interrupted,
 }
@@ -89,8 +78,6 @@ struct Batch {
     watched: Mutex<HashMap<String, Watched>>,
     /// each source's (size, mtime) at the previous poll
     last_seen: Mutex<HashMap<String, (u64, SystemTime)>>,
-    /// a mode a step asked for that its port does not have
-    unported: OnceLock<String>,
     timed_out: bool,
     interrupted: bool,
     refused: bool,
@@ -259,9 +246,6 @@ impl Batch {
     /// run_step(argv): (it succeeded, its --json document, or one in the failure shape).
     fn run_step(&self, argv: &[String], owned: Option<&str>) -> Result<(bool, Value), Fail> {
         let script = &argv[0];
-        if self.unported.get().is_some() {
-            return Err(Fail::Interrupted);
-        }
         if stopping() {
             return Ok((
                 false,
@@ -285,10 +269,6 @@ impl Batch {
         let (code, stdout, stderr) =
             run_tool_within(name, &args, &env, child_limit_of(self.budget()));
         if self.jobs == 1 && stopping() {
-            return Err(Fail::Interrupted);
-        }
-        if let Some(what) = unported_child(name, code, &stderr) {
-            let _ = self.unported.set(what);
             return Err(Fail::Interrupted);
         }
         let doc: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
@@ -333,9 +313,7 @@ impl Batch {
         let mine = lock(&self.own).get(src).cloned().unwrap_or_default();
         let cfg = path_join(work, &format!("owned{i}.json"));
         let doc = json!({"replaceable": mine, "report": abspath(&report)});
-        if let Err(e) = std::fs::write(&cfg, crate::compact(&doc)) {
-            py_crash(&format!("OSError: {}", os_error(&e, &cfg)));
-        }
+        crate::runner::write_own(&cfg, &crate::compact(&doc));
         cfg
     }
 
@@ -464,14 +442,10 @@ impl Batch {
         }
         let mut proj = match read_json(&path) {
             Ok(p) => p,
-            Err(JsonError::Value(e)) => {
+            Err(e) => {
                 return Err(unreadable(format!(
                     "recipe.project: {path} could not be read as JSON: {e}"
                 )));
-            }
-            Err(JsonError::NotPorted(what)) => {
-                let _ = self.unported.set(what.into());
-                return Err(Fail::Interrupted);
             }
         };
         let Some(obj) = proj.as_object_mut() else {
@@ -486,17 +460,10 @@ impl Batch {
                     clips.push(json!({}));
                 }
             }
-            v @ (Value::Null | Value::Bool(_) | Value::Number(_)) => {
-                return Err(Fail::Raised(
-                    "TypeError",
-                    format!("object of type '{}' has no len()", type_name(v)),
-                ));
-            }
             _ => {
-                let _ = self
-                    .unported
-                    .set("a recipe.project whose clips are not a list".into());
-                return Err(Fail::Interrupted);
+                return Err(unreadable(format!(
+                    "recipe.project: \"clips\" of {path} is no list"
+                )));
             }
         }
         let mut proj = rebase(&proj, &dirname(&realpath(&path)));
@@ -504,23 +471,16 @@ impl Batch {
             Value::Object(clip) => {
                 clip.insert("src".into(), json!(realpath(src)));
             }
-            Value::Array(_) => {
-                return Err(Fail::Raised(
-                    "TypeError",
-                    "list indices must be integers or slices, not str".into(),
-                ));
-            }
-            v => {
-                return Err(Fail::Raised(
-                    "TypeError",
-                    format!("'{}' object does not support item assignment", type_name(v)),
-                ));
+            _ => {
+                return Err(unreadable(format!(
+                    "recipe.project: clips[{idx}] of {path} is no object"
+                )));
             }
         }
         proj["output"] = json!(realpath(out));
         let pj = path_join(work, "project.json");
         if let Err(e) = std::fs::write(&pj, pretty(&proj)) {
-            return Err(Fail::Raised("OSError", os_error(&e, &pj)));
+            return Err(Fail::Storage(os_error(&e, &pj)));
         }
         Ok(pj)
     }
@@ -739,7 +699,7 @@ impl Batch {
             st().rmdirs.clear();
         }
         let work = make_dir_in(&self.work, &format!("{i}-"))
-            .map_err(|e| Fail::Raised("OSError", os_error(&e, &self.work)))?;
+            .map_err(|e| Fail::Storage(os_error(&e, &self.work)))?;
         let done = self.process(src, &work);
         let _ = std::fs::remove_dir_all(&work);
         done
@@ -811,7 +771,12 @@ impl Batch {
         let wrote = std::fs::write(&tmp, pretty(&Value::Object(cache.clone())))
             .and_then(|_| std::fs::rename(&tmp, &self.cache_path));
         if let Err(e) = wrote {
-            py_crash(&format!("OSError: {}", os_error(&e, &tmp)));
+            let why = os_error(&e, &tmp);
+            die_with(
+                "output",
+                format!("the record of what is done cannot be kept: {why}"),
+                DieOpts::default(),
+            );
         }
     }
 
@@ -824,9 +789,9 @@ impl Batch {
                 json!({"step": null, "tool": null, "exception": "SystemExit", "exit_code": code,
                 "message": format!("the item stopped with exit code {code}; its message is on stderr")})
             }
-            Fail::Raised(class, msg) => {
-                let msg = if msg.is_empty() { class } else { msg.as_str() };
-                json!({"step": null, "tool": null, "exception": class, "message": chars(msg, 300)})
+            Fail::Storage(why) => {
+                let said = format!("the item's own files cannot be kept: {why}");
+                json!({"step": null, "tool": null, "kind": "output", "message": chars(&said, 300)})
             }
             Fail::Interrupted => json!({"step": null, "tool": null, "kind": "interrupted"}),
         };
@@ -869,7 +834,8 @@ impl Batch {
             return row;
         }
         row["interrupted"] = json!(true);
-        if let Some(w) = lock(&self.watched).remove(src) {
+        let watched = lock(&self.watched).remove(src);
+        if let Some(w) = watched {
             let now = owned_identity(&w.path);
             if now.is_some() && now != w.before {
                 row["kept"] = json!(w.path);
@@ -1002,8 +968,11 @@ impl Batch {
                 slots[i] = Some(self.skipped_row(src, "settling"));
                 continue;
             }
-            let file = file_key(src)
-                .unwrap_or_else(|e| py_crash(&format!("OSError: {}", os_error(&e, src))));
+            let Ok(file) = file_key(src) else {
+                // gone since the folder was read: its own steps say so
+                pending.push_back((i, src.clone(), None));
+                continue;
+            };
             let per = match item_side_inputs_key(&self.recipe, src) {
                 Ok(p) => p,
                 Err(why) => {
@@ -1077,7 +1046,6 @@ impl Batch {
                 info(&format!("=== {}", path_name(&src)));
                 match self.run_item(i, &src) {
                     Err(Fail::Interrupted) => {
-                        self.stop_if_unported();
                         self.interrupted = true;
                         slots[i] = Some(self.interrupted_row(&src, true, None));
                         for (j, later, _) in &pending {
@@ -1143,11 +1111,9 @@ impl Batch {
                         break;
                     }
                     let got = rx.recv_timeout(Duration::from_millis(50));
-                    if !interrupted && (stopping() || this.unported.get().is_some()) {
+                    if !interrupted && stopping() {
                         interrupted = true;
-                        if this.unported.get().is_none() {
-                            info("interrupted: reporting what had already finished");
-                        }
+                        info("interrupted: reporting what had already finished");
                     }
                     let Ok((i, (r, said))) = got else { continue };
                     let src = flying.remove(&i).unwrap_or_default();
@@ -1180,7 +1146,6 @@ impl Batch {
                 }
             });
         }
-        self.stop_if_unported();
         self.refused |= refused;
         self.interrupted |= interrupted;
         for (i, r) in unfinished {
@@ -1205,12 +1170,6 @@ impl Batch {
         }
         slots.into_iter().flatten().collect()
     }
-
-    fn stop_if_unported(&self) {
-        if let Some(what) = self.unported.get() {
-            not_ported(TOOL, what);
-        }
-    }
 }
 
 /// str(exc) of what a worker raised.
@@ -1218,7 +1177,7 @@ fn raised_text(f: &Fail) -> String {
     match f {
         Fail::Item(e) => py_text(&e["message"]),
         Fail::Exit(code) => code.to_string(),
-        Fail::Raised(_, msg) => msg.clone(),
+        Fail::Storage(why) => why.clone(),
         Fail::Interrupted => String::new(),
     }
 }
@@ -1267,23 +1226,6 @@ fn options() -> Vec<Opt> {
     o
 }
 
-/// A dry run of this command, so a step in a mode its port does not have is refused before the
-/// first item. What else it finds is left to the run itself, which says it as the reference does.
-fn first_look() {
-    let mut argv: Vec<String> = crate::args::argv();
-    let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    argv.splice(at..at, ["--dry-run".to_string(), "--json".into()]);
-    // the child inherits it, and so do the steps of a nested batch
-    unsafe { std::env::set_var(FIRST_LOOK_ENV, "1") };
-    let got = run_sibling(TOOL, &argv, None);
-    unsafe { std::env::remove_var(FIRST_LOOK_ENV) };
-    if let Some((code, _, stderr)) = got
-        && let Some(what) = unported_child(TOOL, code, &stderr)
-    {
-        not_ported(TOOL, &what);
-    }
-}
-
 fn make_dirs(outdir: &str, work: &str) {
     let mut created: Vec<String> = [outdir, work]
         .iter()
@@ -1292,15 +1234,7 @@ fn make_dirs(outdir: &str, work: &str) {
         .collect();
     created.sort_by_key(|d| std::cmp::Reverse(d.len()));
     for d in [outdir, work] {
-        if let Err(e) = std::fs::create_dir_all(d) {
-            let class = match e.kind() {
-                std::io::ErrorKind::AlreadyExists => "FileExistsError",
-                std::io::ErrorKind::PermissionDenied => "PermissionError",
-                std::io::ErrorKind::NotADirectory => "NotADirectoryError",
-                _ => "OSError",
-            };
-            py_crash(&format!("{class}: {}", os_error(&e, d)));
-        }
+        crate::runner::make_folder(d);
     }
     // removed again, if they are still empty, by a run that starts no item
     st().rmdirs = created;
@@ -1313,8 +1247,7 @@ fn read_cache(path: &str, outdir: &str) -> Map<String, Value> {
     let read = std::fs::read(path)
         .map_err(|e| os_error(&e, path))
         .and_then(|b| {
-            let text = String::from_utf8(b)
-                .unwrap_or_else(|_| not_ported(TOOL, "a cache file that is not UTF-8"));
+            let text = utf8(b)?;
             if text.starts_with('\u{feff}') {
                 return Err(
                     "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)"
@@ -1324,8 +1257,7 @@ fn read_cache(path: &str, outdir: &str) -> Map<String, Value> {
             match parse_json(&text) {
                 Ok(Value::Object(o)) => Ok(o),
                 Ok(_) => Err("not a JSON object".into()),
-                Err(JsonError::Value(e)) => Err(e),
-                Err(JsonError::NotPorted(what)) => not_ported(TOOL, what),
+                Err(e) => Err(e),
             }
         });
     match read {
@@ -1431,12 +1363,10 @@ fn cut_summary(results: &[Row]) -> (Value, Value) {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_named(TOOL, &opts, "folder", &["recipe"]);
     apply_common(TOOL, &opts, &mut a);
     signals::report_instead();
-    let first_look_run = std::env::var(FIRST_LOOK_ENV).is_ok();
     let started = Instant::now();
     let folder = realpath(&a.input);
     if !Path::new(&folder).is_dir() {
@@ -1518,12 +1448,12 @@ pub fn main() {
     let limit = st().timeout;
     let stated = a.get("timeout").num().is_some_and(|t| t != 0.0);
     let shared = (stated || jobs > 1) && limit > 0.0;
-    let watch = a
-        .get("watch")
-        .num()
-        .filter(|w| *w != 0.0 && !first_look_run);
-    if !dry() {
-        first_look();
+    let watch = a.get("watch").num().filter(|w| *w != 0.0);
+    if watch.is_some_and(|w| w < 0.0) {
+        die(format!(
+            "--watch must be 0 or more seconds, got {}",
+            g(watch.unwrap_or(0.0))
+        ));
     }
     let mut b = Batch {
         recipe,
@@ -1539,7 +1469,6 @@ pub fn main() {
         own: Mutex::default(),
         watched: Mutex::default(),
         last_seen: Mutex::default(),
-        unported: OnceLock::new(),
         timed_out: false,
         interrupted: false,
         refused: false,
@@ -1555,9 +1484,6 @@ pub fn main() {
             "watching {folder} every {}s (Ctrl-C to stop)",
             g(every)
         ));
-        if every < 0.0 {
-            py_crash("ValueError: sleep length must be non-negative");
-        }
         loop {
             let until = Instant::now() + Duration::from_secs_f64(every);
             while !stopping() && Instant::now() < until {
@@ -1616,7 +1542,9 @@ fn report(b: Batch, results: Vec<Row>, jobs: i128, requested: i128, started: Ins
         ];
         if more {
             e.push(("jobs".into(), json!(jobs as i64)));
-            e.push(("jobs_requested".into(), requested_number(requested)));
+            // the largest a document can hold says enough of a number past it
+            let requested = i64::try_from(requested).unwrap_or(i64::MAX);
+            e.push(("jobs_requested".into(), json!(requested)));
         }
         e
     };
@@ -1817,12 +1745,4 @@ fn report(b: Batch, results: Vec<Row>, jobs: i128, requested: i128, started: Ins
         ("cut_reencode_reasons".into(), reasons),
     ]);
     emit_none_with(extra, &paths);
-}
-
-/// A --jobs number as JSON holds it.
-fn requested_number(n: i128) -> Value {
-    match i64::try_from(n) {
-        Ok(n) => json!(n),
-        Err(_) => not_ported(TOOL, "a --jobs past 64 bits"),
-    }
 }

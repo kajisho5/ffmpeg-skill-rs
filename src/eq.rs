@@ -5,7 +5,7 @@
 use crate::mixing::find_numbers;
 use crate::py::{g, repr};
 use crate::runner::{absent_word, require_tool, run_ffmpeg};
-use crate::state::{not_ported, refuse};
+use crate::state::refuse;
 use serde_json::{Map, Value, json};
 
 const GAIN_RANGE: (f64, f64) = (-24.0, 24.0);
@@ -495,7 +495,8 @@ fn load_file(path: &str, rate: f64) -> (Vec<Map<String, Value>>, Option<Value>, 
             path,
         );
     }
-    let doc = read_json_file(path, "an --eq-file");
+    let doc = crate::pyjson::read_json(path)
+        .unwrap_or_else(|e| file_invalid(format!("{label}: cannot be read as JSON: {e}"), path));
     let rows = if doc.is_object() {
         doc.get("bands").cloned().unwrap_or(Value::Null)
     } else {
@@ -536,22 +537,6 @@ fn load_file(path: &str, rate: f64) -> (Vec<Map<String, Value>>, Option<Value>, 
         })
         .collect();
     (bands, None, vec![])
-}
-
-/// runner.read_json(path) for a file Python reads without complaint; anything its error message
-/// would have to be reproduced for is refused as not ported.
-pub fn read_json_file(path: &str, what: &str) -> Value {
-    crate::bounds::refuse_input_outside(path);
-    let Ok(bytes) = std::fs::read(path) else {
-        not_ported("audio", &format!("{what} that cannot be read"));
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        not_ported("audio", &format!("{what} that is not UTF-8"));
-    };
-    match serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
-        Ok(v) => v,
-        Err(_) => not_ported("audio", &format!("{what} that is not JSON serde reads")),
-    }
 }
 
 /// build(specs, path, max_gain, rate): (bands as applied, curve info or None).

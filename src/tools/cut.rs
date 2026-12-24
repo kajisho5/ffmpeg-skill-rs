@@ -14,15 +14,12 @@
 //! sound with --onset-search; --snap beats moves every in and out point to the nearest beat of the music
 //! that something in the sound supports (beats.rs); --smart encodes only the broken groups of pictures at
 //! each cut point (smart.rs); --audition writes a small clip of each join, cut from the written cut.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     decode_pcm_mono, dry_run_input_pending, guard_sidecar, refuse_still, rms_envelope, sound_clock,
 };
 use crate::args::{
-    Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread, usage_error,
+    Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread,
 };
 use crate::audition::{self, Audition, write_auditions};
 use crate::beats;
@@ -37,13 +34,13 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr};
-use crate::pyjson::{JsonError, parse_written};
+use crate::pyjson::parse_written;
 use crate::round_to;
 use crate::runner::{
     check_existing_output, classify_ffmpeg_failure, declare_time_map, ext_of, fail_if_classified,
-    ffmpeg_base, make_temp_dir, place_output_move, refuse_env, refuse_output_is_input,
-    refuse_unwritten_output, remove_temp_dir, run_ffmpeg, sibling_temp, subtitle_codec_for,
-    subtitle_container_holds, with_mapped_chapters,
+    ffmpeg_base, make_temp_dir, place_output_move, refuse_output_is_input, refuse_unwritten_output,
+    remove_temp_dir, run_ffmpeg, sibling_temp, subtitle_codec_for, subtitle_container_holds,
+    with_mapped_chapters,
 };
 use crate::smart::{self, Fallback};
 use crate::state::{DieOpts, die, die_hint, die_with, info, record_fallback, refuse, st, warn};
@@ -730,65 +727,6 @@ fn parse_segments(spec: &str, fps: Option<f64>, clamp: bool) -> Vec<(f64, f64)> 
     segs
 }
 
-/// The mutually exclusive groups: argparse's refusal of the second of two given.
-fn exclusive(argv: &[String], opts: &[Opt]) {
-    let groups: [[&str; 2]; 3] = [
-        ["--edit-list", "--no-edit-list"],
-        ["--keep-hevc", "--no-keep-hevc"],
-        ["--declick-ms", "--no-declick"],
-    ];
-    let all: Vec<&str> = opts.iter().flat_map(|o| o.names.iter().copied()).collect();
-    let mut seen: Vec<&str> = vec![];
-    let mut skip = false;
-    for a in argv {
-        if skip {
-            skip = false;
-            continue;
-        }
-        if a == "--" {
-            break;
-        }
-        if !a.starts_with("--") {
-            if let Some(o) = opts.iter().find(|o| o.names.contains(&a.as_str()))
-                && o.ty != Ty::Flag
-            {
-                skip = true;
-            }
-            continue;
-        }
-        let flag = a.split('=').next().unwrap();
-        let full = if all.contains(&flag) {
-            Some(flag)
-        } else {
-            let hits: Vec<&str> = all
-                .iter()
-                .copied()
-                .filter(|n| n.starts_with(flag))
-                .collect();
-            (hits.len() == 1).then(|| hits[0])
-        };
-        let Some(full) = full else { continue };
-        if let Some(o) = opts.iter().find(|o| o.names.contains(&full))
-            && o.ty != Ty::Flag
-            && !a.contains('=')
-        {
-            skip = true;
-        }
-        for grp in &groups {
-            if grp.contains(&full) {
-                let other = if grp[0] == full { grp[1] } else { grp[0] };
-                if seen.contains(&other) {
-                    usage_error(
-                        TOOL,
-                        &format!("argument {full}: not allowed with argument {other}"),
-                    );
-                }
-            }
-        }
-        seen.push(full);
-    }
-}
-
 fn add_nearest(ks: Vec<f64>) {
     let mut gl = c::g();
     for k in ks {
@@ -810,9 +748,7 @@ fn beat_grid_of(path: &str, least: f64, named: bool) -> Map<String, Value> {
         .and_then(|b| String::from_utf8(b).ok());
     let doc = doc.and_then(|t| match parse_written(&t) {
         Ok(v) => Some(v),
-        Err(JsonError::Value(e)) if e.starts_with("nested") => {
-            die(format!("--snap-source {path}: {e}"))
-        }
+        Err(e) if e.starts_with("nested") => die(format!("--snap-source {path}: {e}")),
         Err(_) => None,
     });
     if let Some(doc) = doc {
@@ -1090,11 +1026,15 @@ fn run_smart(j: &SmartJob) -> Result<Map<String, Value>, Fallback> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
-    let argv: Vec<String> = crate::args::argv();
     let mut a = parse_opts(TOOL, &opts, true, &[]);
-    exclusive(&argv, &opts);
+    for group in [
+        ["edit_list", "no_edit_list"],
+        ["keep_hevc", "no_keep_hevc"],
+        ["declick_ms", "no_declick"],
+    ] {
+        crate::args::one_of(TOOL, &opts, &a, &group, false);
+    }
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;

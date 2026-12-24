@@ -1,5 +1,8 @@
 //! ffmpeg-skill: every tool in one program. `ffmpeg-skill cut in.mp4 --start 5 --end 10`.
 
+// what the head of a match or an if-let holds is held to the end of its body: read it before
+#![warn(clippy::significant_drop_in_scrutinee)]
+
 mod edit;
 mod install;
 mod make;
@@ -127,5 +130,16 @@ fn main() {
         exit(2);
     };
     ffskill::args::set_call(&name, words);
-    start();
+    let run = || {
+        start();
+        ffskill::planfile::at_end();
+    };
+    if let Err(why) = std::panic::catch_unwind(run) {
+        let said = why
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| why.downcast_ref::<&str>().copied());
+        ffskill::state::defect(said.unwrap_or("it stopped without a word"));
+    }
+    ffskill::record::end(None, None);
 }

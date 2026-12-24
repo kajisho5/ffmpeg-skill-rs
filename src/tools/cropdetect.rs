@@ -4,9 +4,6 @@
 //! most common rectangle reported with its share of the readings, in the frame a non-square-pixel
 //! source is squared to; --motion-centre's per-second motion centroid from 64x36 grey frames.
 //! tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     PROBED_VIDEO, chars_upto, decode_gray_frames, display_size, py_splitlines, py_strip,
@@ -17,7 +14,7 @@ use crate::emit::{emit_none, print_json};
 use crate::probe::{Role, probe};
 use crate::py::{g, round_int};
 use crate::round_to;
-use crate::runner::{refuse_env, require_tool};
+use crate::runner::require_tool;
 use crate::state::{DieOpts, die, die_with, info, note, st, warn};
 use serde_json::{Value, json};
 
@@ -267,7 +264,6 @@ fn motion_centre(
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);

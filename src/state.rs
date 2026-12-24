@@ -4,9 +4,10 @@
 //! with the failure document, and info()/note()/warn().
 
 use crate::pretty;
+use crate::shared::{Held, Shared};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, Default)]
 pub struct FirstInput {
@@ -31,8 +32,8 @@ pub struct State {
     pub codec: Option<String>,
     /// The line with an alpha plane this run writes (`--keep-alpha`, `--transparent`).
     pub alpha_line: Option<&'static crate::alpha::Line>,
-    /// --no-hw: the CPU encoders were asked for
-    pub no_hw: bool,
+    /// Encoding on the graphics chip: asked for or not, and what came of it.
+    pub gpu: crate::gpu::Gpu,
     pub commands: Vec<String>,
     pub notes: Vec<String>,
     pub warnings: Vec<Value>,
@@ -108,7 +109,7 @@ impl Default for State {
             timeout: env_timeout().0,
             codec: None,
             alpha_line: None,
-            no_hw: false,
+            gpu: Default::default(),
             commands: vec![],
             notes: vec![],
             warnings: vec![],
@@ -254,11 +255,13 @@ pub fn parse_py_int(text: &str) -> Option<i128> {
     clean.parse::<i128>().ok()
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
+static STATE: LazyLock<Shared<State>> = LazyLock::new(|| Shared::new(State::default()));
 
-/// The run's state. Never hold it across a call that may end the run (die() takes it too).
-pub fn st() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+/// The run's state. Never hold it across a call that may end the run (die() takes it too): a value read
+/// in the head of an `if let`, a `match` or a `for` is held to the end of its body.
+#[track_caller]
+pub fn st() -> Held<'static, State> {
+    STATE.hold()
 }
 
 /// error.code for each kind (runner.ERROR_CODE).
@@ -320,10 +323,20 @@ pub fn merge_collector(doc: &mut Map<String, Value>) {
 /// End the run (emit.die): "error: ..." and "hint: ..." on stderr, under --json the failure
 /// document on stdout, exit code 1 unless `opts.code` says otherwise.
 pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
+    let reason = opts.reason.clone();
     let code = say_failure(kind, msg, opts);
     remove_temp_dirs();
     crate::runner::release_locks();
+    crate::record::end(Some(kind), reason.as_deref());
     std::process::exit(code)
+}
+
+/// The end of a run that did what it was asked, from wherever it is.
+pub fn leave() -> ! {
+    remove_temp_dirs();
+    crate::runner::release_locks();
+    crate::record::end(None, None);
+    std::process::exit(0)
 }
 
 /// What die() prints, without ending the run: its exit code (batch goes on after an item whose
@@ -350,13 +363,74 @@ pub fn usage_document(msg: &str, hint: Option<String>) {
     failure("input", msg.replacen("argument ", "", 1), opts, false);
 }
 
+/// What never belongs in a message somebody reads: a control character, a mark that turns the direction
+/// of what is shown.
+fn unsafe_char(c: char) -> bool {
+    match c as u32 {
+        0x09 | 0x0a => false,
+        0..=0x1f | 0x7f..=0x9f | 0x200e | 0x200f => true,
+        0x2028..=0x202e | 0x2066..=0x2069 => true,
+        _ => false,
+    }
+}
+
+fn to_escape(c: char) -> bool {
+    c == '\n' || unsafe_char(c)
+}
+
+/// A name or another value with every such character, and any line break, written as an escape.
+pub fn shown(text: &str) -> String {
+    escaped(text, to_escape)
+}
+
+/// Such characters as Python writes them in a string: `\n`, `\x1b`, `\u202e`.
+fn escaped(text: &str, which: fn(char) -> bool) -> String {
+    let one = |c: char| match c as u32 {
+        _ if !which(c) => c.to_string(),
+        0x0a => "\\n".into(),
+        0x0d => "\\r".into(),
+        u @ ..=0xff => format!("\\x{u:02x}"),
+        u => format!("\\u{u:04x}"),
+    };
+    text.chars().map(one).collect()
+}
+
+/// neutralize(): a message in which an argument of the call is quoted, as given, resolved or by its
+/// file's name, shows the line breaks in it as escapes, or the rest would read as a line of its own.
+pub fn neutralize(msg: &str) -> String {
+    let mut out = msg.to_string();
+    for arg in crate::args::argv() {
+        if !arg.contains(to_escape) {
+            continue;
+        }
+        let name = crate::runner::basename(&arg);
+        let value = arg.split_once('=').filter(|_| arg.starts_with('-'));
+        let mut forms = vec![arg.clone()];
+        forms.extend(value.map(|(_, v)| v.to_string()));
+        for f in forms.clone() {
+            forms.push(crate::runner::abspath(&f));
+            forms.push(crate::runner::realpath(&f));
+            forms.push(crate::runner::basename(&f));
+        }
+        forms.retain(|f| !f.is_empty() && (*f != name || f.contains(to_escape)));
+        forms.sort_by_key(|f| std::cmp::Reverse(f.chars().count()));
+        for f in forms {
+            out = out.replace(&f, &escaped(&f, to_escape));
+        }
+    }
+    match out.contains(unsafe_char) {
+        true => escaped(&out, unsafe_char),
+        false => out,
+    }
+}
+
 fn failure(kind: &str, msg: String, mut opts: DieOpts, say: bool) -> i32 {
     if opts.hint.is_none() && kind == "input" {
         // an hh:mm:ss:ff flag read past a timecoded source's end (#411)
         opts.hint = st().smpte_hint.clone();
     }
-    let msg = typed_spellings(&msg);
-    opts.hint = opts.hint.map(|h| typed_spellings(&h));
+    let msg = typed_spellings(&neutralize(&msg));
+    opts.hint = opts.hint.map(|h| typed_spellings(&neutralize(&h)));
     let code = opts.code.unwrap_or(1);
     if say {
         eprintln!("error: {msg}");
@@ -390,6 +464,9 @@ fn failure(kind: &str, msg: String, mut opts: DieOpts, say: bool) -> i32 {
         doc.insert("commands".into(), json!(commands));
         for (k, v) in opts.extra {
             doc.insert(k, v);
+        }
+        if kind == "ffmpeg" {
+            crate::gpu::on_failure(&mut doc, &commands);
         }
         for key in ["verified", "lossless"] {
             if doc.contains_key(key) {
@@ -439,7 +516,7 @@ pub fn refuse(
 
 /// A plain notes line, also on stderr.
 pub fn note(msg: impl Into<String>) {
-    let msg = msg.into();
+    let msg = neutralize(&msg.into());
     let mut s = st();
     if !s.notes.contains(&msg) {
         s.notes.push(msg.clone());
@@ -448,6 +525,7 @@ pub fn note(msg: impl Into<String>) {
 }
 
 fn record(bucket: &str, msg: &str, code: &str, data: Vec<(&str, Value)>, prefix: &str) -> Value {
+    let msg = &neutralize(msg);
     let mut entry = Map::new();
     entry.insert("code".into(), json!(code));
     entry.insert("message".into(), json!(msg));
@@ -603,14 +681,6 @@ pub fn remove_temp_dirs() {
     }
 }
 
-/// A behaviour this port does not have yet: refused (exit 2), never ignored.
-pub fn not_ported(tool: &str, what: &str) -> ! {
-    remove_temp_dirs();
-    eprintln!("usage: {tool} [options] input");
-    eprintln!("{tool}: error: {what} is not ported to Rust yet");
-    std::process::exit(2)
-}
-
 fn is_word_or_dash(c: Option<char>) -> bool {
     c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-')
 }
@@ -709,33 +779,20 @@ pub fn typed_spellings(text: &str) -> String {
     text
 }
 
-/// An uncaught Python exception in the reference (a quirk the port keeps): the traceback's last
-/// line on stderr, no document, exit 1.
-pub fn py_crash(exception: &str) -> ! {
-    eprintln!("Traceback (most recent call last):");
-    eprintln!("{exception}");
-    // emit.internal_error(): the run ends in a failure document, kind internal, naming the files
-    // it left on disk
-    let left: Vec<String> = {
-        let s = st();
-        let mut w: Vec<String> = s
-            .written
-            .iter()
-            .filter(|p| std::path::Path::new(p).is_file())
-            .cloned()
-            .collect();
-        w.sort();
-        w
+/// The end of a run that met a defect of this program itself: what is known of it, and the files it
+/// left on disk.
+pub fn defect(what: &str) -> ! {
+    let mut left: Vec<String> = st().written.iter().cloned().collect();
+    left.retain(|p| std::path::Path::new(p).is_file());
+    left.sort();
+    let left = match left.is_empty() {
+        true => "nothing was written".to_string(),
+        false => format!("written by this run and left on disk: {}", left.join(", ")),
     };
     die_with(
         "internal",
         format!(
-            "internal error (a defect in this tool, its traceback is on stderr): {exception}; {}",
-            if left.is_empty() {
-                "nothing was written".to_string()
-            } else {
-                format!("written by this run and left on disk: {}", left.join(", "))
-            }
+            "internal error (a defect in ffmpeg-skill; where it happened is on stderr): {what}; {left}"
         ),
         DieOpts::default(),
     )

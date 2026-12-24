@@ -490,20 +490,22 @@ PLAN_CASES = [
                                         "unbound_inputs": ["a.mp4"]}, _RUN),
 ]
 
-# what the port refuses (exit 2, "not ported to Rust yet") before it writes anything
-RENDER_REFUSED = [
-    (P(_CUT), _RUN + ["--hw"]),
-    (P(_CUT, snap={"to": "beats"}), _RUN),
-    ('{"clips": [{"src": "a.mp4", "speed": NaN}]}', _RUN),
-    ('{"clips": [{"src": "a.mp4", "speed": 123456789012345678901234}]}', _RUN),
-    ('{"clips": [{"src": "\\ud83d"}]}', _RUN),
-    ({"plan_version": 1, "tool": "silence", "argv": [], "cut_plan": {}}, _RUN),
-    ({"plan_version": 1, "tool": "sequence", "argv": [], "sequence_frames_sha256": "0" * 64}, _RUN),
-    ({"plan_version": 1, "tool": "fit", "argv": ["a.mp4", "-o", "out.mp4", "--hw"]}, _RUN),
+# what the port refused for a while
+RENDER_LATER = [
+    ("--hw", P(_CUT), _RUN + ["--hw"]),
+    ("--no-hw", P(_CUT), _RUN + ["--no-hw"]),
+    ("--hw with an export", P(_CUT, export={"preset": "x"}), _RUN + ["--hw"]),
+    ("--plan", P(_CUT), _RUN + ["--plan", "plan.json"]),
+    ("a cut snapped to beats", P(_CUT, snap={"to": "beats"}), _RUN),
+    ("a speed that is no number", '{"clips": [{"src": "a.mp4", "speed": NaN}]}', _RUN),
+    ("a speed past any number", '{"clips": [{"src": "a.mp4", "speed": 123456789012345678901234}]}', _RUN),
+    ("half a character", '{"clips": [{"src": "\\ud83d"}]}', _RUN),
+    ("a plan of a sequence that changed", {"plan_version": 1, "tool": "sequence", "argv": [], "sequence_frames_sha256": "0" * 64}, _RUN),
+    ("a plan that names --hw", {"plan_version": 1, "tool": "fit", "argv": ["a.mp4", "-o", "out.mp4", "--hw"]}, _RUN),
 ]
 
 RENDER_CASES = (VALIDATION_CASES + STARTER_CASES + STAGE_CASES + EXPORT_CASES + TEMPLATE_CASES + TIMELINE_CASES + CACHE_CASES
-                + COMPARE_CASES + PLAN_CASES)
+                + COMPARE_CASES + PLAN_CASES + RENDER_LATER)
 
 
 def make_fixtures(fx: Path) -> None:
@@ -676,7 +678,6 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
         if proc.returncode == 2:
             # argparse's refusal, or one of the port's own: no document in either contract
             o["stdout"] = _refused(proc.stdout, d)
-            o["not_ported"] = "not ported to Rust yet" in proc.stderr
         else:
             try:
                 o["doc"] = _mask(json.loads(proc.stdout), d)
@@ -719,13 +720,4 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
             b = json.dumps(got["rs"], indent=1, sort_keys=True, ensure_ascii=False).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:400])
-    refused_bad = 0
-    if not py_twice and not only:
-        for j, (project, argv) in enumerate(RENDER_REFUSED):
-            d = work / f"render_refused_{j:02d}"
-            o = run_case(rs_base, py_base, project, argv, d, fx)[0]
-            made = sorted(set(o["files"]) - {"p.json"} - {n for n, _ in RENDER_FIXTURES} - set(TEXTS))
-            ok = o["exit"] == 2 and o["not_ported"] and not o["stdout"] and not made
-            refused_bad += not ok
-            print(f"{'refused' if ok else 'NOT REFUSED'}  render {json.dumps(project, ensure_ascii=False)[:150]} {' '.join(argv)} {made or ''}")
-    return len(cases), failures + refused_bad
+    return len(cases), failures

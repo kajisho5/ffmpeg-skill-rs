@@ -4,10 +4,6 @@
 //! on disk, fed to ffmpeg as a concat list whose durations are whole microseconds at the exact
 //! --fps; every frame is decoded through that list first and one that does not decode refused.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, a replayed plan's frame digest
-//! ($FFMPEG_SKILL_REPLAY_SEQUENCE_FRAMES), a recursive `**` glob, a printf conversion of a float
-//! in exponent form (%e, %g), and the environment variables listed in runner::refuse_env.
 
 use crate::analysis::{display_size, square_pixels_note};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts};
@@ -17,14 +13,16 @@ use crate::decision::{
 };
 use crate::emit::{emit, result_video};
 use crate::os::path_child;
+use crate::planfile;
 use crate::probe::{Role, probe};
 use crate::py::{g, path_name, path_str, py_float, py_str, repr};
 use crate::runner::{
-    ffmpeg_base, make_temp_dir, realpath, refuse_env, refuse_output_is_input, remove_temp_dir,
-    require_tool, run_ffmpeg, run_quiet,
+    ffmpeg_base, make_temp_dir, realpath, refuse_output_is_input, remove_temp_dir, require_tool,
+    run_ffmpeg, run_quiet,
 };
-use crate::state::{die, info, not_ported, note, py_crash, refuse, warn};
-use serde_json::json;
+use crate::stagecache::fingerprint;
+use crate::state::{die, info, note, refuse, warn};
+use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::path::Path;
 
@@ -146,8 +144,8 @@ fn percent(pattern: &str, i: i128) -> Result<String, ()> {
             return Err(());
         }
         used = true;
-        if width > 100_000 || prec.is_some_and(|p| p > 100_000) {
-            not_ported(TOOL, "a frame pattern with a field wider than 100000");
+        if width > 255 || prec.is_some_and(|p| p > 255) {
+            return Err(()); // no file has a name of so many characters
         }
         let sign = if plus {
             "+"
@@ -209,7 +207,7 @@ fn percent(pattern: &str, i: i128) -> Result<String, ()> {
                 }
                 (d, false, String::new())
             }
-            _ => not_ported(TOOL, "a frame pattern with an exponent-form conversion"),
+            _ => return Err(()), // a number of a frame has no exponent
         };
         let len = prefix.chars().count() + body.chars().count();
         if len >= width {
@@ -287,23 +285,48 @@ fn fnmatch(name: &[char], pat: &[char]) -> bool {
     }
 }
 
+/// A folder and every folder below it; a link to one is not gone into.
+fn folders_below(folder: &str, out: &mut Vec<String>) {
+    out.push(folder.into());
+    let entries = std::fs::read_dir(if folder.is_empty() { "." } else { folder });
+    let mut below: Vec<String> = entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    below.sort();
+    for name in below {
+        folders_below(&path_child(folder, &name), out);
+    }
+}
+
 /// Path(directory).glob(pattern) on Python 3.11: Err(()) for an unacceptable pattern.
 fn glob(directory: &str, pattern: &str) -> Result<Vec<String>, ()> {
     let (anchor, parts) = crate::os::HERE.parts(pattern);
     if !anchor.is_empty() {
-        py_crash("NotImplementedError: Non-relative patterns are unsupported");
+        die(format!(
+            "the frames' pattern names files inside the folder, got {}",
+            repr(pattern)
+        ));
     }
     if parts.is_empty() {
         return Err(());
-    }
-    if parts.iter().any(|p| p == "**") {
-        not_ported(TOOL, "a recursive ** glob");
     }
     let mut paths = vec![path_str(directory)];
     for (n, part) in parts.iter().enumerate() {
         let last = n + 1 == parts.len();
         let wild = part.contains('*') || part.contains('?') || part.contains('[');
         let mut next = vec![];
+        if part == "**" {
+            // the folder itself and every one below it
+            for p in &paths {
+                folders_below(p, &mut next);
+            }
+            paths = next;
+            continue;
+        }
         for p in &paths {
             if !wild {
                 let child = path_child(p, part);
@@ -565,10 +588,41 @@ fn undecodable_frames(list: &str, frames: &[String], rate: (i128, i128)) -> Opti
     )
 }
 
+/// Set by a plan that is run again: what its frames were, and the sequence is no other.
+pub const PLANNED_FRAMES: &str = "FFMPEG_SKILL_REPLAY_SEQUENCE_FRAMES";
+const REQUIRED: [&str; 2] = ["dir", "pattern"];
+
+/// The files behind the frames, in order.
+fn behind(frames: &[String]) -> std::io::Result<Vec<String>> {
+    let real = |f: &String| std::fs::metadata(f).map(|_| realpath(f));
+    frames.iter().map(real).collect()
+}
+
+/// frame_digest(): one value for the files of a sequence, what is in them and their order.
+fn frame_digest(records: &[Value]) -> String {
+    let lines: String = records
+        .iter()
+        .map(|r| crate::pyjson::dumps_sorted_ascii(r) + "\n")
+        .collect();
+    crate::py::sha256_hex(lines.as_bytes())
+}
+
+fn records(files: &[String]) -> std::io::Result<Vec<Value>> {
+    files.iter().map(|f| fingerprint(f, true)).collect()
+}
+
+/// replay_frame_digest(): that value for the frames a call would read now, None where there are none to
+/// be read.
+pub fn digest_of_call(argv: &[String]) -> Option<String> {
+    let a = crate::args::read_as(TOOL, &options(), &REQUIRED, argv)?;
+    let start = a.int("start_number").unwrap_or(0);
+    let (frames, _) = frame_paths(&a.str("dir")?, &a.str("pattern")?, start).ok()?;
+    Some(frame_digest(&records(&behind(&frames).ok()?).ok()?))
+}
+
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
-    let mut a = parse_opts(TOOL, &opts, false, &["dir", "pattern"]);
+    let mut a = parse_opts(TOOL, &opts, false, &REQUIRED);
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;
@@ -594,32 +648,56 @@ pub fn main() {
             py_float(fps)
         ))
     };
-    if std::env::var("FFMPEG_SKILL_REPLAY_SEQUENCE_FRAMES").is_ok_and(|v| !v.is_empty()) {
-        not_ported(TOOL, "$FFMPEG_SKILL_REPLAY_SEQUENCE_FRAMES");
-    }
+    let expected = std::env::var(PLANNED_FRAMES).ok().filter(|v| !v.is_empty());
+    let changed = |what: String, details: Value| -> ! {
+        refuse("input", "plan_inputs_changed", what, None, details)
+    };
     if !Path::new(&dir).is_dir() {
+        if expected.is_some() {
+            let what = format!("the planned frame directory is unavailable: {dir}");
+            changed(what, json!({}));
+        }
         die(format!("--dir not found or not a directory: {dir}"));
     }
     let Ok((frames, next_index)) = frame_paths(&dir, &pattern, start) else {
         die(format!("bad frame pattern '{pattern}'"))
     };
-    let mut resolved = vec![];
-    for f in &frames {
-        if std::fs::metadata(f).is_err() {
-            not_ported(TOOL, "a frame that cannot be resolved (a broken link)");
+    let unread = |e: std::io::Error| -> ! {
+        let why = crate::os::strerror(&e);
+        if expected.is_some() {
+            changed(
+                format!("could not read the planned sequence: {why}"),
+                json!({}),
+            );
         }
-        resolved.push(realpath(f));
-    }
+        die(format!("could not read the frame sequence: {why}"))
+    };
+    let resolved = behind(&frames).unwrap_or_else(|e| unread(e));
     for r in &resolved {
         if !Path::new(r).is_file() {
+            let what = format!("{} is not a regular image file", repr(r));
+            if expected.is_some() {
+                changed(what, json!({"path": r}));
+            }
             refuse(
                 "input",
                 "media_path_not_a_file",
-                format!("{} is not a regular image file", repr(r)),
+                what,
                 None,
                 json!({"path": r}),
             );
         }
+    }
+    let bound = match planfile::asked() || expected.is_some() {
+        true => records(&resolved).unwrap_or_else(|e| unread(e)),
+        false => vec![],
+    };
+    let digest = frame_digest(&bound);
+    if let Some(expected) = expected.as_ref().filter(|e| **e != digest) {
+        changed(
+            "the ordered sequence frames differ from what was planned; make a new plan".into(),
+            json!({"expected_frame_digest": expected, "actual_frame_digest": digest}),
+        );
     }
     match next_index {
         None => {
@@ -681,6 +759,12 @@ pub fn main() {
         .unwrap_or_else(|| default_output_ext(&base, "sequence", "mp4"));
     let sources: Vec<String> = frames.iter().chain(resolved.iter()).cloned().collect();
     refuse_output_is_input(&output, &sources, "the result would replace the source");
+    if let Some(plan) = a.str("plan").filter(|_| planfile::asked()) {
+        refuse_output_is_input(&plan, &sources, "the result would replace the source");
+        resolved.iter().for_each(|f| planfile::reads(f));
+        bound.into_iter().for_each(planfile::measures);
+        planfile::binds_frames(digest);
+    }
 
     let frame_meta = probe(&resolved[0], Role::Input);
     if !truthy(&frame_meta["video"]) {
@@ -690,19 +774,16 @@ pub fn main() {
     if let Some(n) = square_pixels_note(&frame_meta["video"], "the first frame") {
         note(n);
     }
+    if sw == 0 || sh == 0 {
+        die(format!("{} does not say how large it is", frames[0]));
+    }
     let (out_w, out_h) = match (width, height) {
         (Some(w), Some(h)) => (even(w as f64), even(h as f64)),
         (Some(w), None) => {
-            if sw == 0 {
-                py_crash("ZeroDivisionError: division by zero");
-            }
             let w = even(w as f64);
             (w, even(w as f64 * sh as f64 / sw as f64))
         }
         (None, Some(h)) => {
-            if sh == 0 {
-                py_crash("ZeroDivisionError: division by zero");
-            }
             let h = even(h as f64);
             (even(h as f64 * sw as f64 / sh as f64), h)
         }
@@ -712,9 +793,8 @@ pub fn main() {
     let tmp = make_temp_dir("ffmpeg-skill-sequence-");
     let list = crate::os::path_join(&tmp, "frames.txt");
     let text = concat_list(&resolved, rate);
-    if crate::os::write_text(&list, text).is_err() {
-        not_ported(TOOL, "a frame list that cannot be written");
-    }
+    crate::runner::write_own(&list, &text);
+    planfile::makes(&list);
     match undecodable_frames(&list, &frames, rate) {
         None => note(
             "the frames could not be checked before the encode (ffprobe failed on the frame list); a frame that does not decode would be left out of the video",
@@ -768,16 +848,14 @@ pub fn main() {
     remove_temp_dir(&tmp);
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
-    let fps_out = v["fps"].as_f64().unwrap_or_else(|| {
-        py_crash("TypeError: unsupported format string passed to NoneType.__format__")
-    });
+    let v = result_video(&output, &result);
+    let fps_out = v["fps"].as_f64().map_or_else(|| "?".into(), g);
     info(&format!(
         "wrote {output} ({}, {}x{}, {}fps)",
         fmt_secs(result["duration"].as_f64()),
         py_str(&v["width"]),
         py_str(&v["height"]),
-        g(fps_out)
+        fps_out
     ));
     emit(&output, vec![]);
 }

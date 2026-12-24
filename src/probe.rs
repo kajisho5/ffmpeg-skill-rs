@@ -505,7 +505,7 @@ fn dry_run_stub(path: &str) -> Value {
 }
 
 /// ffprobe's -show_format -show_streams -show_chapters for a file, kept while the file is the same.
-fn probe_read(path: &str) -> (i64, String, String) {
+pub fn probe_read(path: &str) -> (i64, String, String) {
     let key = std::fs::metadata(path).ok().map(|m| {
         (
             realpath(path),
@@ -631,6 +631,9 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
             output_failed(path, &format!("ffprobe cannot read it:\n{}", se.trim()));
         }
         refuse_not_media(path, &se);
+    }
+    if role == Role::Input {
+        crate::planfile::reads(path);
     }
     if so.trim().is_empty() {
         let mut msg = format!(

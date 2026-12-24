@@ -596,7 +596,8 @@ impl Session {
         }
         let made = held(&self.made).last().cloned();
         let edit = held(&self.edit).to_json();
-        match (st().json, &made) {
+        let as_json = st().json;
+        match (as_json, &made) {
             (true, _) => println!(
                 "{}",
                 json!({"status": "completed", "output": made, "edit": edit})
@@ -639,7 +640,8 @@ impl Session {
             ("GET" | "HEAD", "/source") => Answer::File(self.src.path.clone()),
             ("GET" | "HEAD", p) if p.starts_with("/copy/") => {
                 let i: usize = p[6..].parse().unwrap_or(usize::MAX);
-                match held(&self.copies).get(i).and_then(|c| c.file.clone()) {
+                let file = held(&self.copies).get(i).and_then(|c| c.file.clone());
+                match file {
                     Some(Ok(f)) => Answer::File(f),
                     _ => Answer::Missing("no such copy".into()),
                 }

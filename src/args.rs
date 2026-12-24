@@ -6,18 +6,18 @@
 
 use crate::decision::{Rate, X264_PRESETS, fps_value};
 use crate::py::{g, repr};
-use crate::state::{
-    DieOpts, die, die_with, env_timeout, not_ported, parse_py_float, parse_py_int, st, warn,
-};
+use crate::shared::{Held, Shared};
+use crate::state::{DieOpts, die, die_with, env_timeout, parse_py_float, parse_py_int, st, warn};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// The tool this process runs, and the words after its name on the command line.
-static CALL: Mutex<(String, Vec<String>)> = Mutex::new((String::new(), Vec::new()));
+static CALL: Shared<(String, Vec<String>)> = Shared::new((String::new(), Vec::new()));
 
-fn call() -> std::sync::MutexGuard<'static, (String, Vec<String>)> {
-    CALL.lock().unwrap_or_else(|e| e.into_inner())
+#[track_caller]
+fn call() -> Held<'static, (String, Vec<String>)> {
+    CALL.hold()
 }
 
 /// Set once, before the tool starts.
@@ -49,6 +49,8 @@ pub enum Ty {
     Fps,
     /// action="append": a string kept each time the option is given
     Append,
+    /// action="extend", nargs="+": every string up to the next option, each time it is given
+    Several,
     /// nargs="?" with const: the value when one follows, else the const
     Optional(&'static str),
 }
@@ -65,6 +67,17 @@ pub enum Val {
 }
 
 impl Val {
+    pub fn json(&self) -> serde_json::Value {
+        match self {
+            Val::None => serde_json::Value::Null,
+            Val::Bool(b) => (*b).into(),
+            Val::Str(s) => s.as_str().into(),
+            Val::Int(i) => i64::try_from(*i).unwrap_or(i64::MAX).into(),
+            Val::Float(f) => (*f).into(),
+            Val::Rate(r) => r.value.into(),
+            Val::List(l) => l.clone().into(),
+        }
+    }
     pub fn num(&self) -> Option<f64> {
         match self {
             Val::Int(i) => Some(*i as f64),
@@ -130,6 +143,8 @@ const SHARED: [&str; 9] = [
     "--output",
 ];
 
+pub const CODECS: [&str; 4] = ["h264", "hevc", "av1", "prores"];
+
 pub const QUALITY_HELP: &str = "encoder quality on the CRF scale (default %(default)s; lower = better; 18 visually lossless for x264/x265, up to 63 for av1); ignored by prores";
 
 /// The options add_common() adds, after the tool's own.
@@ -156,7 +171,7 @@ pub fn common(crf_default: i128) -> Vec<Opt> {
         ),
         opt(&["--plan"], "plan", Ty::Str, "", Val::None),
         Opt {
-            choices: Some(vec!["h264", "hevc", "av1", "prores"]),
+            choices: Some(CODECS.to_vec()),
             ..opt(&["--codec"], "codec", Ty::Str, "", Val::None)
         },
         opt(
@@ -283,6 +298,39 @@ fn parses(tool: &str, words: &[String]) -> bool {
     took
 }
 
+/// What a call of a tool without positionals would be read as, None where it would be refused.
+pub fn read_as(tool: &str, opts: &[Opt], required: &[&str], words: &[String]) -> Option<Parsed> {
+    let typed = argv();
+    set_argv(words.to_vec());
+    TRYING.set(true);
+    let read = std::panic::catch_unwind(|| parse_inner(tool, opts, 0, "input", required));
+    TRYING.set(false);
+    set_argv(typed);
+    read.ok()
+}
+
+/// The options typed on this command line, each by its whole name.
+pub fn given_flags() -> std::collections::BTreeSet<String> {
+    let parser = PARSER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let own = parser
+        .iter()
+        .flat_map(|p| p.opts.iter().flat_map(|o| &o.names));
+    let names: Vec<&str> = own.copied().chain(["-h", "--help"]).collect();
+    let mut given = std::collections::BTreeSet::new();
+    for word in argv().iter().take_while(|w| *w != "--") {
+        let flag = word.split('=').next().unwrap_or("");
+        let long = flag.starts_with("--") && flag.len() > 2;
+        let meant = |n: &&&str| **n == flag || (long && n.starts_with(flag));
+        let hits: Vec<&&str> = names.iter().filter(meant).collect();
+        if names.contains(&flag) {
+            given.insert(flag.to_string());
+        } else if let [one] = hits[..] {
+            given.insert(one.to_string());
+        }
+    }
+    given
+}
+
 fn stop_trying() {
     if TRYING.get() {
         // unwinds without the panic hook's message
@@ -300,7 +348,34 @@ pub fn usage_error(tool: &str, msg: &str) -> ! {
     crate::state::usage_document(msg, hint);
     eprintln!("usage: {tool} [-h] [options] input");
     eprintln!("{tool}: error: {msg}{taught}");
+    crate::record::end(Some("usage"), None);
     std::process::exit(2)
+}
+
+/// argparse's exclusive group: no two of these options together, and one of them where one is needed.
+pub fn one_of(tool: &str, opts: &[Opt], a: &Parsed, group: &[&str], needed: bool) {
+    let name = |d: &str| {
+        let named = opts.iter().find(|o| o.dest == d);
+        named.map_or_else(String::new, display)
+    };
+    let mut given = a.given.iter().filter(|d| group.contains(d));
+    let first = given.next();
+    if let Some(first) = first
+        && let Some(second) = given.find(|d| *d != first)
+    {
+        let (second, first) = (name(second), name(first));
+        usage_error(
+            tool,
+            &format!("argument {second}: not allowed with argument {first}"),
+        );
+    }
+    if needed && first.is_none() {
+        let all: Vec<String> = group.iter().map(|d| name(d)).collect();
+        usage_error(
+            tool,
+            &format!("one of the arguments {} is required", all.join(" ")),
+        );
+    }
 }
 
 fn display(o: &Opt) -> String {
@@ -318,7 +393,7 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
     };
     let v = match o.ty {
         Ty::Flag => unreachable!(),
-        Ty::Str | Ty::Append | Ty::Optional(_) => Val::Str(raw.to_string()),
+        Ty::Str | Ty::Append | Ty::Several | Ty::Optional(_) => Val::Str(raw.to_string()),
         Ty::Int => match parse_py_int(raw) {
             Some(i) => Val::Int(i),
             None => usage_error(
@@ -422,6 +497,9 @@ fn parse_inner(
         pos_name: pos_name.to_string(),
         required: required.iter().map(|r| r.to_string()).collect(),
     });
+    if !TRYING.get() {
+        crate::record::begin();
+    }
     // every spelling of an option with more than one long one (typed_spellings() reads them)
     st().long_aliases = opts
         .iter()
@@ -429,18 +507,6 @@ fn parse_inner(
         .map(|o| o.names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
         .collect();
     let argv = argv();
-    // emit.neutralize() rewrites such an argument wherever a message quotes it
-    let unsafe_char = |c: char| {
-        let u = c as u32;
-        (u < 0x20 && c != '\t')
-            || (0x7f..0xa0).contains(&u)
-            || matches!(u, 0x2028 | 0x2029 | 0x200e | 0x200f)
-            || (0x202a..0x202f).contains(&u)
-            || (0x2066..0x206a).contains(&u)
-    };
-    if argv.iter().any(|a| a.chars().any(unsafe_char)) {
-        not_ported(tool, "an argument with a control character or line break");
-    }
     let json_mode = !TRYING.get() && argv.iter().any(|a| a == "--json" || a == "--json-brief");
     let mut vals: HashMap<&'static str, Val> =
         opts.iter().map(|o| (o.dest, o.default.clone())).collect();
@@ -507,7 +573,7 @@ fn parse_inner(
                 _ => pos_name.to_uppercase(),
             };
             print!("{}", crate::usage::help(tool, opts, &files, required));
-            std::process::exit(0);
+            crate::state::leave();
         }
         let (name, explicit) = match a.split_once('=') {
             Some((n, v)) => (n.to_string(), Some(v.to_string())),
@@ -602,15 +668,32 @@ fn parse_inner(
                 i += 1;
                 match argv.get(i) {
                     Some(v) if !looks_optional(v) => v.clone(),
-                    _ => usage_error(
-                        tool,
-                        &format!("argument {}: expected one argument", display(o)),
-                    ),
+                    _ => {
+                        let least = match o.ty {
+                            Ty::Several => "at least one",
+                            _ => "one",
+                        };
+                        let what = display(o);
+                        usage_error(tool, &format!("argument {what}: expected {least} argument"))
+                    }
                 }
             }
         };
+        let alone = a.contains('=');
         let v = convert(tool, o, &raw, json_mode);
         let v = match (o.ty, v, vals.remove(o.dest)) {
+            (Ty::Several, Val::Str(s), had) => {
+                let mut l = match had {
+                    Some(Val::List(l)) => l,
+                    _ => vec![],
+                };
+                l.push(s);
+                while let Some(v) = argv.get(i + 1).filter(|v| !alone && !looks_optional(v)) {
+                    l.push(v.clone());
+                    i += 1;
+                }
+                Val::List(l)
+            }
             (Ty::Append, Val::Str(s), Some(Val::List(mut l))) => {
                 l.push(s);
                 Val::List(l)
@@ -747,9 +830,6 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
             );
         }
     }
-    if p.str("plan").is_some() {
-        not_ported(tool, "--plan");
-    }
     {
         let mut s = st();
         s.dry_run = p.flag("dry_run");
@@ -759,6 +839,7 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
         s.fast = p.flag("fast");
         s.overwrite = p.flag("overwrite");
     }
+    crate::planfile::begin(p);
     if let Some(t) = p.float("timeout") {
         if !(0.0..=crate::state::MAX_TIMEOUT).contains(&t) {
             die_with(
@@ -876,6 +957,7 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
             );
         }
     }
+    crate::gpu::begin(p, opts);
     if st().fast
         && let Some(pr) = p.str("preset")
         && X264_PRESETS.contains(&pr.as_str())
@@ -884,10 +966,6 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
     }
     let codec = p.str("codec");
     st().codec = codec.clone();
-    st().no_hw = p.flag("no_hw");
-    if p.flag("hw") {
-        not_ported(tool, "--hw");
-    }
     if let Some(q) = p.int("quality") {
         let top = if codec.as_deref() == Some("av1") {
             63

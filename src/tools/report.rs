@@ -5,17 +5,9 @@
 //! the social pack table render.py --template all writes. tests/compare.py runs both on the same
 //! inputs.
 //!
-//! The sibling tools run as the ported binaries beside this one (look, check); loudness.py
-//! --measure-only, which is not ported as a tool, is measured here the way that child measures and
-//! answers (its loudnorm pass, its silent and too-short answers, the last line it says).
-//!
-//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
-//! runner::refuse_env.
+//! The sheets, the loudness and the checks are read by those tools themselves, run as children.
 
-use crate::analysis::{
-    guard_sidecar, loudnorm_pass, own_length, py_splitlines, py_strip, read_text_or_die,
-    write_sidecar,
-};
+use crate::analysis::{guard_sidecar, py_splitlines, py_strip, read_text_or_die, write_sidecar};
 use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_opts};
 use crate::base64;
 use crate::decision::truthy;
@@ -26,10 +18,7 @@ use crate::py::{
     html_escape, path_name, path_stem, path_with_name, path_with_suffix, py_divmod, py_str,
 };
 use crate::round_to;
-use crate::runner::{
-    abspath, child_args, classify_ffmpeg_failure, file_arg, make_temp_dir, remove_temp_dir,
-    run_tool,
-};
+use crate::runner::{abspath, child_args, file_arg, make_temp_dir, remove_temp_dir, run_tool};
 use crate::state::{DieOpts, die, die_hint, die_with, info, record_skip, st, warn};
 use serde_json::{Map, Value, json};
 
@@ -186,78 +175,13 @@ fn sheet_b64(path: &str) -> (Option<String>, Why) {
     }
 }
 
-/// What loudness.py PATH --measure-only answers: (exit code, its stdout document, the last line
-/// it says on stderr). Measured here as that child measures (its first audio track through
-/// loudnorm at -14 LUFS / -1 dBTP / 11 LU), without listing the pass in this run's commands.
-fn loudness_child(path: &str) -> (i32, Value, String) {
-    let (out, found) = loudnorm_pass(path, -14.0, -1.0, 11.0, false);
-    let Some(data) = found.filter(|_| out.code == 0) else {
-        // die(f"loudness measurement failed:\n{tail}", kind="ffmpeg", hint=...): its last line
-        let tail: String = {
-            let t = py_strip(&out.stderr);
-            let chars: Vec<char> = t.chars().collect();
-            chars[chars.len().saturating_sub(1500)..].iter().collect()
-        };
-        let mut said = format!("error: loudness measurement failed:\n{tail}");
-        if let Some((_, hint, _)) = classify_ffmpeg_failure(&out.stderr) {
-            said = format!("{said}\nhint: {hint}");
-        }
-        let last = py_splitlines(py_strip(&said))
-            .last()
-            .map(|s| s.to_string())
-            .unwrap_or_default();
-        return (1, Value::Null, last);
-    };
-    let bad = |v: &Value| v.is_null() || ["-inf", "inf", "nan"].contains(&v.as_str().unwrap_or(""));
-    for k in [
-        "input_i",
-        "input_tp",
-        "input_lra",
-        "input_thresh",
-        "target_offset",
-    ] {
-        if bad(&data[k]) {
-            let length = own_length(&probe(path, Role::Input)["audio"]);
-            let too_short = !bad(&data["input_tp"]) && length.is_some_and(|l| 0.0 < l && l < 0.4);
-            if too_short {
-                return (
-                    0,
-                    json!({"silent": false, "too_short": true, "input_i": null, "input_tp": data["input_tp"]}),
-                    format!(
-                        "audio is shorter than one 400 ms loudness block: no integrated loudness (true peak {} dBTP)",
-                        py_str(&data["input_tp"])
-                    ),
-                );
-            }
-            return (
-                0,
-                json!({"silent": true, "input_i": "-inf"}),
-                "audio is silent (integrated loudness -inf); nothing to normalise".into(),
-            );
-        }
-    }
-    let f = |k: &str| {
-        data[k]
-            .as_str()
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .unwrap_or(0.0)
-    };
-    (
-        0,
-        json!({"input_i": data["input_i"], "input_tp": data["input_tp"], "input_lra": data["input_lra"],
-               "input_thresh": data["input_thresh"], "target_offset": data["target_offset"]}),
-        format!(
-            "measured: {:.1} LUFS, TP {:.1} dBTP, LRA {:.1} LU",
-            f("input_i"),
-            f("input_tp"),
-            f("input_lra")
-        ),
-    )
-}
-
 /// loudness(path): lufs/tp/lra rounded to 0.1, or why there is no measurement.
 fn loudness(path: &str) -> (Option<[f64; 3]>, Why) {
-    let (code, d, last) = loudness_child(path);
+    // without --json it prints the numbers themselves
+    let mut args = vec![file_arg(path), "--measure-only".into()];
+    args.extend(child_args());
+    let (code, stdout, stderr) = run_tool("loudness", &args);
+    let d = parse_doc(&stdout);
     let num = |v: &Value| -> Option<f64> {
         match v {
             Value::String(s) => crate::state::parse_py_float(s),
@@ -274,7 +198,7 @@ fn loudness(path: &str) -> (Option<[f64; 3]>, Why) {
     match got {
         Some(v) => (Some(v), vec![]),
         None => {
-            let mut why = child_failure(code, &last, &d);
+            let mut why = child_failure(code, &stderr, &d);
             why_set(&mut why, "reason", json!("loudness_not_measured"));
             (None, why)
         }
@@ -631,7 +555,6 @@ fn section(verification: &mut Vec<Value>, step: &str, which: Option<&str>, why: 
 }
 
 pub fn main() {
-    crate::runner::refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, false, &[]);
     apply_common(TOOL, &opts, &mut a);

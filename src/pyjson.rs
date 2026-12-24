@@ -1,17 +1,9 @@
 //! JSON the way Python's json module reads and writes it, for the files render reads itself: the
 //! decoder's own messages with their line, column and character, runner.parse_json()'s limits (a
-//! nesting of 64), json.dumps(sort_keys=True), and an OSError's text. What serde_json's Value cannot
-//! hold (NaN, Infinity, a whole number past 64 bits, half a surrogate pair) is refused by the caller.
+//! nesting of 64), json.dumps(sort_keys=True), and an OSError's text. An error is the text to show.
 
 use crate::py::repr;
 use serde_json::{Map, Number, Value};
-
-pub enum JsonError {
-    /// the ValueError's text
-    Value(String),
-    /// valid for Python, not for this port
-    NotPorted(&'static str),
-}
 
 const MAX_DEPTH: usize = 64;
 
@@ -24,18 +16,18 @@ struct Scan<'a> {
 /// StopIteration(at) ("Expecting value"), or an error already made.
 enum Stop {
     At(usize),
-    Err(JsonError),
+    Err(String),
 }
 
 impl Scan<'_> {
-    fn err(&self, msg: &str, pos: usize) -> JsonError {
+    fn err(&self, msg: &str, pos: usize) -> String {
         let before = &self.c[..pos.min(self.c.len())];
         let line = before.iter().filter(|c| **c == '\n').count() + 1;
         let col = match before.iter().rposition(|c| *c == '\n') {
             Some(i) => pos - i,
             None => pos + 1,
         };
-        JsonError::Value(format!("{msg}: line {line} column {col} (char {pos})"))
+        format!("{msg}: line {line} column {col} (char {pos})")
     }
 
     fn fail<T>(&self, msg: &str, pos: usize) -> Result<T, Stop> {
@@ -66,6 +58,9 @@ impl Scan<'_> {
         let begin = at - 1;
         let len = self.c.len();
         let mut out = String::new();
+        // half of a surrogate pair is no character: what is said of the string shows it as it is written
+        let mut half: Option<u32> = None;
+        let mut shown = String::new();
         let mut i = at;
         loop {
             let Some(&c) = self.c.get(i) else {
@@ -73,7 +68,14 @@ impl Scan<'_> {
             };
             i += 1;
             match c {
-                '"' => return Ok((out, i)),
+                '"' => {
+                    let Some(u) = half else {
+                        return Ok((out, i));
+                    };
+                    return Err(Stop::Err(format!(
+                        "the string \"{shown}\" holds \\u{u:04x}, half of a UTF-16 surrogate pair with no other half: it is no character, so no file can hold it -- write the character itself, or both halves of its \\u escape"
+                    )));
+                }
                 c if (c as u32) < 0x20 => {
                     return self.fail("Invalid control character at", i - 1);
                 }
@@ -118,9 +120,8 @@ impl Scan<'_> {
                     match char::from_u32(u) {
                         Some(ch) => out.push(ch),
                         None => {
-                            return Err(Stop::Err(JsonError::NotPorted(
-                                "a JSON string holding half of a surrogate pair",
-                            )));
+                            half = half.or(Some(u));
+                            shown = format!("{}\\u{u:04x}", ascii(&out));
                         }
                     }
                 }
@@ -169,28 +170,30 @@ impl Scan<'_> {
         if float {
             return match text.parse::<f64>().ok().and_then(Number::from_f64) {
                 Some(n) => Ok((Value::Number(n), i)),
-                None => Err(Stop::Err(JsonError::NotPorted(
-                    "a JSON number past the range of a double",
-                ))),
+                None => self.fail(
+                    &format!("the number {text} is past what a computer counts"),
+                    start,
+                ),
             };
         }
         if let Ok(n) = text.parse::<i64>() {
             return Ok((n.into(), i));
         }
-        match text.parse::<u64>() {
-            Ok(n) => Ok((n.into(), i)),
-            Err(_) => Err(Stop::Err(JsonError::NotPorted(
-                "a JSON whole number past 64 bits",
-            ))),
+        // past 64 bits, about as much as it says: no option takes one, and the tool says so
+        let about = || Number::from_f64(text.parse::<f64>().ok()?);
+        let whole = text.parse::<u64>().ok().map(Number::from);
+        match whole.or_else(about) {
+            Some(n) => Ok((Value::Number(n), i)),
+            None => self.fail("a number past what a computer counts", start),
         }
     }
 
     fn value(&self, at: usize, depth: usize) -> Result<(Value, usize), Stop> {
         if depth > 900 {
             // json's own recursion limit, reported with the depth rule's words
-            return Err(Stop::Err(JsonError::Value(format!(
+            return Err(Stop::Err(format!(
                 "nested more than {MAX_DEPTH} levels deep"
-            ))));
+            )));
         }
         let word = |w: &str| {
             w.chars()
@@ -248,15 +251,9 @@ impl Scan<'_> {
             Some('N') if self.gaps && word("NaN") => Ok((Value::Null, at + 3)),
             Some('I') if self.gaps && word("Infinity") => Ok((Value::Null, at + 8)),
             Some('-') if self.gaps && word("-Infinity") => Ok((Value::Null, at + 9)),
-            Some('N') if word("NaN") => {
-                Err(Stop::Err(JsonError::NotPorted("NaN in a JSON document")))
-            }
-            Some('I') if word("Infinity") => Err(Stop::Err(JsonError::NotPorted(
-                "Infinity in a JSON document",
-            ))),
-            Some('-') if word("-Infinity") => Err(Stop::Err(JsonError::NotPorted(
-                "Infinity in a JSON document",
-            ))),
+            Some('N') if word("NaN") => self.fail("NaN is no JSON value", at),
+            Some('I') if word("Infinity") => self.fail("Infinity is no JSON value", at),
+            Some('-') if word("-Infinity") => self.fail("-Infinity is no JSON value", at),
             Some(_) => self.number(at),
         }
     }
@@ -271,17 +268,17 @@ fn depth(v: &Value) -> usize {
 }
 
 /// runner.parse_json(text)
-pub fn parse_json(text: &str) -> Result<Value, JsonError> {
+pub fn parse_json(text: &str) -> Result<Value, String> {
     parse(text, false)
 }
 
 /// What a program wrote, a speech engine for one: Python puts NaN and Infinity where it has no number,
 /// and they are read as null.
-pub fn parse_written(text: &str) -> Result<Value, JsonError> {
+pub fn parse_written(text: &str) -> Result<Value, String> {
     parse(text, true)
 }
 
-fn parse(text: &str, gaps: bool) -> Result<Value, JsonError> {
+fn parse(text: &str, gaps: bool) -> Result<Value, String> {
     let c: Vec<char> = text.trim_start_matches('\u{feff}').chars().collect();
     let s = Scan { c: &c, gaps };
     let start = s.ws(0);
@@ -295,9 +292,7 @@ fn parse(text: &str, gaps: bool) -> Result<Value, JsonError> {
         return Err(s.err("Extra data", end));
     }
     if depth(&v) > MAX_DEPTH {
-        return Err(JsonError::Value(format!(
-            "nested more than {MAX_DEPTH} levels deep"
-        )));
+        return Err(format!("nested more than {MAX_DEPTH} levels deep"));
     }
     Ok(v)
 }
@@ -319,22 +314,65 @@ pub fn os_call_error(e: &std::io::Error, path: &str) -> String {
 }
 
 /// runner.read_json(path): Err with the OSError's or ValueError's text.
-pub fn read_json(path: &str) -> Result<Value, JsonError> {
+pub fn read_json(path: &str) -> Result<Value, String> {
     crate::bounds::refuse_input_outside(path);
-    let bytes = std::fs::read(path).map_err(|e| JsonError::Value(os_error(&e, path)))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| JsonError::NotPorted("a JSON file that is not UTF-8"))?;
+    let bytes = std::fs::read(path).map_err(|e| os_error(&e, path))?;
+    let text = utf8(bytes)?;
     // open(..., "r"): universal newlines
-    parse_json(&text.replace("\r\n", "\n").replace('\r', "\n"))
+    let doc = parse_json(&text.replace("\r\n", "\n").replace('\r', "\n"))?;
+    crate::planfile::reads(path);
+    Ok(doc)
+}
+
+/// A file's bytes as text, or the UnicodeDecodeError's words.
+pub fn utf8(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|e| {
+        let err = e.utf8_error();
+        let at = err.valid_up_to();
+        let first = e.as_bytes()[at];
+        let left = e.as_bytes().len() - at;
+        let why = match err.error_len() {
+            None => "unexpected end of data",
+            Some(_) if !(0xc2..=0xf4).contains(&first) => "invalid start byte",
+            Some(_) => "invalid continuation byte",
+        };
+        match err.error_len().unwrap_or(left) {
+            0 | 1 => {
+                format!("'utf-8' codec can't decode byte 0x{first:02x} in position {at}: {why}")
+            }
+            n => format!(
+                "'utf-8' codec can't decode bytes in position {at}-{}: {why}",
+                at + n - 1
+            ),
+        }
+    })
+}
+
+/// A text as Python's `backslashreplace` writes it in ASCII, its first 60 characters.
+fn ascii(text: &str) -> String {
+    let one = |c: char| match c as u32 {
+        0..=0x7f => c.to_string(),
+        u @ ..=0xff => format!("\\x{u:02x}"),
+        u @ ..=0xffff => format!("\\u{u:04x}"),
+        u => format!("\\U{u:08x}"),
+    };
+    text.chars().take(60).map(one).collect()
+}
+
+/// read_json() for a file the caller names: why it cannot be used is a sentence that goes on from its name.
+pub fn read_json_said(path: &str) -> Result<Value, String> {
+    if let Err(e) = std::fs::File::open(path) {
+        return Err(format!("cannot be read: {}", crate::os::strerror(&e)));
+    }
+    read_json(path).map_err(|e| match e.starts_with("nested") {
+        true => e,
+        false => format!("is not valid JSON: {e}"),
+    })
 }
 
 /// read_json() where the caller takes any failure as "no document" (OSError, ValueError).
-pub fn read_json_soft(tool: &str, path: &str) -> Option<Value> {
-    match read_json(path) {
-        Ok(v) => Some(v),
-        Err(JsonError::Value(_)) => None,
-        Err(JsonError::NotPorted(what)) => crate::state::not_ported(tool, what),
-    }
+pub fn read_json_soft(path: &str) -> Option<Value> {
+    read_json(path).ok()
 }
 
 fn sorted(v: &Value) -> Value {
@@ -379,8 +417,7 @@ mod tests {
     use super::*;
     fn msg(t: &str) -> String {
         match parse_json(t) {
-            Err(JsonError::Value(m)) => m,
-            Err(JsonError::NotPorted(m)) => format!("NOT PORTED {m}"),
+            Err(m) => m,
             Ok(v) => format!("OK {v}"),
         }
     }

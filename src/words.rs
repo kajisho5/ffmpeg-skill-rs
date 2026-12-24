@@ -6,9 +6,9 @@ use crate::analysis::{decode_pcm_mono_at, read_text_or_die};
 use crate::captions::{py_float, pystrip};
 use crate::chars::{casefold, category};
 use crate::py::{py_str, repr};
-use crate::pyjson::{JsonError, parse_written};
+use crate::pyjson::parse_written;
 use crate::round_to;
-use crate::state::{die, not_ported, parse_py_int};
+use crate::state::{die, parse_py_int};
 use serde_json::{Map, Value, json};
 use unicode_normalization::UnicodeNormalization;
 
@@ -151,11 +151,8 @@ fn punctuation(c: char) -> bool {
 
 /// The JSON of a transcript the caller names with `flag`.
 pub fn read(path: &str, flag: &str) -> Value {
-    match parse_written(&read_text_or_die(path, flag)) {
-        Ok(v) => v,
-        Err(JsonError::Value(e)) => die(format!("{flag} {path}: not readable JSON ({e})")),
-        Err(JsonError::NotPorted(what)) => not_ported("a transcript", what),
-    }
+    parse_written(&read_text_or_die(path, flag))
+        .unwrap_or_else(|e| die(format!("{flag} {path}: not readable JSON ({e})")))
 }
 
 // ---- filler words -----------------------------------------------------------------------------
@@ -403,7 +400,8 @@ fn onset(path: &str, t: f64, search: f64, floor: f64) -> Result<f64, String> {
         let power = b.iter().map(|x| x * x).sum::<f64>() / ONSET_BLOCK as f64;
         10.0 * power.max(1e-9).log10()
     };
-    let levels: Vec<f64> = samples.chunks_exact(ONSET_BLOCK).map(level).collect();
+    let blocks = samples.as_chunks::<ONSET_BLOCK>().0.iter();
+    let levels: Vec<f64> = blocks.map(|b| level(b)).collect();
     if levels.len() < 8 {
         return Err("the window holds less than 40 ms of sound".into());
     }

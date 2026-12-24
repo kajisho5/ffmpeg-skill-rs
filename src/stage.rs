@@ -9,7 +9,7 @@
 use crate::decision::truthy;
 use crate::probe::Role;
 use crate::runner::{abspath, dirname, run_tool};
-use crate::state::{DieOpts, die_with, info, not_ported, remove_temp_dirs, st};
+use crate::state::{DieOpts, die_with, info, st};
 use serde_json::{Map, Value, json};
 
 /// Fields of a result, in their order.
@@ -93,8 +93,8 @@ fn picture_map(cmd: &[String]) -> Option<usize> {
 fn graph_command(cmd: Vec<String>, spec: &Map<String, Value>) -> Vec<String> {
     let vmap = picture_map(&cmd).filter(|_| !cmd.iter().any(|a| a == "-filter_complex"));
     let Some(vmap) = vmap else {
-        crate::state::py_crash(
-            "RuntimeError: one-pass render: the export's command has a graph of its own or no picture map",
+        crate::state::defect(
+            "the one-pass render: the export's command has a graph of its own, or no picture",
         )
     };
     let own = at(&cmd, "-vf").map(|i| cmd[i + 1].clone());
@@ -153,13 +153,12 @@ pub fn stage_command(mut cmd: Vec<String>) -> Vec<String> {
             json!({"status": "recipe", "command": cmd, "notes": s.notes, "diagnostics": {
                 "warnings": s.warnings, "fallbacks": s.fallbacks, "skipped": s.skipped}})
         };
-        for (k, v) in st().recipe_extra.clone() {
+        let extra = st().recipe_extra.clone();
+        for (k, v) in extra {
             doc[k] = v;
         }
         println!("{}", crate::compact(&doc));
-        remove_temp_dirs();
-        crate::runner::release_locks();
-        std::process::exit(0);
+        crate::state::leave();
     }
     if text(&spec, "graph").is_some() {
         cmd = graph_command(cmd, &spec);
@@ -197,54 +196,44 @@ pub fn py_text(value: &Value) -> String {
     }
 }
 
-/// A child that met a mode this port does not have: the run is refused the same way, exit 2.
-pub fn refuse_unported_child(tool: &str, name: &str, code: i32, stderr: &str) {
-    if let Some(what) = unported_child(name, code, stderr) {
-        not_ported(tool, &what);
+/// shlex.split(): the words of a command line, None when a quote or an escape is still open at its end.
+pub fn shell_words(line: &str) -> Option<Vec<String>> {
+    let mut words = vec![];
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            (None, '\\') => word.get_or_insert_default().push(it.next()?),
+            (Some('"'), '\\') => {
+                // within double quotes it stands for itself unless it is in front of one of the two
+                let after = *it.peek()?;
+                let escapes = matches!(after, '"' | '\\');
+                word.get_or_insert_default()
+                    .push(if escapes { after } else { c });
+                if escapes {
+                    it.next();
+                }
+            }
+            (None, c) if c.is_ascii_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
     }
-}
-
-/// What a child that exited 2 said this port does not have, None when it said nothing of the kind.
-pub fn unported_child(name: &str, code: i32, stderr: &str) -> Option<String> {
-    if code != 2 {
-        return None;
-    }
-    let what = stderr
-        .lines()
-        .find_map(|l| l.strip_suffix(" is not ported to Rust yet"))?;
-    let what = what.split_once(": error: ").map_or(what, |(_, w)| w);
-    let what = what.strip_prefix(&format!("{name}: ")).unwrap_or(what);
-    Some(format!("{name}: {what}"))
+    words.extend(word);
+    quote.is_none().then_some(words)
 }
 
 fn command_complete(line: &str) -> bool {
-    // shlex.split(): a quote or an escape still open at the end is a ValueError
     let body = line
         .strip_prefix("$ ")
         .or_else(|| line.strip_prefix("[dry-run] $ "))
         .unwrap_or(line);
-    let mut quote: Option<char> = None;
-    let mut it = body.chars();
-    while let Some(c) = it.next() {
-        match quote {
-            Some('\'') => {
-                if c == '\'' {
-                    quote = None;
-                }
-            }
-            Some(_) => match c {
-                '"' => quote = None,
-                '\\' if it.next().is_none() => return false,
-                _ => {}
-            },
-            None => match c {
-                '\'' | '"' => quote = Some(c),
-                '\\' if it.next().is_none() => return false,
-                _ => {}
-            },
-        }
-    }
-    quote.is_none()
+    shell_words(body).is_some()
 }
 
 /// str.splitlines(keepends=True)
@@ -317,6 +306,7 @@ pub fn absorb_stage(stage: &str, doc: &Value) -> (Option<String>, Option<Value>)
         e
     };
     let mut s = st();
+    s.gpu.absorb(stage, doc);
     for bucket in ["warnings", "fallbacks", "skipped"] {
         for entry in doc["diagnostics"][bucket].as_array().into_iter().flatten() {
             if !entry.is_object() {
@@ -334,7 +324,10 @@ pub fn absorb_stage(stage: &str, doc: &Value) -> (Option<String>, Option<Value>)
         }
     }
     for n in doc["notes"].as_array().into_iter().flatten() {
-        let Some(n) = n.as_str() else { continue };
+        let own = |n: &&str| !crate::gpu::is_of_chip(doc, n);
+        let Some(n) = n.as_str().filter(own) else {
+            continue;
+        };
         let tagged = if n.starts_with(&format!("{stage}: ")) {
             n.to_string()
         } else {
@@ -375,13 +368,7 @@ pub fn absorb_stage(stage: &str, doc: &Value) -> (Option<String>, Option<Value>)
 
 /// render.run_check(): the check tool on `output`, its own document, or a failure document in its
 /// shape when it printed none.
-pub fn run_check(
-    tool: &str,
-    output: &str,
-    platform: &Value,
-    content: bool,
-    more: &[String],
-) -> Value {
+pub fn run_check(output: &str, platform: &Value, content: bool, more: &[String]) -> Value {
     let mut args = vec![output.to_string()];
     if truthy(platform) {
         args.extend(["--platform".into(), py_text(platform)]);
@@ -393,7 +380,6 @@ pub fn run_check(
     args.push("--json".into());
     args.extend(crate::runner::child_args());
     let (code, stdout, stderr) = crate::runner::run_tool("check", &args);
-    refuse_unported_child(tool, "check", code, &stderr);
     if let Ok(doc @ Value::Object(_)) = serde_json::from_str::<Value>(&stdout) {
         return doc;
     }
@@ -478,7 +464,7 @@ pub fn chars(s: &str, n: usize) -> String {
 }
 
 /// refuse_missing_components_first(): this same command as a dry run, so a filter or an encoder
-/// the build lacks (or a mode a port refuses) is met before anything is encoded.
+/// the build lacks is met before anything is encoded.
 pub fn dry_run_first(tool: &str, what: &str) {
     if st().dry_run {
         return;
@@ -489,8 +475,7 @@ pub fn dry_run_first(tool: &str, what: &str) {
     let mut argv: Vec<String> = crate::args::argv();
     let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
     argv.splice(at..at, ["--dry-run".to_string(), "--json".into()]);
-    let (code, stdout, stderr) = run_tool(tool, &argv);
-    refuse_unported_child(tool, tool, code, &stderr);
+    let (code, stdout, _) = run_tool(tool, &argv);
     if code == 0 {
         return;
     }
@@ -528,18 +513,26 @@ pub fn dry_run_first(tool: &str, what: &str) {
 
 /// waveform._child(): one of the other tools run on this run's own files. What it ran joins this
 /// result, and its failure is this run's, with its own kind, exit code, reason and hint.
-pub fn finish_with(tool: &str, name: &str, mut argv: Vec<String>) {
-    if st().no_hw {
-        argv.push("--no-hw".into());
+pub fn finish_with(name: &str, mut argv: Vec<String>) {
+    let asked = {
+        let s = st();
+        (s.gpu.source == Some("flag")).then_some(s.gpu.on)
+    };
+    if let Some(on) = asked {
+        argv.push(if on { "--hw" } else { "--no-hw" }.into());
     }
     argv.extend(crate::runner::child_args());
     info(&format!("→ {name} {}", argv.join(" ")));
     argv.push("--json".into());
     let (code, stdout, stderr) = run_tool(name, &argv);
-    refuse_unported_child(tool, name, code, &stderr);
     let doc = doc_of(&stdout);
     let ran = doc["commands"].as_array().into_iter().flatten();
-    st().commands.extend(ran.map(py_text));
+    let ran: Vec<String> = ran.map(py_text).collect();
+    {
+        let mut s = st();
+        s.commands.extend(ran);
+        s.gpu.absorb(name, &doc);
+    }
     if code == 0 {
         return;
     }

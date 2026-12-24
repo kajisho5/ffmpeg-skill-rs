@@ -13,8 +13,7 @@
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
 //! Not ported yet (refused, exit 2): the pacing profiles (--profile, --protect-ranges,
-//! --extract-profile, --references); --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
+//! --extract-profile, --references).
 
 use crate::analysis::{
     PROBED_AUDIO, display_size, guard_sidecar, input_length, probe_soft, run_analysis, sound_clock,
@@ -34,10 +33,10 @@ use crate::probe::{Role, probe};
 use crate::py::{g, repr};
 use crate::round_to;
 use crate::runner::{
-    check_existing_output, check_output_path, make_temp_dir, refuse_env, refuse_output_is_input,
+    check_existing_output, check_output_path, make_temp_dir, refuse_output_is_input,
     refuse_unwritten_output, remove_temp_dir, require_tool, same_file,
 };
-use crate::state::{die, info, not_ported, parse_py_float, refuse, st, warn};
+use crate::state::{die, info, parse_py_float, refuse, st, warn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -207,7 +206,7 @@ fn options() -> Vec<Opt> {
             "",
             Val::Bool(false),
         ),
-        opt(&["--references"], "references", Ty::Append, "", Val::None),
+        opt(&["--references"], "references", Ty::Several, "", Val::None),
     ];
     o.extend(common(18));
     o
@@ -598,13 +597,7 @@ fn no_silence_hint(input: &str, meta: &Value, threshold: f64, min_silence: f64) 
     for line in crate::analysis::py_splitlines(&found.stdout) {
         if line.contains("Peak_level=") {
             let part = line.split('=').nth(1).unwrap_or("");
-            match parse_py_float(part.trim()) {
-                Some(v) => peaks.push(v),
-                None => crate::state::py_crash(&format!(
-                    "ValueError: could not convert string to float: {}",
-                    repr(part)
-                )),
-            }
+            peaks.extend(parse_py_float(part.trim()));
         }
     }
     let rate = meta["audio"]["sample_rate"]
@@ -612,13 +605,6 @@ fn no_silence_hint(input: &str, meta: &Value, threshold: f64, min_silence: f64) 
         .filter(|r| *r != 0.0)
         .unwrap_or(48000.0);
     let x = min_silence * rate / 1024.0;
-    if !x.is_finite() {
-        crate::state::py_crash(if x.is_nan() {
-            "ValueError: cannot convert float NaN to integer"
-        } else {
-            "OverflowError: cannot convert float infinity to integer"
-        });
-    }
     let k = (x.ceil() as i64).max(1) as usize;
     let mut quiet = INF;
     let mut any = false;
@@ -704,7 +690,6 @@ fn arg_str(a: &Parsed, k: &str) -> Option<String> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &[]);
     a.vals.insert("crf", Val::Int(18));
@@ -758,10 +743,7 @@ pub fn main() {
         );
     }
     if pacing {
-        not_ported(
-            TOOL,
-            "--profile/--protect-ranges/--extract-profile/--references",
-        );
+        return crate::pacing_cut::cut(&a);
     }
     let timemap = timemap.filter(|s| !s.is_empty());
     let edl = edl.filter(|s| !s.is_empty());

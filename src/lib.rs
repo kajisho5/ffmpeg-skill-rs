@@ -4,8 +4,10 @@
 //! line (`args`), probe (`probe`), running ffmpeg (`runner`), the encoder decisions (`decision`)
 //! and the result document (`emit`).
 
-use serde_json::{Map, Value};
-use std::process::{Command, exit};
+// what the head of a match or an if-let holds is held to the end of its body: read it before
+#![warn(clippy::significant_drop_in_scrutinee)]
+
+use serde_json::Value;
 
 pub mod alpha;
 pub mod analysis;
@@ -30,6 +32,7 @@ pub mod emoji;
 pub mod eq;
 pub mod fitting;
 pub mod fonts;
+pub mod gpu;
 pub mod heard;
 pub mod helps;
 pub mod layers;
@@ -39,6 +42,9 @@ pub mod lock;
 pub mod longfilter;
 pub mod mixing;
 pub mod os;
+pub mod pacing;
+pub mod pacing_cut;
+pub mod planfile;
 pub mod planrun;
 pub mod platforms;
 pub mod probe;
@@ -46,8 +52,11 @@ pub mod project;
 pub mod projectdiff;
 pub mod py;
 pub mod pyjson;
+pub mod record;
 pub mod runner;
 pub mod see;
+pub mod sha256;
+pub mod shared;
 pub mod signals;
 pub mod smart;
 pub mod stage;
@@ -61,79 +70,6 @@ pub mod tools;
 pub mod usage;
 pub mod words;
 pub mod xcorr;
-
-/// A refusal or failure, as ffmpeg-skill's die()/refuse() report it: "error: ..." and "hint: ..."
-/// on stderr, and under --json the failed document on stdout. Exit code 1.
-pub struct Failure<'a> {
-    pub kind: &'a str,
-    pub message: String,
-    pub hint: Option<String>,
-    pub reason: Option<&'a str>,
-    pub details: Option<Map<String, Value>>,
-}
-
-impl Failure<'_> {
-    pub fn exit(self, as_json: bool) -> ! {
-        state::st().json = as_json;
-        state::die_with(
-            self.kind,
-            self.message,
-            state::DieOpts {
-                hint: self.hint,
-                reason: self.reason.map(str::to_string),
-                details: self.details.map(Value::Object),
-                ..Default::default()
-            },
-        )
-    }
-}
-
-pub fn fail(kind: &str, message: impl Into<String>) -> Failure<'_> {
-    Failure {
-        kind,
-        message: message.into(),
-        hint: None,
-        reason: None,
-        details: None,
-    }
-}
-
-/// A call probe's parser cannot read: exit 2, the usage and the message on stderr, and under
-/// --json the failure document.
-pub fn usage(tool: &str, usage_line: &str, msg: &str) -> ! {
-    let argv = args::argv();
-    // a corrected line is offered when it names only options of this tool, each with its value
-    let parses = |words: &[String]| {
-        words
-            .iter()
-            .filter(|w| w.starts_with("--"))
-            .all(|w| helps::options(tool).contains(&w.split('=').next().unwrap_or("")))
-    };
-    let taught = if msg.ends_with("is not ported to Rust yet") {
-        String::new()
-    } else {
-        teach::teach(tool, &argv, msg, &parses)
-    };
-    if !msg.ends_with("is not ported to Rust yet") {
-        let hint = Some(taught.trim().to_string()).filter(|h| !h.is_empty());
-        state::usage_document(msg, hint);
-    }
-    eprintln!("{usage_line}");
-    eprintln!("{tool}: error: {msg}{taught}");
-    exit(2)
-}
-
-/// Run a child to the end: (succeeded, stdout, stderr), both decoded as UTF-8 with replacement.
-pub fn run(cmd: &[&str]) -> (bool, String, String) {
-    match Command::new(cmd[0]).args(&cmd[1..]).output() {
-        Ok(out) => (
-            out.status.success(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ),
-        Err(e) => fail("missing_tool", format!("{}: {e}", cmd[0])).exit(false),
-    }
-}
 
 /// A float as Python's str() writes it: 30.0 not 30, 29.97, 1e-07.
 pub fn py_float(f: f64) -> String {

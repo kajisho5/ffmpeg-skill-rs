@@ -326,7 +326,8 @@ impl Server {
         }
         let first = first.join().unwrap_or_default();
         let code = loop {
-            match held(&job.child).as_mut().map(Child::try_wait) {
+            let ended = held(&job.child).as_mut().map(Child::try_wait);
+            match ended {
                 Some(Ok(Some(s))) => break ffskill::os::exit_code(s),
                 Some(Ok(None)) => {}
                 _ => break 1,

@@ -18,8 +18,8 @@ pub use crate::os::{
 };
 use crate::py::{cmdline, g, repr, round_int};
 use crate::state::{
-    DieOpts, PROBE_TIMEOUT, die, die_with, info, not_ported, note, record_fallback, record_quietly,
-    refuse, st, warn,
+    DieOpts, PROBE_TIMEOUT, die, die_with, info, note, record_fallback, record_quietly, refuse, st,
+    warn,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -70,7 +70,8 @@ pub fn probe_limit() -> f64 {
 
 /// (major, minor) of the build on PATH from `ffprobe -version`, (0, 0) when unreadable; read once.
 pub fn ffmpeg_version() -> (i64, i64) {
-    if let Some((v, _)) = st().ffmpeg_version {
+    let known = st().ffmpeg_version;
+    if let Some((v, _)) = known {
         return v;
     }
     let mut found = ((0, 0), false);
@@ -237,6 +238,7 @@ fn capture_child(
     };
     let mut child = match Command::new(&cmd[0])
         .args(&cmd[1..])
+        .envs(crate::gpu::child_env())
         .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1024,7 +1026,8 @@ fn read_ff_list(flag: &str) -> HashSet<String> {
 }
 
 pub fn ffmpeg_encoders() -> HashSet<String> {
-    if let Some(e) = st().encoders.clone() {
+    let known = st().encoders.clone();
+    if let Some(e) = known {
         return e;
     }
     let e = read_ff_list("-encoders");
@@ -1038,7 +1041,8 @@ pub fn ffmpeg_decoders() -> HashSet<String> {
 }
 
 pub fn ffmpeg_filters() -> HashSet<String> {
-    if let Some(e) = st().filters.clone() {
+    let known = st().filters.clone();
+    if let Some(e) = known {
         return e;
     }
     let e = read_ff_list("-filters");
@@ -1054,7 +1058,8 @@ const COMMON_OUTPUT_EXT: [&str; 40] = [
 ];
 
 fn muxer_extensions() -> Option<HashSet<String>> {
-    if let Some(m) = st().muxer_exts.clone() {
+    let known = st().muxer_exts.clone();
+    if let Some(m) = known {
         return m;
     }
     let found = (|| {
@@ -1277,8 +1282,9 @@ fn check_output_extension(cmd: &[String]) {
     let ext = ext_of(output);
     if ext.len() > 1 {
         let low = ext.to_lowercase();
-        // a WMA stream copy is the one command let through; these tools encode
-        refuse_unwritten_output(output);
+        if low != ".wma" || !copies_wma_only(cmd) {
+            refuse_unwritten_output(output);
+        }
         if !forced && !COMMON_OUTPUT_EXT.contains(&low.as_str()) {
             let known = muxer_extensions();
             if let Some(k) = known
@@ -1987,6 +1993,31 @@ pub fn classify_ffmpeg_failure(stderr: &str) -> Option<(String, String, Value)> 
     None
 }
 
+/// What ffmpeg says without the places where it names `path`: a file may be called `No space left on
+/// device.mp4`, and that is no reason for anything.
+fn without_path(said: &str, path: &str) -> String {
+    let named = |before: &str| {
+        let bare = before.strip_suffix(['\'', '"']).unwrap_or(before);
+        let word = ["file ", "input ", "output ", "for ", "to "];
+        before.is_empty() || before.ends_with('\n') || word.iter().any(|w| bare.ends_with(w))
+    };
+    let over = |after: &str| {
+        let rest = after.strip_prefix('.');
+        after.starts_with(['\'', '"', ':'])
+            || rest.is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+    };
+    let mut out = String::new();
+    let mut at = 0;
+    for (i, _) in said.match_indices(path) {
+        if named(&said[..i]) && over(&said[i + path.len()..]) {
+            out.push_str(&said[at..i]);
+            out.push_str("<path>");
+            at = i + path.len();
+        }
+    }
+    out + &said[at..]
+}
+
 /// The failure of an ffmpeg command (runner._fail): kind ffmpeg, exit 1, stderr's last 15 lines.
 pub fn fail(cmd: &[String], returncode: i64, stderr: &str, diagnostic: Option<String>) -> ! {
     let lines: Vec<&str> = stderr.trim().lines().collect();
@@ -1995,31 +2026,28 @@ pub fn fail(cmd: &[String], returncode: i64, stderr: &str, diagnostic: Option<St
     if diagnostic.is_none() {
         let mut paths: Vec<String> = inputs_of(cmd);
         paths.push(cmd.last().unwrap().clone());
-        let mut forms = vec![];
         for p in paths {
             for f in [p.clone(), basename(&p)] {
                 if !f.is_empty() && f != "-" && classify_ffmpeg_failure(&f).is_some() {
-                    forms.push(f);
+                    stderr = without_path(&stderr, &f);
                 }
             }
         }
-        if !forms.is_empty() {
-            not_ported(
-                "ffmpeg-skill",
-                "a file name that reads as an ffmpeg failure",
-            );
-        }
     }
     let cls = classify_ffmpeg_failure(diagnostic.as_deref().unwrap_or(&stderr));
-    stderr.clear();
-    let what = &cmd[0];
+    let of_chip = crate::gpu::of_failure(cmd, &stderr);
+    let (encoder, more) = of_chip.unwrap_or_default();
+    let what = format!("{}{encoder}", cmd[0]);
     let head = if returncode == 0 {
         "reported an error despite exit 0".to_string()
     } else {
         format!("failed ({returncode})")
     };
     let mut opts = DieOpts {
-        extra: vec![("ffmpeg_returncode".into(), json!(returncode))],
+        extra: [("ffmpeg_returncode".into(), json!(returncode))]
+            .into_iter()
+            .chain(more)
+            .collect(),
         ..Default::default()
     };
     if let Some((reason, hint, details)) = cls {
@@ -2231,7 +2259,7 @@ fn fold_matrix(cmd: Vec<String>) -> Vec<String> {
 }
 
 /// -aac_coder fast after every AAC encoder from FFmpeg 9.1 on.
-fn pin_aac_coder(cmd: Vec<String>) -> Vec<String> {
+pub fn pin_aac_coder(cmd: Vec<String>) -> Vec<String> {
     if ffmpeg_version() < (9, 1) || cmd.contains(&"-aac_coder".to_string()) {
         return cmd;
     }
@@ -2391,9 +2419,50 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
     run_told(cmd, check, true)
 }
 
+/// The same without a word on stderr.
+pub fn run_ffmpeg_unechoed(cmd: Vec<String>) -> Output {
+    run_told(cmd, true, false)
+}
+
 /// The same for a command that only measures: recorded, not echoed, and its failure returned.
 pub fn run_ffmpeg_quiet(cmd: Vec<String>) -> Output {
     run_told(cmd, false, false)
+}
+
+/// The command that ran in place of the one recorded last, recorded under the output's own name.
+fn named_as_run(cmd: &[String], output: &str) -> String {
+    let mut shown = cmd.to_vec();
+    *shown.last_mut().unwrap() = output.to_string();
+    let line = cmdline(&shown);
+    *st().commands.last_mut().unwrap() = line.clone();
+    line
+}
+
+/// A command run, and once more at an even size where the encoder refused an odd one: what came of it,
+/// and the command that ran.
+fn run_at_an_even_size(cmd: Vec<String>, output: &str) -> (Output, Vec<String>) {
+    let proc = execute(&cmd);
+    if proc.code == 0 {
+        return (proc, cmd);
+    }
+    if let Some(retry) = odd_dimension_retry(&cmd, &proc.stderr) {
+        record_fallback(
+            "source has odd dimensions; scaling to even before encoding (yuv420p needs it)",
+            "odd_dimensions_scaled_even",
+            vec![
+                ("output", json!(output)),
+                ("scale", json!("scale=trunc(iw/2)*2:trunc(ih/2)*2")),
+            ],
+        );
+        named_as_run(&retry, output);
+        return (execute(&retry), retry);
+    }
+    if odd_frame(&proc.stderr) {
+        die(
+            "the source has odd dimensions (width or height not divisible by 2) and this tool's filter graph cannot pad them itself; make them even first, e.g. ffmpeg-skill fit --width/--height, then retry",
+        );
+    }
+    (proc, cmd)
 }
 
 fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
@@ -2441,28 +2510,17 @@ fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
     } else {
         (cmd.clone(), None)
     };
-    let mut proc = execute(&exec_cmd);
-    let mut tried = exec_cmd.clone();
-    if proc.code != 0 {
-        if let Some(retry) = odd_dimension_retry(&tried, &proc.stderr) {
-            record_fallback(
-                "source has odd dimensions; scaling to even before encoding (yuv420p needs it)",
-                "odd_dimensions_scaled_even",
-                vec![
-                    ("output", json!(output)),
-                    ("scale", json!("scale=trunc(iw/2)*2:trunc(ih/2)*2")),
-                ],
-            );
-            let mut shown = retry[..retry.len() - 1].to_vec();
-            shown.push(output.clone());
-            *st().commands.last_mut().unwrap() = cmdline(&shown);
-            proc = execute(&retry);
-            tried = retry;
-        } else if odd_frame(&proc.stderr) {
-            die(
-                "the source has odd dimensions (width or height not divisible by 2) and this tool's filter graph cannot pad them itself; make them even first, e.g. ffmpeg-skill fit --width/--height, then retry",
-            );
+    let (mut proc, mut tried) = run_at_an_even_size(exec_cmd.clone(), &output);
+    if proc.code != 0
+        && let Some((reason, cpu)) = crate::gpu::way_back(&tried, &proc.stderr)
+    {
+        info(&format!("{reason}; retrying on the CPU encoder"));
+        let line = named_as_run(&cpu, &output);
+        if echo {
+            info(&format!("$ {line}"));
         }
+        (proc, tried) = run_at_an_even_size(cpu, &output);
+        crate::gpu::retried(&reason, proc.code == 0);
     }
     if proc.code != 0 && check {
         fail(&tried, proc.code, &proc.stderr, None);
@@ -2869,28 +2927,6 @@ pub fn run_keeping_subtitles_relabel(
     true
 }
 
-/// The shared refusal for a value ffmpeg-skill reads but this port does not: names it.
-pub fn refuse_env(tool: &str) {
-    for (var, on) in [
-        ("FFMPEG_SKILL_ENCODE", false),
-        ("FFMPEG_SKILL_MCP_PROGRESS", true),
-        ("FFMPEG_SKILL_USAGE_LOG", false),
-        ("FFMPEG_SKILL_HW", true),
-        ("_FFMPEG_SKILL_HW_EXPLICIT", true),
-    ] {
-        if let Ok(v) = std::env::var(var) {
-            let set = if on {
-                ["1", "true", "yes", "on"].contains(&v.trim().to_lowercase().as_str())
-            } else {
-                !v.trim().is_empty()
-            };
-            if set {
-                not_ported(tool, &format!("${var}"));
-            }
-        }
-    }
-}
-
 // ---- chapters moved onto the output's clock -----------------------------------------------------
 
 /// runner.declare_time_map(how): how a tool that changes the output's length moved its chapters.
@@ -2920,9 +2956,7 @@ pub fn text_tmpdir(create: bool) -> String {
         st().text_tmpdir_kept = Some(dir.clone());
         return dir;
     }
-    let Ok(path) = make_dir_in(&temp_root(), "ffmpeg-skill-text-") else {
-        not_ported("ffmpeg-skill", "a run with no private temp directory")
-    };
+    let path = make_dir_in(&temp_root(), "ffmpeg-skill-text-").unwrap_or_else(|e| no_room(&e));
     st().text_tmpdir = Some(path.clone());
     path
 }
@@ -3028,11 +3062,39 @@ pub fn with_mapped_chapters(
 
 // ---- what stabilize and insert use --------------------------------------------------------------
 
+/// Where the machine lets nothing be put aside for the run.
+pub fn no_room(e: &std::io::Error) -> ! {
+    die_with(
+        "output",
+        format!(
+            "nothing can be put aside in {}: {}",
+            temp_root(),
+            crate::os::strerror(e)
+        ),
+        DieOpts {
+            hint: Some("free space there, or name another folder with TMPDIR".into()),
+            ..Default::default()
+        },
+    )
+}
+
+/// A folder the caller named, made with the ones above it.
+pub fn make_folder(path: &str) {
+    if let Err(e) = std::fs::create_dir_all(path) {
+        let why = crate::pyjson::os_error(&e, path);
+        die(format!("the folder cannot be made: {why}"));
+    }
+}
+
+/// A file the run makes for itself, in its own temporary folder.
+pub fn write_own(path: &str, text: &str) {
+    crate::os::write_text(path, text).unwrap_or_else(|e| no_room(&e));
+}
+
 /// tempfile.mkdtemp(prefix=...) under the temp root: a private directory the run removes when it
 /// ends (and the tool may remove sooner with remove_temp_dir).
 pub fn make_temp_dir(prefix: &str) -> String {
-    let path = make_dir_in(&temp_root(), prefix)
-        .unwrap_or_else(|_| not_ported("ffmpeg-skill", "a run with no private temp directory"));
+    let path = make_dir_in(&temp_root(), prefix).unwrap_or_else(|e| no_room(&e));
     st().temp_dirs.push(path.clone());
     path
 }
@@ -3196,6 +3258,72 @@ fn run_sibling_env(
     cmd.extend(args.iter().cloned());
     let (out, stopped) = capture_child(&cmd, limit, false, env, true);
     (out.code as i32, out.stdout, out.stderr, stopped)
+}
+
+/// The files a command reads, those a list of parts to join names among them.
+fn all_read(cmd: &[String]) -> Option<Vec<(String, bool)>> {
+    let mut read = vec![];
+    for i in (0..cmd.len().saturating_sub(1)).filter(|i| cmd[*i] == "-i") {
+        let before = &cmd[i.saturating_sub(6)..i];
+        let joins = before.windows(2).any(|w| w[0] == "-f" && w[1] == "concat");
+        if !joins {
+            read.push((cmd[i + 1].clone(), false));
+            continue;
+        }
+        let list = std::fs::read_to_string(&cmd[i + 1]).ok()?;
+        for name in list.lines().filter_map(|l| l.trim().strip_prefix("file ")) {
+            let name = name.trim();
+            let quoted = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\''));
+            let name = quoted.map_or(name.to_string(), |n| n.replace("'\\''", "'"));
+            read.push((crate::os::path_join(&dirname(&cmd[i + 1]), &name), true));
+        }
+    }
+    Some(read)
+}
+
+/// Whether a command copies WMA sound and nothing else, which `.wma` holds as it was.
+fn copies_wma_only(cmd: &[String]) -> bool {
+    const FILTERS: [&str; 7] = [
+        "-filter_complex",
+        "-lavfi",
+        "-filter_complex_script",
+        "-af",
+        "-filter:a",
+        "-vf",
+        "-filter:v",
+    ];
+    const WMA: [&str; 5] = ["wmav1", "wmav2", "wmapro", "wmalossless", "wmavoice"];
+    let of_sound = |w: &&[String]| codec_option(&w[0]).is_some_and(|s| s != "v");
+    let codecs: Vec<&[String]> = cmd.windows(2).filter(of_sound).collect();
+    if cmd.iter().any(|t| FILTERS.contains(&t.as_str()))
+        || codecs.is_empty()
+        || codecs.iter().any(|w| w[1] != "copy")
+    {
+        return false;
+    }
+    let Some(read) = all_read(cmd).filter(|r| !r.is_empty()) else {
+        return false;
+    };
+    let no_picture = cmd.iter().any(|t| t == "-vn");
+    let dry = st().dry_run;
+    read.iter().all(|(path, part)| {
+        if !std::path::Path::new(path).is_file() {
+            // a part of a join that a dry run did not write: its own command was let through
+            return dry && *part && ext_of(path).eq_ignore_ascii_case(".wma");
+        }
+        let (code, out, _) = crate::probe::probe_read(path);
+        let told: Value = match code {
+            0 => serde_json::from_str(&out).unwrap_or_default(),
+            _ => Value::Null,
+        };
+        let streams = told["streams"].as_array().cloned().unwrap_or_default();
+        let (sound, other): (Vec<_>, Vec<_>) =
+            streams.iter().partition(|s| s["codec_type"] == "audio");
+        let wma = |s: &&Value| WMA.contains(&s["codec_name"].as_str().unwrap_or(""));
+        !sound.is_empty()
+            && sound.iter().all(wma)
+            && (no_picture || !other.iter().any(|s| s["codec_type"] == "video"))
+    })
 }
 
 /// refuse_unwritten_output(output): an output named with an audio extension this skill reads but

@@ -7,17 +7,13 @@
 //!
 //! --transcribe writes down what is said with the speech model of this machine (heard.rs), where 4.x
 //! called a program somebody had installed.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, a cue time past
-//! 1e35 s (Python's integers have no bound), and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     display_size, guard_sidecar, own_length, probe_soft, read_text_or_die, run_analysis,
     sound_clock, square_pixels, square_pixels_note, write_sidecar,
 };
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread};
-use crate::brand::{brand_caption_style, color_hex, load_brand};
+use crate::brand::{brand_caption_style, color_hex, load_brand, text_of, unusable};
 use crate::captions::*;
 use crate::chars::{detect_script, emoji_clusters, has_emoji, script_in_text};
 use crate::color::{drawn_chain, rgb_chain_to_bt709};
@@ -38,11 +34,11 @@ use crate::probe::{Role, probe};
 use crate::py::{g, repr, round_int};
 use crate::round_to;
 use crate::runner::{
-    absent_word, basename, carried_stream_maps, ffmpeg_base, realpath, refuse_env,
-    refuse_output_is_input, require_filter, require_tool, run_ffmpeg, same_file,
-    subtitle_codec_for, subtitle_container_holds,
+    absent_word, basename, carried_stream_maps, ffmpeg_base, realpath, refuse_output_is_input,
+    require_filter, require_tool, run_ffmpeg, same_file, subtitle_codec_for,
+    subtitle_container_holds,
 };
-use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, refuse, st, warn};
+use crate::state::{DieOpts, die, die_hint, die_with, info, note, refuse, st, warn};
 use crate::text::{
     BIDI_SCRIPTS, SAFE_WIDTH_FRACTION, libass_font_choice, record_font_choice,
     resolve_emoji_assets, width_em, width_em_with,
@@ -2104,14 +2100,6 @@ impl Claims {
     }
 }
 
-fn str_of(v: &Value, what: &str) -> Option<String> {
-    match v {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        _ => not_ported(TOOL, what),
-    }
-}
-
 /// The emoji of the cues, and how they are drawn (plan_emoji).
 struct EmojiPlan {
     mode: &'static str,
@@ -2362,7 +2350,6 @@ impl Row<'_> {
 #[allow(clippy::needless_range_loop)]
 pub fn main() {
     glue_negative_offset();
-    refuse_env(TOOL);
     let opts = options();
     // the positional is optional (nargs="?")
     let mut a = parse_opts(TOOL, &opts, has_positional(&opts), &[]);
@@ -2394,7 +2381,7 @@ pub fn main() {
     let font_explicit = nonempty("font").is_some() || (has_brand && states_font);
     let language = nonempty("language").or_else(|| {
         if has_brand {
-            str_of(&brand["lang"], "a brand lang that is not a string").filter(|s| !s.is_empty())
+            text_of(&brand, &brand["lang"], "lang").filter(|s| !s.is_empty())
         } else {
             None
         }
@@ -2404,13 +2391,8 @@ pub fn main() {
         boxed = true;
     }
     let font = nonempty("font")
-        .or_else(|| {
-            str_of(&bget("font"), "a brand caption font that is not a string")
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            str_of(&brand["font"], "a brand font that is not a string").filter(|s| !s.is_empty())
-        })
+        .or_else(|| text_of(&brand, &bget("font"), "caption.font").filter(|s| !s.is_empty()))
+        .or_else(|| text_of(&brand, &brand["font"], "font").filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "DejaVu Sans".into());
     let size_flag = a.int("size");
     let size_explicit = size_flag.is_some() || (has_brand && !bget("size").is_null());
@@ -2419,7 +2401,11 @@ pub fn main() {
         None if has_brand => match bcap.get("size") {
             None => 24,
             Some(Value::Number(n)) if n.as_i64().is_some() => n.as_i64().unwrap(),
-            Some(_) => not_ported(TOOL, "a brand caption size that is not an integer"),
+            Some(v) => unusable(
+                &brand,
+                "caption.size",
+                &format!("must be a whole number, got {}", crate::compact(v)),
+            ),
         },
         None => 24,
     };
@@ -2451,7 +2437,7 @@ pub fn main() {
         Some(o) => o,
         None if has_brand => match bcap.get("outline") {
             None => 2.0,
-            Some(v) => crate::brand::py_float_of(v),
+            Some(v) => crate::brand::number_of(&brand, v, "caption.outline"),
         },
         None => 2.0,
     };
@@ -2460,9 +2446,14 @@ pub fn main() {
         None if has_brand => match bcap.get("position") {
             None => "bottom".into(),
             Some(Value::String(p)) if POSITIONS.contains(&p.as_str()) => p.clone(),
-            Some(_) => not_ported(
-                TOOL,
-                "a brand caption position ffmpeg-skill caption does not know",
+            Some(v) => unusable(
+                &brand,
+                "caption.position",
+                &format!(
+                    "must be one of {}, got {}",
+                    POSITIONS.join(", "),
+                    crate::compact(v)
+                ),
             ),
         },
         None => "bottom".into(),
@@ -2514,7 +2505,7 @@ pub fn main() {
             None => "none".into(),
             Some(Value::String(s)) if !s.is_empty() => s.clone(),
             Some(v) if !truthy(v) => "none".into(),
-            Some(_) => not_ported(TOOL, "a brand caption animate that is not a string"),
+            Some(v) => text_of(&brand, v, "caption.animate").unwrap_or_default(),
         },
         None => "none".into(),
     };
@@ -3061,8 +3052,7 @@ pub fn main() {
                     ("unverified".into(), json!([])),
                 ],
             );
-            crate::runner::release_locks();
-            std::process::exit(0);
+            crate::state::leave();
         }
     }
     let Some(inp) = input.clone() else {

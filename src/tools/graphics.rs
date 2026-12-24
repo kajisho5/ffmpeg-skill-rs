@@ -9,9 +9,6 @@
 //! pass an auto run makes for multi-line text on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box
 //! at each line break) writes the same layout as an ASS file drawn by the ass filter; an emoji with
 //! a picture in --emoji-assets leaves a gap there, and the picture is laid over it.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables
-//! listed in runner::refuse_env.
 
 use crate::alpha::{self, Done};
 use crate::analysis::{
@@ -20,7 +17,7 @@ use crate::analysis::{
 use crate::args::{
     Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread,
 };
-use crate::brand::{brand_caption_style, color_hex, load_brand, py_int};
+use crate::brand::{brand_caption_style, color_hex, load_brand, text_of, whole_of};
 use crate::captions::{
     EMOJI_SENTINEL, ass_base_encoding, ass_color, ass_escape, emoji_placeholder, splitext_root,
 };
@@ -42,10 +39,9 @@ use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use crate::probe::{Role, probe};
 use crate::py::{escape_drawtext, g, py_str};
 use crate::runner::{
-    drawtext_text_opts, ffmpeg_base, refuse_env, refuse_output_is_input, require_filter,
-    run_keeping_subtitles,
+    drawtext_text_opts, ffmpeg_base, refuse_output_is_input, require_filter, run_keeping_subtitles,
 };
-use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, warn};
+use crate::state::{DieOpts, die, die_hint, die_with, info, note, warn};
 use crate::text::{
     BIDI_SCRIPTS, EMOJI_ASSET_HINT, SAFE_WIDTH_FRACTION, drawtext_draws_newline_glyph,
     drawtext_fontfile, font_choice, is_blank, libass_font_choice, needs_shaping, pending_multiline,
@@ -390,7 +386,6 @@ fn font_family_of_file(path: &str) -> Option<String> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &["template"]);
     a.vals.insert("crf", Val::Int(18));
@@ -655,17 +650,14 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             .and_then(|c| c.get("background"))
             .unwrap_or(&json!("101418")),
     );
-    let mut margin = py_int(&brand["safe_margin"]) as i64;
+    let mut margin = whole_of(&brand, &brand["safe_margin"], "safe_margin") as i64;
     let style = brand_caption_style(&brand);
     let mut font = a.str("font").filter(|f| !f.is_empty());
     if has_brand
         && let Some(f) = style.get("font").filter(|f| truthy(f))
         && font.is_none()
     {
-        match f {
-            Value::String(s) => font = Some(s.clone()),
-            _ => not_ported(TOOL, "a brand caption font that is not a string"),
-        }
+        font = text_of(&brand, f, "caption.font");
     }
     if has_brand
         && let Some(c) = style.get("color").filter(|c| truthy(c))
@@ -675,10 +667,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     }
     let mut lang = a.str("lang").filter(|l| !l.is_empty());
     if lang.is_none() && has_brand && truthy(&brand["lang"]) {
-        match &brand["lang"] {
-            Value::String(s) => lang = Some(s.clone()),
-            _ => not_ported(TOOL, "a brand lang that is not a string"),
-        }
+        lang = text_of(&brand, &brand["lang"], "lang");
     }
     refuse_bad_lang(lang.as_deref(), "--lang");
     let font_file_arg = a.str("font_file").filter(|f| !f.is_empty());
@@ -728,10 +717,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     // font_opts(): the caller's file, the asked family resolved to a file, or the family by name
     let asked = match &font {
         Some(f) => f.clone(),
-        None => match &brand["font"] {
-            Value::String(s) => s.clone(),
-            _ => not_ported(TOOL, "a brand font that is null"),
-        },
+        None => text_of(&brand, &brand["font"], "font").unwrap_or_else(|| "DejaVu Sans".into()),
     };
     let font_used = font_choice(&asked, font_file.as_deref(), &script_face);
     let fo = match font_used["file"].as_str() {
@@ -1884,6 +1870,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     match line {
         Some(l) => {
             cmd.extend(l.video_args());
+            crate::gpu::note_alpha(l.name);
             cmd.extend(alpha::tag_args(&meta));
         }
         None => cmd.extend(video_args(&meta, crf, &preset)),

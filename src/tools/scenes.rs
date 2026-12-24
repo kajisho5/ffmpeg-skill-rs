@@ -6,9 +6,6 @@
 //! sheet. --beats measures the beat of the music (beats.rs), --find when a word or a phrase is said, in a
 //! transcript (--words) or, without one, heard by the speech model of this machine. tests/compare.py
 //! runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     PROBED_VIDEO, decode_gray_frames, decode_pcm_mono, decode_pcm_mono_checked, default_font_file,
@@ -25,7 +22,7 @@ use crate::heard;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr};
 use crate::round_to;
-use crate::runner::{ffmpeg_base, ffmpeg_filters, refuse_env, run_ffmpeg};
+use crate::runner::{ffmpeg_base, ffmpeg_filters, run_ffmpeg};
 use crate::state::{DieOpts, die, die_with, info, note, parse_py_float, record_fallback, st};
 use crate::words;
 use serde_json::{Value, json};
@@ -501,7 +498,6 @@ fn find(a: &Parsed, input: &str) -> Vec<(String, Value)> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
@@ -616,7 +612,7 @@ pub fn main() {
     let need_fine = peaks_db || speech || beats;
     let fine: Option<Vec<f64>> = (need_fine && has_audio).then(|| {
         if beats {
-            decode_pcm_mono_checked(&input, BEAT_RATE)
+            decode_pcm_mono_checked(&input, BEAT_RATE, None, 0.0)
         } else {
             decode_pcm_mono(&input, BEAT_RATE)
         }

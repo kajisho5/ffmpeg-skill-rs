@@ -9,7 +9,7 @@ use crate::os::{DEVNULL, LIST_SEP, SEP, getcwd, isabs, normcase, path_join};
 use crate::py::repr;
 use crate::runner::{abspath, basename, dirname, realpath, temp_root};
 use crate::stagecache::owned_identity;
-use crate::state::{not_ported, refuse, st};
+use crate::state::{die, refuse, st};
 use serde_json::{Map, Value, json};
 use std::sync::{LazyLock, Mutex};
 
@@ -92,8 +92,11 @@ pub fn batch_groups() -> Vec<Vec<String>> {
     if raw.is_empty() {
         return vec![];
     }
-    serde_json::from_str(&raw)
-        .unwrap_or_else(|_| not_ported("ffmpeg-skill", &format!("${WRITE_ROOTS_ENV} as set")))
+    serde_json::from_str(&raw).unwrap_or_else(|_| {
+        die(format!(
+            "${WRITE_ROOTS_ENV} is not a list of lists of folders"
+        ))
+    })
 }
 
 /// runner.outside_batch(path)

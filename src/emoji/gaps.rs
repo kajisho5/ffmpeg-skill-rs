@@ -58,7 +58,7 @@ fn box_of(file: &str) -> Option<(f64, f64)> {
     let tables = u16_at(&read(start, 12)?, 4) as usize;
     let list = read(start + 12, tables.min(256) * 16)?;
     let table = |name: &[u8; 4]| {
-        let mut rows = list.chunks_exact(16);
+        let mut rows = list.as_chunks::<16>().0.iter();
         rows.find(|r| &r[..4] == name)
             .map(|r| u64::from(u32_at(r, 8)))
     };
@@ -152,7 +152,7 @@ fn read(picture: &[u8], wide: usize) -> [Option<Gap>; 7] {
         if row.iter().all(|v| *v < 128) {
             continue;
         }
-        for (x, p) in row.chunks_exact(3).enumerate() {
+        for (x, p) in row.as_chunks::<3>().0.iter().enumerate() {
             let on = (p[0] >= 128, p[1] >= 128, p[2] >= 128);
             if let Some(i) = COLOURS.iter().position(|c| *c == on) {
                 let b = &mut boxes[i];
@@ -359,6 +359,7 @@ pub fn filter_chain(layers: &[Layer], onto: &Onto) -> (Vec<String>, Vec<Vec<Stri
     let mut inputs = Vec::new();
     for (k, group) in groups.iter().enumerate() {
         let (asset, size, fade_in, fade_out, window) = group;
+        crate::planfile::reads(asset);
         let uses = layers.iter().filter(|l| l.group() == *group).count();
         let mut chain = format!(
             "[{}:v]format=rgba,scale={size}:{size}",

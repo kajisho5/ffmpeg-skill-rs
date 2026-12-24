@@ -6,17 +6,13 @@
 //! wrapped to the frame. The placement of what was drawn is measured from the run's own graph.
 //! tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --plan, --hw, a pixel position of more than 15
-//! digits, and the environment variables listed in runner::refuse_env.
 //! Multi-line --text on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box at each line break, is
 //! drawn one line per drawtext, each line measured alone by drawtext itself.
 
 use crate::alpha::{self, Done};
 use crate::analysis::{display_size, square_pixels, square_pixels_note};
-use crate::args::{
-    Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread, usage_error,
-};
-use crate::brand::{load_brand, py_float_of, py_int};
+use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread};
+use crate::brand::{load_brand, number_of, text_of, whole_of};
 use crate::chars::{emoji_clusters, script_in_text};
 use crate::color::{drawn_chain, label_chain, range_chain, rgb_chain_to_bt709, validate_color};
 use crate::decision::{
@@ -33,10 +29,10 @@ use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use crate::probe::{Role, probe};
 use crate::py::{drawtext_clean, escape_drawtext, g, repr};
 use crate::runner::{
-    drawtext_text_opts, ffmpeg_base, refuse_env, refuse_output_is_input, run_keeping_subtitles,
+    drawtext_text_opts, ffmpeg_base, refuse_output_is_input, run_keeping_subtitles,
     still_input_args,
 };
-use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, st, warn};
+use crate::state::{DieOpts, die, die_hint, die_with, info, note, st, warn};
 use crate::text::{
     drawtext_draws_newline_glyph, drawtext_fontfile, drawtext_line_metrics, font_choice, is_blank,
     is_multiline, needs_shaping, record_font_choice, require_font_file, shaping_refusal, width_em,
@@ -251,7 +247,7 @@ fn position_exprs(
         };
         let (xv, yv) = (xy[0], xy[1]);
         if xv.abs() >= 10i128.pow(15) || yv.abs() >= 10i128.pow(15) {
-            not_ported(TOOL, "a --position of more than 15 digits");
+            bad();
         }
         (
             if xv < 0 {
@@ -703,28 +699,10 @@ fn with_emoji_left(text: &str, asked: &str) -> String {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
-    // the mutually exclusive group: --image, --text, --logo, --video
-    let group = ["image", "text", "logo", "video"];
-    let mut seen: Vec<&str> = vec![];
-    for d in &a.given {
-        if group.contains(d) && !seen.contains(d) {
-            seen.push(d);
-        }
-    }
-    if seen.len() > 1 {
-        let name = |d: &str| format!("--{d}");
-        usage_error(
-            TOOL,
-            &format!(
-                "argument {}: not allowed with argument {}",
-                name(seen[1]),
-                name(seen[0])
-            ),
-        );
-    }
+    let one = ["image", "text", "logo", "video"];
+    crate::args::one_of(TOOL, &opts, &a, &one, false);
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;
@@ -758,7 +736,7 @@ pub fn main() {
         match &brand["logo"] {
             Value::String(l) if !l.is_empty() => image = Some(l.clone()),
             v if !truthy(v) => die("--logo needs a brand.json with a 'logo' entry"),
-            _ => not_ported(TOOL, "a brand logo that is not a string"),
+            v => image = text_of(&brand, v, "logo"),
         }
     }
     // layer_defaults(): what was typed wins, a default value included
@@ -771,20 +749,18 @@ pub fn main() {
     let mut layer_scale = scale;
     if logo {
         if !typed("position") {
-            match &brand["logo_position"] {
-                Value::String(p) => position = p.clone(),
-                _ => not_ported(TOOL, "a brand logo_position that is not a string"),
-            }
+            position =
+                text_of(&brand, &brand["logo_position"], "logo_position").unwrap_or(position);
         }
         if !typed("opacity") {
-            opacity = py_float_of(&brand["logo_opacity"]);
+            opacity = number_of(&brand, &brand["logo_opacity"], "logo_opacity");
         }
         if layer_scale.is_none() {
-            layer_scale = Some(py_int(&brand["logo_scale"]));
+            layer_scale = Some(whole_of(&brand, &brand["logo_scale"], "logo_scale"));
         }
     }
     if has_brand && !typed("margin") {
-        margin = py_int(&brand["safe_margin"]);
+        margin = whole_of(&brand, &brand["safe_margin"], "safe_margin");
     }
     let platform_margins = !typed("margin") && margin == 24;
     if scale_percent.is_none() {
@@ -821,10 +797,7 @@ pub fn main() {
     let mut font_file_from = "--font-file";
     if has_brand {
         if !typed("font") {
-            match &brand["font"] {
-                Value::String(f) => font = f.clone(),
-                _ => not_ported(TOOL, "a brand font that is null"),
-            }
+            font = text_of(&brand, &brand["font"], "font").unwrap_or(font);
         }
         if font_file.is_none()
             && let Some(f) = brand["font_file"].as_str().filter(|f| !f.is_empty())
@@ -1480,6 +1453,7 @@ pub fn main() {
             cmd[i + 1] = format!("{first},{},{finish}", cmd[i + 1]);
         }
         cmd.extend(l.video_args());
+        crate::gpu::note_alpha(l.name);
         cmd.extend(alpha::tag_args(&meta));
     } else if video.is_some() {
         cmd.extend(video_args_mixed(&meta, crf, &preset));

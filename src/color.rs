@@ -115,8 +115,6 @@ pub fn validate_color(value: &str, flag: &str) {
             "{flag} must be a plain colour (a name, or six or eight hex digits RRGGBB[AA], bare or after 0x or #, optionally @alpha), got '{value}'"
         ))
     };
-    // Python's `$` also matches before one trailing newline; an argument with a line break is
-    // refused as not ported before this is reached
     let (word, alpha) = match value.split_once('@') {
         Some((w, a)) => (w, Some(a)),
         None => (value, None),

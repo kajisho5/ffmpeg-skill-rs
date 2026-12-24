@@ -4,9 +4,6 @@
 //! delivered rate), a --color with chroma drawn in the BT.709 the output is tagged with, the
 //! chapters moved with the picture, re-encoded on the encoder line that keeps what the source is.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
 use crate::color::{drawn_chain, validate_color};
@@ -18,8 +15,7 @@ use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, round_int};
 use crate::runner::{
-    declare_time_map, ffmpeg_base, refuse_env, run_ffmpeg, run_keeping_subtitles,
-    with_mapped_chapters,
+    declare_time_map, ffmpeg_base, run_ffmpeg, run_keeping_subtitles, with_mapped_chapters,
 };
 use crate::state::{die, info, note, record_fallback};
 use serde_json::json;
@@ -40,7 +36,6 @@ fn options() -> Vec<Opt> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));

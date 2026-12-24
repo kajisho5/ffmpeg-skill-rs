@@ -7,9 +7,6 @@
 //!
 //! --transparent makes a canvas with nothing on it, in a line that holds an alpha plane, for
 //! `graphics --keep-alpha` and `overlay --keep-alpha` to draw on.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::alpha::{self, Alpha, Done};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread};
@@ -18,7 +15,7 @@ use crate::decision::{X264_PRESETS, fmt_secs, rate_text, time_arg, video_args};
 use crate::emit::emit;
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str};
-use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg};
+use crate::runner::{ffmpeg_base, run_ffmpeg};
 use crate::state::{die, info};
 use serde_json::Value;
 
@@ -102,27 +99,14 @@ fn gradient_source(w: i128, h: i128, rate: &str, c0: &str, c1: &str, angle: f64)
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
-    // --color and --gradient are one mutually exclusive group
-    let argv: Vec<String> = crate::args::argv();
     let mut a = parse_opts(
         TOOL,
         &opts,
         false,
         &["output", "duration", "width", "height"],
     );
-    let given = |d: &str| a.given.contains(&d);
-    if given("color") && given("gradient") {
-        let first_color = argv.iter().position(|x| x.starts_with("--c")).unwrap_or(0)
-            < argv.iter().position(|x| x.starts_with("--g")).unwrap_or(0);
-        let msg = if first_color {
-            "argument --gradient: not allowed with argument --color"
-        } else {
-            "argument --color: not allowed with argument --gradient"
-        };
-        crate::args::usage_error(TOOL, msg);
-    }
+    crate::args::one_of(TOOL, &opts, &a, &["color", "gradient"], false);
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;
@@ -210,6 +194,9 @@ pub fn main() {
         "-t".into(),
         format!("{target:.3}"),
     ]);
+    if let Some(l) = line {
+        crate::gpu::note_alpha(l.name);
+    }
     cmd.extend(match line {
         Some(l) => l.video_args(),
         None => video_args(&Value::Null, crf, &preset),

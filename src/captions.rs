@@ -683,16 +683,10 @@ pub fn parse_time(value: &str, fps: Option<f64>, bounded: bool) -> Result<f64, T
     Ok(total)
 }
 
-/// int(round(x)), or the exception Python raises for a value with no integer.
+/// A cue's time in the units of its file, to the nearest.
 pub fn py_round(x: f64) -> i128 {
-    if x.is_nan() {
-        crate::state::py_crash("ValueError: cannot convert float NaN to integer");
-    }
-    if x.is_infinite() {
-        crate::state::py_crash("OverflowError: cannot convert float infinity to integer");
-    }
-    if x.abs() >= 1e38 {
-        crate::state::not_ported("ffmpeg-skill", "a time past 1e38");
+    if !x.is_finite() {
+        crate::state::die("a cue's time is past what can be counted");
     }
     x.round_ties_even() as i128
 }

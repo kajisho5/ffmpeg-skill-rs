@@ -81,6 +81,13 @@ PROBE_CASES = [[f] for f, _ in PROBE_FIXTURES] + [
     # 4.40.41: a list of files read across an option, an empty --field refused
     ["h264_aac.mp4", "--compact", "tone.wav"], ["h264_aac.mp4", "--field", "", "--json"], ["h264_aac.mp4", "--field", " "],
     ["h264_aac.mp4", "--keyframe-window", "nan", "--json"],
+    # the points a stream copy can start at, and the picture's levels
+    ["h264_aac.mp4", "--keyframes-near", "1.2"], ["h264_aac.mp4", "--keyframes-near", "0:01,2.5", "--keyframe-window", "1", "--compact"],
+    ["stream.ts", "vfr.mkv", "--keyframes-near", "1", "--compact"], ["tone.wav", "--keyframes-near", "1"], ["h264_aac.mp4", "--keyframes-near", ","],
+    ["h264_aac.mp4", "--keyframes-near", "1", "--keyframe-window", "0", "--json"], ["missing.mp4", "--keyframes-near", "1", "--dry-run"],
+    ["h264_aac.mp4", "--keyframes-near", "x", "--json"], ["h264_aac.mp4", "--keyframes-near", "1", "--field", "keyframes"],
+    ["hdr10.mp4", "--analyze"], ["tone.wav", "h264_aac.mp4", "--analyze"], ["h264_aac.mp4", "--json-brief"], ["h264_aac.mp4", "--fie", "duration"],
+    ["h264_aac.mp4", "--plan", "p.json", "--overwrite"], ["missing.mp4", "--plan", "p.json", "--json", "--overwrite"], ["h264_aac.mp4", "--timeout", "-1", "--json"],
 ]
 
 
@@ -132,6 +139,10 @@ WRITE_FIXTURES = [
                 "-c:v libx264 -preset veryfast -pix_fmt yuv420p"),
     ("subs.mp4", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -c:s mov_text -metadata:s:s:0 language=eng"),
     ("tc.mov", "-i sdr.mp4 -c copy -timecode 10:00:00:00"),
+    # words with rests between them, at the start and at the end, the sound sample by sample beside the picture
+    ("talk.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=6 -f lavfi -i \"aevalsrc='0.4*sin(2*PI*220*t)*(between(t,0.4,1.1)+between(t,1.25,1.5)"
+                 "+between(t,2.4,3.0)+between(t,3.1,4.0)+between(t,4.9,5.3))+0.0002*sin(2*PI*60*t)|0.3*sin(2*PI*330*t)*(between(t,0.5,1.1)"
+                 "+between(t,2.4,4.0)+between(t,4.9,5.3))':d=6:s=44100\" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a pcm_s16le"),
     ("tc25.mov", "-f lavfi -i testsrc2=s=320x240:r=25:d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p -timecode 01:00:00:12"),
     ("hdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
                 "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
@@ -3320,8 +3331,16 @@ AUDIO_CASES = [
     ("--m ambiguous", ["@tone.wav", "-o", "OUT.wav", "--m", "x"]),
 ]
 
-# what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
-WRITE_REFUSED = {
+_RECUT = ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate"]
+_PROFILE = ('WRITE:p.json={"contract": "pacing-profile@1", "silence_detection": {"noise_floor_db": -55, "noise_floor_offset_db": 10, '
+            '"analysis_bandpass_hz": [150, 3500.5], "min_silence_detect_ms": 40}, "pacing": {"max_keep_silence_ms": 200, "target_keep_silence_ms": 120.5, '
+            '"pad_before_speech_ms": 0, "pad_after_speech_ms": 0, "trim_leading_max_ms": 40, "trim_trailing_max_ms": 70, "flag_long_pause_above_ms": 300}, '
+            '"cut_rules": {"min_clip_frames": 3, "min_removed_frames": 2, "merge_gap_below_ms": 30, "frame_snap_mode": "inclusive_speech"}, '
+            '"audio_seam": {"seam_mode": "micro_fade", "micro_fade_ms": 5, "zero_cross_search_ms": 3, "max_boundary_sample_delta": 0.3}, '
+            '"loudness": {"target_lufs": null, "true_peak_db": -1, "lra_max": null}, "video_rhythm": {"median_shot_ms": null, "min_shot_ms": null}, '
+            '"probe_meta": {"analysis_count": 0, "sample_names": [], "bgm_suspected": false, "confidence": "own", "reasons": []}}')
+# calls the ports refused for a while: a plan of each tool, its encode on the graphics chip, inputs of odd sizes
+LATER_CASES = {
     "background": [["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--hw"]],
     "reverse": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
     "pad": [["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--hw"]],
@@ -3346,18 +3365,30 @@ WRITE_REFUSED = {
              ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--hw"]],
     "metadata": [["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--plan", "OUT.json"],
                  ["@tone.wav", "-o", "OUT.wma", "--title", "x"]],
-    "loudness": [
-                 ["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"]],
-    "export": [["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw"]],
+    "loudness": [["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"], ["@tone.wav", "--measure-only", "--plan", "OUT.json"],
+                 ["@tone.wav", "--versions", "streaming,-16/-1.5", "--plan", "OUT.json"],
+                 ["@tone.wav", "--versions", "streaming", "--plan", "OUT.json", "NOJSON"]],
+    "export": [["@sdr.mp4", "-o", "OUT.mp4", "--preset", "reels", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mov", "--preset", "prores", "--hw"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw", "--max-mb", "1"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "ENV:FFMPEG_SKILL_HW=1"], ["@alpha.mov", "-o", "OUT.mov", "--preset", "prores4444", "--hw"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "ENV:FFMPEG_SKILL_ENCODE=codec=hevc,quality=30,preset=slow,hw=1"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw"]],
     "graphics": [["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--plan", "OUT.json"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--hw"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Episode — 12"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--lang", "vi"]],
     "overlay": [["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--plan", "OUT.json"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "--text", "one\ntwo"], ["@sdr.mp4", "-o", "OUT.mp4", "--text", "bell \x07 here"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "--image", "@still.png", "--plan", "OUT.json"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--hw"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--text", "\u3053\u3093\u306b\u3061\u306f"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--image", "@still.png", "--position", "1" + "0" * 20 + ",0"]],
-    "fit": [["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--hw"],
+    "fit": [["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json", "NOJSON"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "sdr.mp4"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.mp4"],
+            ["MISSING.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--hw"],
             ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:p.json={nope", "--aspect", "1:2", "--fit", "crop", "--crop-path", "p.json"],
             ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1" * 40 + ":9"]],
     "audio": [["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"],
@@ -3366,16 +3397,50 @@ WRITE_REFUSED = {
     "join": [["@sdr.mp4", "@vertical.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"],
              ["@sdr.mp4", "@vertical.mp4", "-o", "OUT.mp4", "--hw"]],
     "silence": [["@pauses.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@pauses.mp4", "-o", "OUT.mp4", "--hw"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--profile", "sns-short"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--extract-profile"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--references", "a.mp4"]],
+                ["@pauses.mp4", "--list", "--plan", "OUT.json"], ["@pauses.mp4", "-o", "OUT.mp4", "--fillers", "--plan", "OUT.json"],
+                *([f"@{src}", "-o", f"OUT.{ext}", "--profile", name] for src in ("pauses.mp4", "talk.mkv")
+                  for ext in ("mkv", "mp4") for name in ("sns-short", "youtube-talk", "podcast-natural")),
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--dry-run"],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--plan", "OUT.json"],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--max-cuts", "1"],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--protect-ranges", "p.json",
+                 'WRITE:p.json=[{"start_ms": 900, "end_ms": 1900, "reason": "a beat"}]'],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--protect-ranges", "p.json", 'WRITE:p.json=[{"start_ms": 900}]'],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--protect-ranges", "p.json",
+                 'WRITE:p.json=[{"start_ms": 900, "end_ms": 900000, "reason": "past the end"}]'],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE.replace("micro_fade\"", "none\"")],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE.replace('"min_clip_frames": 3', '"min_clip_frames": 0')],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE.replace('"trim_leading_max_ms": 40, ', "")],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", 'WRITE:p.json={"contract": "other"}'],
+                ["@talk.mkv", "--extract-profile"], ["@talk.mkv", "-o", "OUT.json", "--extract-profile", "--references", "@pauses.mp4", "@talk.mkv"],
+                ["@talk.mkv", "--extract-profile", "--profile", "sns-short"], ["@talk.mkv", "--references", "talk.mkv"],
+                ["@talk.mkv", "--protect-ranges", "p.json"], ["@talk.mkv", "--profile", "sns-short"], ["@tone.wav", "-o", "OUT.mkv", "--profile", "sns-short"],
+                ["@talk.mkv", "-o", "OUT.mov", "--profile", "sns-short"], ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--margin", "0.1"],
+                ["@talk.mkv", "--extract-profile", "--references"], ["@noaudio.mp4", "-o", "OUT.mkv", "--profile", "sns-short"]],
     "caption": [["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--plan", "OUT.json"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "WRITE:b.json={\"caption\": {\"size\": 30}}", "--text", "t.txt",
+                 "--brand", "b.json", "--plan", "OUT.json"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--hw"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 \u3053\u3093\u306b\u3061\u306f", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Caf\u00e9 \U0001f389", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Xin chao", "--text", "t.txt", "--lang", "vi"]],
-    "cut": [
-            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--plan", "OUT.json"],
+    "cut": [["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--plan", "OUT.json"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "0-1,2-3", "--accurate", "--plan", "OUT.json"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--codec", "av1"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--codec", "hevc"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--no-hw"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--dry-run"],
+            *([*_RECUT, *more] for more in (
+                ["ENV:FFMPEG_SKILL_HW=1"], ["ENV:FFMPEG_SKILL_HW=yes", "--no-hw"], ["ENV:FFMPEG_SKILL_HW=0", "--hw"],
+                ["ENV:_FFMPEG_SKILL_HW_EXPLICIT=1", "ENV:FFMPEG_SKILL_HW=1"], ["ENV:_FFMPEG_SKILL_HW_EXPLICIT=1", "ENV:FFMPEG_SKILL_HW=0"],
+                ["ENV:FFMPEG_SKILL_ENCODE=codec=hevc,quality=30,preset=veryfast,locked"], ["ENV:FFMPEG_SKILL_ENCODE=hw=1, quality=30"],
+                ["ENV:FFMPEG_SKILL_ENCODE=quality=30,locked", "--quality", "20"], ["ENV:FFMPEG_SKILL_ENCODE=quality=30,locked", "--quality", "30"],
+                ["ENV:FFMPEG_SKILL_ENCODE=quality=30", "--quality", "20"], ["ENV:FFMPEG_SKILL_ENCODE=hw=0,locked", "--hw"],
+                ["ENV:FFMPEG_SKILL_ENCODE=hw=1,locked", "--no-hw"], ["ENV:FFMPEG_SKILL_ENCODE=preset=slow,locked", "--fast"],
+                ["ENV:FFMPEG_SKILL_ENCODE=preset=slow", "--fast"], ["ENV:FFMPEG_SKILL_ENCODE=quality=high"], ["ENV:FFMPEG_SKILL_ENCODE=,"],
+                ["ENV:FFMPEG_SKILL_ENCODE=quality=99"], ["ENV:FFMPEG_SKILL_ENCODE=preset=slow,locked", "--preset", "fast"])),
             ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--hw"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
@@ -3438,6 +3503,25 @@ def make_write_fixtures(fx: Path) -> None:
             break
 
 
+def plan_text(text: str) -> str:
+    """A plan without what two runs of one call differ in: when it was made, the times of its inputs, where
+    this machine's ffmpeg is."""
+    try:
+        plan = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(plan, dict) and plan.get("contract"):  # a pacing profile: 880 and 880.0 are one length
+        return json.dumps(json.loads(text, parse_int=float), indent=1, ensure_ascii=False)
+    if not isinstance(plan, dict) or "plan_version" not in plan:
+        return text
+    plan = json.loads(text, parse_int=float)
+    plan["created"] = "<when>"
+    for source in plan.get("inputs") or []:
+        source["mtime_ns"] = "<mtime>"
+    plan["commands"] = [re.sub(r"^(\[dry-run\] )?\S*ffmpeg ", r"\1ffmpeg ", c) for c in plan.get("commands") or []]
+    return json.dumps(plan, indent=1, ensure_ascii=False)
+
+
 def _normalise(value, d: Path):
     """The parts of a document that differ between two correct runs: the folder each side runs in,
     a file's mtime, the absolute ffmpeg path at the head of a command, a pid in a staging name, and
@@ -3454,10 +3538,12 @@ def _normalise(value, d: Path):
         value = re.sub(r"(ffmpeg-skill-(?:text|vidstab|measure)-)[A-Za-z0-9_]+(?=[/\\])", r"\1<tmp>", value)
         value = re.sub(r"([/\\])chapters-\d+-", r"\1chapters-<pid>-", value)
         value = re.sub(r"([/\\])tmp[a-z0-9_]{8}\.txt", r"\1tmp<tmp>.txt", value)
+        value = re.sub(r"([/\\])(?:tmp|ffskill_pacing_)[a-z0-9_]{8}(?=[/\\](?:master|delivery|expected|audio)\.)", r"\1<tmp>", value)
         value = re.sub(r"ffskill_croppath_[a-z0-9_]{8}\.cmd", "ffskill_croppath_<tmp>.cmd", value)
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)
         value = re.sub(r"(ffskill_2pass_|ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
         value = re.sub(r"\b[A-Z0-9_]{1,6}~\d+", "<8.3>", value)  # a folder's short name on Windows
+        value = re.sub(r"\b(I=-?\d+|TP=-?\d+|LRA=\d+)\.0(?=:)", r"\1", value)  # loudnorm's targets, -16 or -16.0
         value = now(value)  # 4.x names a file, cut.py; 5.0 a command
         if "invalid choice" in value and len(value) > 250:  # cut off at so many characters, "check.py" and all
             value = value[:200]
@@ -3533,7 +3619,11 @@ def run_write_case(base, argv, d: Path, fx: Path):
     d.mkdir()
     cmd = list(base)
     first = None
+    asked = {}
     for a in argv:
+        if a.startswith("ENV:"):
+            name, _, asked[name] = a[4:].partition("=")
+            continue
         if a in ("--no-overwrite", "NOJSON", "NONDET", "NODEG", "NOHOLD", "NORECT"):
             continue
         if a.startswith("WRITE:"):
@@ -3588,11 +3678,9 @@ def run_write_case(base, argv, d: Path, fx: Path):
     before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and not p.is_symlink()}
     # libvidstab spreads its motion search over OpenMP threads and its result depends on their
     # timing (two runs of the Python version differ under load): one thread makes it reproducible
-    env = dict(os.environ, OMP_NUM_THREADS="1")
+    env = dict(os.environ, OMP_NUM_THREADS="1", **asked)
     proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
     o, out = write_outcome(proc.returncode, proc.stdout, proc.stderr, d)
-    if proc.returncode == 2:
-        o["not_ported"] = "not ported to Rust yet" in proc.stderr
     if "NONDET" in argv and "doc" in o:
         o["doc"] = _mask_sizes(o["doc"])
     o["decoded"] = decoded(out, "NONDET" in argv)
@@ -3605,7 +3693,7 @@ def run_write_case(base, argv, d: Path, fx: Path):
     o["files"] = sorted(p.name for p in d.iterdir())
     # the text of a side file the run wrote itself (multicam's --edl and --write-project, caption's
     # .srt/.ass)
-    o["sidecars"] = {p.name: _normalise(p.read_text(encoding="utf-8", errors="replace"), d) for p in d.iterdir()
+    o["sidecars"] = {p.name: _normalise(plan_text(p.read_text(encoding="utf-8", errors="replace")), d) for p in d.iterdir()
                      if p.is_file() and p.suffix in (".edl", ".json", ".srt", ".ass") and p.name not in before}
     return o
 
@@ -3935,6 +4023,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
                     and not any(x.startswith(("--rect=", "--wid", "--hei")) for x in a):
                 a = a + extra
             cases.append((n, a))
+    cases = list(cases) + [(" ".join(argv).replace("\n", " "), argv) for argv in LATER_CASES.get(tool, [])]
     cases = sample([c for c in cases if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):
@@ -3972,14 +4061,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:300])
-    refused_bad = 0
-    if not py_twice and not only:
-        for j, argv in enumerate(WRITE_REFUSED.get(tool, [])):
-            o = run_write_case([str(rs_tool)], argv, work / f"{tool}_refused_{j:02d}", fx)
-            ok = o["exit"] == 2 and o.get("not_ported") and not o.get("json")
-            refused_bad += not ok
-            print(f"{'refused' if ok else 'NOT REFUSED'}  {tool} {' '.join(argv)}")
-    return len(cases), failures + refused_bad
+    return len(cases), failures
 
 
 # The analysis tools (cropdetect, scenes, check) write no media of their own (scenes' --sheet PNG
@@ -4449,16 +4531,18 @@ ANALYSIS_CASES["look"] = [
     ("--comp ambiguous", ["@full.mp4", "--at", "1", "--comp", "lb.mp4"]),
 ]
 
-# what the port refuses (exit 2, "not ported to Rust yet"): checked on the Rust side only
-ANALYSIS_REFUSED = {
-    "cropdetect": [["@lb.mp4", "--plan", "OUT.json"]],
-    "scenes": [
-               ["@cuts.mp4", "--plan", "OUT.json"]],
+# calls the ports refused for a while
+ANALYSIS_LATER = {
+    "cropdetect": [["@lb.mp4", "--plan", "OUT.json"], ["@lb.mp4", "--plan", "OUT.json", "NOJSON"]],
+    "scenes": [["@cuts.mp4", "--plan", "OUT.json"]],
     "look": [["@full.mp4", "--plan", "OUT.json"]],
     "report": [["--after", "@full.mp4", "--plan", "OUT.json"]],
-    "verify": [["@full.mp4"], ["@full.mp4", "--quick"], ["@tone.wav"], ["@noaudio.mp4", "--quick"],
-               ["@tone.wav", "--quick", "--profile", "sns-short"], ["@tone.wav", "--quick", "--source", "tone.wav"],
+    "verify": [["@full.mp4"], ["@full.mp4", "--quick"], ["@tone.wav"], ["@noaudio.mp4", "--quick"], ["@full.mp4", "--fast", "NOJSON"],
+               ["@full.mp4", "--quick", "--out", "ADIR/made", "--report", "OUT.md"], ["@full.mp4", "--quick", "--duration", "0.1"],
+               ["@full.mp4", "--quick", "--out", ".", "--no-overwrite", "COPYTO:tone.wav:full_cues.txt"],
+               ["@full.mp4", "--quick", "--out", ".", "COPYTO:tone.wav:full_cues.txt"], ["@full.mp4", "--quick", "--timeout", "0.01"],
                ["@tone.wav", "--quick", "--plan", "OUT.json"], ["@tone.wav", "--quick", "--fast"], ["@u8.wav", "--quick"],
+               ["@tone.wav", "--quick", "--out", "TEXT.mp4/x"],
                ["@tone.wav", "--quick", "--out", ".", "--no-overwrite", "COPYTO:tone.wav:tone_cut.mp4"]],
     "check": [["@full.mp4", "--plan", "OUT.json"]],
 }
@@ -4528,15 +4612,15 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         elif a == "EXISTS.mp4":
             (d / "exists.mp4").write_bytes(b"x")
             a = "exists.mp4"
-        elif a == "ADIR":
+        elif a in ("ADIR", "ADIR/made"):
             (d / "adir").mkdir(exist_ok=True)
-            a = "adir"
+            a = a.lower()
         elif a == "EMPTY.mp4":
             (d / "empty.mp4").write_bytes(b"")
             a = "empty.mp4"
-        elif a == "TEXT.mp4":
+        elif a in ("TEXT.mp4", "TEXT.mp4/x"):
             (d / "text.mp4").write_text("not media\n")
-            a = "text.mp4"
+            a = a.lower()
         elif a == "LIST.m3u8":
             (d / "list.m3u8").write_text("#EXTM3U\n#EXTINF:1,\nfull.mp4\n")
             a = "list.m3u8"
@@ -4558,7 +4642,6 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         o["json"] = doc is not None
         if isinstance(doc, dict):
             o["doc"] = _normalise(doc, d)
-        o["not_ported"] = "not ported to Rust yet" in proc.stderr
     else:
         if isinstance(doc, dict):
             doc = _normalise(doc, d)
@@ -4577,6 +4660,8 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
             data = "\n".join(now(ln) for ln in data.decode("utf-8").split("\n")).encode("utf-8")
             if mask:
                 data = mask(data.decode("utf-8")).encode("utf-8")
+        elif p.suffix == ".json" and p.name not in before:
+            data = _normalise(plan_text(data.decode("utf-8")), d).encode("utf-8")
         return hashlib.sha256(data).hexdigest()
     o["files"] = {p.name: (digest(p) if p.is_file() else "dir") for p in sorted(d.iterdir())}
     o["inputs_unchanged"] = all((d / n).is_file() and (d / n).read_bytes() == b for n, b in before.items()
@@ -4767,7 +4852,8 @@ SILENCE_CASES += [
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     common = {"verify": [], "report": ANALYSIS_PATH_CASES}.get(tool, ANALYSIS_COMMON + ANALYSIS_PATH_CASES)  # their own cases
-    cases = sample([c for c in common + ANALYSIS_CASES[tool] if only in c[0]])
+    later = [(" ".join(argv), argv) for argv in ANALYSIS_LATER[tool]]
+    cases = sample([c for c in common + ANALYSIS_CASES[tool] + later if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):
         results = {}
@@ -4785,14 +4871,7 @@ def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice
             b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:300])
-    refused_bad = 0
-    if not py_twice and not only:
-        for j, argv in enumerate(ANALYSIS_REFUSED[tool]):
-            o = run_analysis_case([str(rs_tool)], argv, work / f"{tool}_refused_{j:02d}", fx)
-            ok = o["exit"] == 2 and o.get("not_ported") and not o.get("json")
-            refused_bad += not ok
-            print(f"{'refused' if ok else 'NOT REFUSED'}  {tool} {' '.join(argv)}")
-    return len(cases), failures + refused_bad
+    return len(cases), failures
 
 
 # --every N: a sample, each Nth case of a tool, for a system whose full run is too long for CI

@@ -52,7 +52,7 @@ pub fn font_key(script: &'static str, lang: Option<&str>) -> &'static str {
     const HANT: [&str; 5] = ["zh-tw", "zh-hk", "zh-mo", "zh-hant", "yue"];
     let tag = tag(lang);
     let hant = |t: &&str| tag == **t || tag.strip_prefix(*t).is_some_and(|r| r.starts_with('-'));
-    if script == "zh" && HANT.iter().any(|t| hant(&t)) {
+    if script == "zh" && HANT.iter().any(hant) {
         "zh-hant"
     } else {
         script

@@ -8,9 +8,6 @@
 //!
 //! --auto-chapters proposes the markers from measured pauses and scene cuts (placeholder titles),
 //! with --chapters-out / --description-out beside them.
-//!
-//! Not ported yet (refused, exit 2): a .wma output (the WMA stream copy), --plan, and the
-//! environment variables listed in runner::refuse_env.
 
 use crate::analysis::{
     detect_scenes, detect_silences, guard_sidecar, input_length, py_strip, read_text_or_die,
@@ -27,10 +24,10 @@ use crate::py::{g, path_suffix, py_str, repr, round_int};
 use crate::round_to;
 use crate::runner::{
     AUDIO_MEDIA_EXT, absent_word, abspath, carried_stream_maps, ext_of, fail, fail_if_classified,
-    ffmpeg_base, make_temp_dir, refuse_env, refuse_output_is_input, remove_temp_dir, require_tool,
-    run_ffmpeg, run_quiet, subtitle_codec_for, subtitle_container_holds,
+    ffmpeg_base, make_temp_dir, refuse_output_is_input, remove_temp_dir, require_tool, run_ffmpeg,
+    run_quiet, subtitle_codec_for, subtitle_container_holds,
 };
-use crate::state::{DieOpts, die, die_with, info, not_ported, record_fallback, refuse, st};
+use crate::state::{DieOpts, die, die_with, info, record_fallback, refuse, st};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -275,9 +272,7 @@ fn write_ffmetadata(chapters: &[Chapter], path: &str) {
             format!("title={}", ffmeta_escape(&c.title)),
         ]);
     }
-    if crate::os::write_text(path, lines.join("\n") + "\n").is_err() {
-        not_ported(TOOL, "a chapter file that cannot be written");
-    }
+    crate::runner::write_own(path, &(lines.join("\n") + "\n"));
 }
 
 /// non_av_streams(path): the subtitle, data and attachment streams, without an MP4/MOV chapter
@@ -686,7 +681,6 @@ fn write_proposal(
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &[]);
     apply_common(TOOL, &opts, &mut a);
@@ -870,9 +864,6 @@ pub fn main() {
         non_av_streams(&input)
     };
     refuse_uncopyable_streams(&streams, &input, &output);
-    if ext_of(&output).to_lowercase() == ".wma" {
-        not_ported(TOOL, "a .wma output");
-    }
 
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), input.clone()]);

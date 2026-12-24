@@ -5,11 +5,6 @@
 //! time, faded; --rect cuts an exact box (crop.py). Where the picture sits in the written frame is
 //! measured, a crop that cuts something away is checked for luma motion/detail outside the kept
 //! window, and a zoom is checked frame for frame. tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, a --crop-path file that is not valid JSON (or
-//! cannot be read for a reason other than permission), a --crop-path number past 9e15, an aspect
-//! side of more than 30 digits, a centred --rect box of more than 30 digits, and the environment
-//! variables listed in runner::refuse_env.
 
 use crate::analysis::{
     display_size, input_length, own_length, picture_seek_kf, probe_soft, refuse_still,
@@ -35,10 +30,10 @@ use crate::fitting::{
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr, round_int};
 use crate::runner::{
-    absent_word, ffmpeg_base, refuse_env, refuse_output_is_input, require_tool, run_ffmpeg,
+    absent_word, ffmpeg_base, refuse_output_is_input, require_tool, run_ffmpeg,
     run_keeping_subtitles_relabel, run_quiet, with_mapped_chapters,
 };
-use crate::state::{die, info, not_ported, note, refuse, st, warn};
+use crate::state::{die, info, note, refuse, st, warn};
 use crate::{py_float, round_to};
 use serde_json::{Map, Value, json};
 
@@ -690,14 +685,6 @@ fn num(v: &Value) -> Option<f64> {
     v.as_f64().filter(|x| x.is_finite())
 }
 
-fn json_depth_ok(v: &Value, depth: usize) -> bool {
-    match v {
-        Value::Array(a) => depth <= 64 && a.iter().all(|x| json_depth_ok(x, depth + 1)),
-        Value::Object(o) => depth <= 64 && o.values().all(|x| json_depth_ok(x, depth + 1)),
-        _ => true,
-    }
-}
-
 /// fit.load_crop_path(path, sw, sh)
 fn load_crop_path(path: &str, sw: i64, sh: i64) -> CropPath {
     let bad = |msg: String, reason: &str, details: Vec<(&str, Value)>| -> ! {
@@ -739,20 +726,7 @@ fn load_crop_path(path: &str, sw: i64, sh: i64) -> CropPath {
         );
     }
     crate::bounds::refuse_input_outside(path);
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            bad("cannot be read: Permission denied".into(), inv, vec![])
-        }
-        Err(_) => not_ported(TOOL, "a --crop-path file that cannot be read"),
-    };
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|_| not_ported(TOOL, "a --crop-path file that is not valid JSON"));
-    let doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-        .unwrap_or_else(|_| not_ported(TOOL, "a --crop-path file that is not valid JSON"));
-    if !json_depth_ok(&doc, 1) {
-        bad("nested more than 64 levels deep".into(), inv, vec![]);
-    }
+    let doc = crate::pyjson::read_json_said(path).unwrap_or_else(|e| bad(e, inv, vec![]));
     let Some(obj) = doc.as_object() else {
         bad(
             "must be a JSON object holding `windows` (detection-skill/reframe@1) or `points`"
@@ -807,12 +781,7 @@ fn load_crop_path(path: &str, sw: i64, sh: i64) -> CropPath {
     };
     let whole = |v: &Value, what: &str| -> i64 {
         match num(v) {
-            Some(f) if f.fract() == 0.0 => {
-                if f.abs() > 9.0e15 {
-                    not_ported(TOOL, "a --crop-path number past 9e15");
-                }
-                f as i64
-            }
+            Some(f) if f.fract() == 0.0 => f as i64,
             _ => bad(
                 format!(
                     "{what} must be a whole number of pixels, got {}",
@@ -977,7 +946,6 @@ fn crop_path_commands(points: &[(f64, i64, i64, bool)], interp: &str) -> String 
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     if let Some(r) = a.int("rotate")
@@ -1069,7 +1037,6 @@ pub fn main() {
         let (x, y) = (it.next(), it.next());
         crop_rect(
             &RectCall {
-                tool: TOOL,
                 input: &input,
                 output: a.str("output"),
                 suffix: "fit",
@@ -1175,6 +1142,16 @@ pub fn main() {
         }
     }
 
+    // the length decides the retime a plan holds, so the source is bound before it is measured
+    if crate::planfile::asked() && duration.is_some() && std::path::Path::new(&input).is_file() {
+        let source = crate::stagecache::fingerprint(&input, false).unwrap_or_else(|e| {
+            let why = crate::pyjson::os_error(&e, &input);
+            die(format!(
+                "cannot fingerprint the source for the duration plan: {why}"
+            ))
+        });
+        crate::planfile::measures(source);
+    }
     let meta = probe(&input, Role::Input);
     if !truthy(&meta["video"]) {
         die("input has no video stream");
@@ -1401,7 +1378,7 @@ pub fn main() {
     let mut crop_window: Option<(&str, f64, f64)> = None;
     let (mut out_w, mut out_h) = (0i64, 0i64);
     if sized {
-        let ratio = aspect.as_deref().map(|s| parse_aspect(s, TOOL));
+        let ratio = aspect.as_deref().map(parse_aspect);
         (out_w, out_h) = frame_size(ratio, width, height, sw, sh);
         post.extend(enlarge_args(&meta, Some(out_w), Some(out_h)));
         if aspect.is_some()
@@ -1423,11 +1400,11 @@ pub fn main() {
             );
         }
         if let Some(cp_path) = &crop_path {
-            let ratio = parse_aspect(aspect.as_deref().unwrap(), TOOL);
+            let ratio = parse_aspect(aspect.as_deref().unwrap());
             let cp = load_crop_path(cp_path, sw, sh);
             let (ww, wh) = (cp.width, cp.height);
             if ratio.0 == 0 {
-                crate::state::py_crash("ZeroDivisionError: Fraction(0, 1)");
+                die("--aspect of 0 is no shape for --crop-path's window");
             }
             let (rn, rd) = ratio;
             let off_h = ((wh as i128) * rn - (ww as i128) * rd).abs() > rn;
@@ -1470,9 +1447,8 @@ pub fn main() {
                     g(last.0)
                 ));
             }
-            let Ok(cmd_file) = crate::os::mkstemp("ffskill_croppath_", ".cmd") else {
-                not_ported(TOOL, "a run with no temporary file")
-            };
+            let cmd_file = crate::os::mkstemp("ffskill_croppath_", ".cmd")
+                .unwrap_or_else(|e| crate::runner::no_room(&e));
             st().temp_files.push(cmd_file.clone());
             let _ = crate::os::write_text(&cmd_file, crop_path_commands(&cp.points, &interp));
             vf.push(format!("sendcmd=f={}", escape_filter_path(&cmd_file)));
@@ -1801,7 +1777,7 @@ pub fn main() {
     };
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
+    let v = result_video(&output, &result);
     let mut msg = format!(
         "wrote {output} ({}, {}x{})",
         fmt_secs(result["duration"].as_f64()),

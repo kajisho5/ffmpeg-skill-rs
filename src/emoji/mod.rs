@@ -329,7 +329,7 @@ fn drawn(text: &str, side: usize, style: &str, fonts_dir: Option<&str>) -> Optio
 /// Does libass draw an emoji in colour?
 fn color_probe() -> Option<bool> {
     let picture = drawn("🎉", 64, "", None)?;
-    Some(picture.chunks_exact(3).any(|p| {
+    Some(picture.as_chunks::<3>().0.iter().any(|p| {
         let (low, high) = (p.iter().min().unwrap(), p.iter().max().unwrap());
         high - low > 40
     }))

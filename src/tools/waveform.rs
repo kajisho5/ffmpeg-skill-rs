@@ -6,9 +6,6 @@
 //!
 //! A --title and the captions of --srt or --text are drawn on the finished picture by the graphics
 //! and caption tools.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     default_font_file, input_length, measured_peak_dbfs, sound_clock, square_pixels,
@@ -28,7 +25,7 @@ use crate::probe::{Role, probe};
 use crate::py::{g, path_stem, path_str, path_suffix, path_with_name, py_str, round_int};
 use crate::round_to;
 use crate::runner::{
-    AUDIO_MEDIA_EXT, absent_word, ext_of, ffmpeg_base, refuse_env, refuse_existing_outputs,
+    AUDIO_MEDIA_EXT, absent_word, ext_of, ffmpeg_base, refuse_existing_outputs,
     refuse_output_is_input, require_filter, run_ffmpeg, sibling_temp, still_input_args,
 };
 use crate::stage::{dry_run_first, finish_with, option_args};
@@ -359,7 +356,6 @@ fn pad_filters(out_w: i64, out_h: i64, fill: &str, color: &str) -> String {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));
@@ -796,7 +792,7 @@ pub fn main() {
             if let Some(b) = &brand {
                 argv.extend(["--brand".into(), b.clone()]);
             }
-            finish_with(TOOL, "graphics", argv);
+            finish_with("graphics", argv);
             stages.push("title");
             current = to.clone();
         }
@@ -807,7 +803,7 @@ pub fn main() {
                 argv.extend(["--platform".into(), p.clone()]);
             }
             argv.extend(["-o".into(), output.clone()]);
-            finish_with(TOOL, "caption", argv);
+            finish_with("caption", argv);
             stages.push("captions");
         }
     } else {

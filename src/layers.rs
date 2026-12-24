@@ -230,12 +230,11 @@ pub fn window_expr_checked(
     if rate != 0.0 && !truthy(&video(meta)["variable_frame_rate_suspected"]) {
         let v0 = crate::decision::stream_starts(meta).0;
         for t in [start, end].into_iter().flatten() {
-            let x = (t - v0) * rate;
-            if x.is_nan() {
-                crate::state::py_crash("ValueError: cannot convert float NaN to integer");
-            }
-            if x.is_infinite() {
-                crate::state::py_crash("OverflowError: cannot convert float infinity to integer");
+            if !((t - v0) * rate).is_finite() {
+                crate::state::die(format!(
+                    "a layer at {} s: no frame is there",
+                    crate::py::g(t)
+                ));
             }
         }
     }

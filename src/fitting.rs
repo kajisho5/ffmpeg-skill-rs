@@ -22,58 +22,17 @@ fn frac(n: i128, d: i128) -> Frac {
     if d < 0 { (-n, -d) } else { (n, d) }
 }
 
-/// int(text) as Python reads one side of an aspect: whitespace around, a sign, underscores
-/// between digits; None past 30 digits (refused by the caller as not ported).
-fn py_int(text: &str) -> Result<i128, bool> {
-    let t = text.trim();
-    let (neg, body) = match t.as_bytes().first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
+/// decision.aspect_ratio(value): W:H as an exact ratio of two plain whole numbers above 0, None when it
+/// is not one.
+pub fn aspect_ratio(value: &str) -> Option<Frac> {
+    let (w, h) = value.split_once(':')?;
+    let side = |p: &str| {
+        // no picture has a side of more digits than can be reckoned with here
+        let plain = !p.is_empty() && p.len() <= 30 && p.bytes().all(|b| b.is_ascii_digit());
+        let number = p.parse::<i128>().ok().filter(|_| plain);
+        number.filter(|n| *n > 0)
     };
-    if body.is_empty()
-        || body.starts_with('_')
-        || body.ends_with('_')
-        || body.contains("__")
-        || !body.chars().all(|c| c.is_ascii_digit() || c == '_')
-    {
-        return Err(false);
-    }
-    let digits: String = body.chars().filter(|c| *c != '_').collect();
-    let digits = digits.trim_start_matches('0');
-    if digits.len() > 30 {
-        return Err(true);
-    }
-    let v: i128 = if digits.is_empty() {
-        0
-    } else {
-        digits.parse().unwrap()
-    };
-    Ok(if neg { -v } else { v })
-}
-
-/// decision.aspect_ratio(value): W:H as an exact ratio of two plain whole numbers above 0, None
-/// when it is not one. `tool` names the port that refuses a side of more than 30 digits.
-pub fn aspect_ratio(value: &str, tool: &str) -> Option<Frac> {
-    // decision.whole_numbers(value, ":", 2): each side a plain whole number, and above 0
-    let parts: Vec<&str> = value.split(':').collect();
-    if parts.len() != 2
-        || !parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    let side = |p: &str| match py_int(p) {
-        Ok(v) => Some(v),
-        Err(true) => crate::state::not_ported(tool, "an aspect side of more than 30 digits"),
-        Err(false) => None,
-    };
-    let (w, h) = (side(parts[0])?, side(parts[1])?);
-    if w == 0 || h == 0 {
-        return None;
-    }
-    Some(frac(w, h))
+    Some(frac(side(w)?, side(h)?))
 }
 
 /// round(Fraction) halves to even.
@@ -444,9 +403,8 @@ pub fn measure_picture(
 }
 
 /// fit.parse_aspect(value): the ratio, or the die() fit.py gives a bad one.
-pub fn parse_aspect(value: &str, tool: &str) -> Frac {
-    aspect_ratio(value, tool)
-        .unwrap_or_else(|| die(format!("bad aspect '{value}', use W:H like 16:9")))
+pub fn parse_aspect(value: &str) -> Frac {
+    aspect_ratio(value).unwrap_or_else(|| die(format!("bad aspect '{value}', use W:H like 16:9")))
 }
 
 /// format(x, ".{p}g")
@@ -561,7 +519,6 @@ fn shown(v: &Option<Num>) -> String {
 
 /// The call of fit.crop_rect(): the box, and the run's own settings.
 pub struct RectCall<'a> {
-    pub tool: &'a str,
     pub input: &'a str,
     pub output: Option<String>,
     pub suffix: &'a str,
@@ -605,7 +562,9 @@ pub fn crop_rect(c: &RectCall, w: Num, h: Num, x: Option<Num>, y: Option<Num>) -
         (Some(x), Some(y)) => (x, y),
         _ => {
             if ws.len() > 30 || hs.len() > 30 {
-                crate::state::not_ported(c.tool, "a centred box of more than 30 digits");
+                die(format!(
+                    "a box of {ws}x{hs} is larger than the picture ({sw}x{sh})"
+                ));
             }
             let (cx, cy) = ((sw - wv).div_euclid(2), (sh - hv).div_euclid(2));
             ((cx, cx.to_string()), (cy, cy.to_string()))
@@ -646,7 +605,7 @@ pub fn crop_rect(c: &RectCall, w: Num, h: Num, x: Option<Num>, y: Option<Num>) -
     }
     let dropped = run_keeping_subtitles(cmd, &output);
     let result = probe(&output, Role::Output);
-    let v = crate::emit::result_video(&result);
+    let v = crate::emit::result_video(&output, &result);
     crate::state::info(&format!(
         "wrote {output} ({}, {}x{})",
         fmt_secs(result["duration"].as_f64()),
@@ -657,5 +616,5 @@ pub fn crop_rect(c: &RectCall, w: Num, h: Num, x: Option<Num>, y: Option<Num>) -
         &output,
         vec![("dropped_non_av_streams".into(), json!(dropped))],
     );
-    std::process::exit(0)
+    crate::state::leave()
 }

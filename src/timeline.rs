@@ -5,7 +5,7 @@
 //! Fractions are exact and held in 128 bits: a value whose arithmetic does not fit is refused.
 
 use crate::analysis::display_size;
-use crate::brand::{py_float_of, py_int, type_name};
+use crate::brand::{number_of, type_name};
 use crate::decision::{
     Frac, TimeError, drop_frame, exact_rate_opt, frac_of_f64, frame_window, limit_denominator,
     parse_time, start_tc_frames, stream_starts, tc_label, tc_text, truthy,
@@ -15,7 +15,7 @@ use crate::platforms::{frame_and_safe, resolve};
 use crate::py::{g, path_stem, round_int};
 use crate::runner::{abspath, basename};
 use crate::stage::py_text;
-use crate::state::{not_ported, parse_py_float, parse_py_int};
+use crate::state::{die, parse_py_float, parse_py_int};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -107,7 +107,9 @@ const OVERLAY_POS: [&str; 9] = [
 // ---- exact fractions ---------------------------------------------------------------------------
 
 fn overflow() -> ! {
-    not_ported("render", "a timeline time or speed too fine for 128 bits")
+    die(
+        "a time or a speed of this project is written too fine to be counted exactly: round it to a few decimals",
+    )
 }
 
 fn mul(a: i128, b: i128) -> i128 {
@@ -142,7 +144,7 @@ fn fmul(a: Frac, b: Frac) -> Frac {
 
 fn fdiv(a: Frac, b: Frac) -> Frac {
     if b.0 == 0 {
-        crate::state::py_crash("ZeroDivisionError: Fraction(0, 0)");
+        die("a speed or a frame rate in the timeline is 0");
     }
     fmul(a, norm(b.1, b.0))
 }
@@ -346,7 +348,9 @@ fn side(v: &Value, key: &str) -> Res<Option<i64>> {
     }
     let n = number(v, &format!("frame.{key}"), None, true)?.trunc();
     if n > 1e9 {
-        not_ported("render", "a timeline frame side past 1e9");
+        die(format!(
+            "frame.{key} is {n:e} pixels, more than any picture has"
+        ));
     }
     Ok(Some(n as i64))
 }
@@ -382,7 +386,7 @@ pub fn build<'a>(
     let rate = exact_rate(fps)?;
     let aspect = &frame["aspect"];
     let ratio = if truthy(aspect) {
-        let r = aspect_ratio(&py_text(aspect), "render");
+        let r = aspect_ratio(&py_text(aspect));
         if r.is_none() {
             return Err(format!(
                 "frame.aspect {}: use W:H with whole numbers, like 16:9 (ffmpeg-skill fit refuses it too)",
@@ -761,7 +765,10 @@ fn to_edl(tl: &Timeline) -> Res<String> {
         ));
     }
     if fps < 1 {
-        crate::state::py_crash("ZeroDivisionError: integer division or modulo by zero");
+        return Err(format!(
+            "an EDL counts whole frames a second, and this timeline has {} -- export .fcpxml, .xml or .otio",
+            crate::py::g(float(tl.rate))
+        ));
     }
     let tc = |f: i128| tc_text(f, fps);
     let mut lines = vec![
@@ -1209,23 +1216,24 @@ fn xmeml_overlays(tl: &Timeline) -> Res<(Vec<Layer>, Vec<String>, Vec<String>)> 
         let given_margin = num("margin", None, 24.0)?.trunc();
         // decision.layer_defaults(): overlay.py's own reading of the brand
         let b = |key: &str| tl.brand.map(|b| &b[key]);
+        let own_number = |key: &str| tl.brand.map(|b| number_of(b, &b[key], key));
         let logo = kind == "logo";
         let own = b("logo_position").filter(|_| logo);
         let raw_pos = given("position")
             .or(own)
             .map_or("top-right".into(), py_text);
         let raw_opacity = if logo && given("opacity").is_none() {
-            b("logo_opacity").map_or(1.0, py_float_of)
+            own_number("logo_opacity").unwrap_or(1.0)
         } else {
             given_opacity
         };
         let raw_scale = match given("scale") {
             Some(v) => Some(v.clone()),
-            None if logo => Some(json!(b("logo_scale").map_or(160, py_int) as i64)),
+            None if logo => Some(json!(own_number("logo_scale").unwrap_or(160.0) as i64)),
             None => None,
         };
-        let margin = match b("safe_margin") {
-            Some(m) if given("margin").is_none() => py_int(m) as f64,
+        let margin = match own_number("safe_margin") {
+            Some(m) if given("margin").is_none() => m.trunc(),
             _ => given_margin,
         };
         let platform_margins = given("margin").is_none() && margin == 24.0;

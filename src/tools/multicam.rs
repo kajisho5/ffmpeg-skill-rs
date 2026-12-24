@@ -4,9 +4,6 @@
 //! seconds, or to the loudest camera); the sound from one input, ended with the reference to the
 //! sample. --edl and --write-project record the cut decision beside the render.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     decode_pcm_mono, display_size, guard_sidecar, input_length, rms_envelope, square_pixels,
@@ -22,7 +19,7 @@ use crate::decision::{
 use crate::emit::{emit, emit_none};
 use crate::probe::{Role, probe};
 use crate::py::{g, repr, round_int};
-use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg};
+use crate::runner::{ffmpeg_base, run_ffmpeg};
 use crate::state::{
     DieOpts, die, die_with, info, note, parse_py_int, record_fallback, record_skip, st, warn,
 };
@@ -263,7 +260,6 @@ fn energy_switch(
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut p = parse_many(TOOL, &opts, "inputs", &[]);
     p.vals.insert("crf", Val::Int(18));

@@ -3,16 +3,11 @@
 //! box inside the frame (refused, never rounded), an odd --x/--y taken as given (crop's exact=1),
 //! centred when --x/--y are left out; a VFR source (or --fps) conformed, subtitle and data streams
 //! kept where the container takes them. tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, a centred --rect whose width or height has more
-//! than 30 digits (Python prints the centred corner as an exact big integer), and the environment
-//! variables listed in runner::refuse_env.
 
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
 use crate::decision::X264_PRESETS;
 use crate::fitting::{RectCall, crop_rect, rect_numbers};
 use crate::py::repr;
-use crate::runner::refuse_env;
 use crate::state::die;
 
 const TOOL: &str = "crop";
@@ -64,7 +59,6 @@ fn options() -> Vec<Opt> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));
@@ -96,7 +90,6 @@ pub fn main() {
     }
     crop_rect(
         &RectCall {
-            tool: TOOL,
             input: &a.input,
             output: a.str("output"),
             suffix: "crop",

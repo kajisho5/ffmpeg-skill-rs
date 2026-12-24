@@ -7,9 +7,6 @@
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
 //! --keep-alpha grades the colour and leaves the alpha of the source as it is (`alpha.rs`).
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::alpha::{self, Done};
 use crate::analysis::run_analysis;
@@ -25,10 +22,10 @@ use crate::levels::{LEGAL_RANGE_CHOICES, analyze_levels, legal_limits, measure_s
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str};
 use crate::runner::{
-    absent_word, carried_stream_maps, ext_of, fail_if_classified, ffmpeg_base, refuse_env,
-    require_tool, run_ffmpeg, run_keeping_subtitles, run_quiet,
+    absent_word, carried_stream_maps, ext_of, fail_if_classified, ffmpeg_base, require_tool,
+    run_ffmpeg, run_keeping_subtitles, run_quiet,
 };
-use crate::state::{DieOpts, die, die_with, info, parse_py_float, py_crash, refuse, st, warn};
+use crate::state::{DieOpts, die, die_with, info, parse_py_float, refuse, st, warn};
 use serde_json::{Value, json};
 
 const TOOL: &str = "color";
@@ -577,20 +574,10 @@ fn verified(extra: &mut Vec<(String, Value)>, steps: Value) {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse(TOOL, &opts);
     let modes = ["to_sdr", "lut", "retag", "strip_dovi", "correct"];
-    let given = modes.iter().filter(|m| a.given.contains(m)).count();
-    if given == 0 {
-        crate::args::usage_error(
-            TOOL,
-            "one of the arguments --to-sdr --lut --retag --strip-dovi --correct is required",
-        );
-    }
-    if given > 1 {
-        crate::args::usage_error(TOOL, "argument: not allowed with another mode argument");
-    }
+    crate::args::one_of(TOOL, &opts, &a, &modes, true);
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let to_sdr = a.flag("to_sdr");
@@ -743,12 +730,9 @@ pub fn main() {
         cmd.push(output.clone());
         run_ffmpeg(cmd, true);
         let r = probe(&output, Role::Output);
-        if r["video"].is_null() {
-            py_crash("TypeError: 'NoneType' object is not subscriptable");
-        }
         info(&format!(
             "wrote {output} (dolby_vision={})",
-            py_str(&r["video"]["dolby_vision"])
+            py_str(&crate::emit::result_video(&output, &r)["dolby_vision"])
         ));
         emit(&output, vec![]);
         return;
@@ -903,6 +887,7 @@ pub fn main() {
         cmd.push(cfr_at_input(&graph, &meta, None, "[0:v]", None));
         cmd.extend(["-map", "[ka_v]", "-map", &sound].map(String::from));
         cmd.extend(line.video_args());
+        crate::gpu::note_alpha(line.name);
         cmd.extend(alpha::tag_args(&meta));
         cmd.extend(cfr_args(&meta, None));
         if has_audio {
@@ -924,10 +909,7 @@ pub fn main() {
     }
     let dropped = run_keeping_subtitles(cmd, &output);
     let r = probe(&output, Role::Output);
-    let rv = &r["video"];
-    if rv.is_null() {
-        py_crash("TypeError: 'NoneType' object is not subscriptable");
-    }
+    let rv = crate::emit::result_video(&output, &r);
     info(&format!(
         "wrote {output} ({}, {}x{}, {}/{}, {tag})",
         fmt_secs(r["duration"].as_f64()),

@@ -6,14 +6,11 @@
 //! written file's first seam is measured (picture step against the typical step, sound level
 //! step) and its length checked against the one asked.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): a loop of more than 100000 repeats, --plan, --hw, and the
-//! environment variables listed in runner::refuse_env.
 
 use crate::analysis::{
     decode_gray_frames, decode_pcm_mono_at, input_length, own_length, refuse_still,
 };
-use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, usage_error};
+use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts};
 use crate::decision::{
     HELD_FRAMES_WARN_BYTES, Rate, X264_PRESETS, aac_args, av_trim_fill, cfr_args, concat_list_line,
     default_output, fmt_secs, held_frames_bytes, length_output_t, stream_starts, time_arg, truthy,
@@ -24,13 +21,26 @@ use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr, round_int};
 use crate::round_to;
 use crate::runner::{
-    abspath, ffmpeg_base, make_temp_dir, refuse_env, refuse_output_is_input, remove_temp_dir,
-    require_filter, require_tool, run_ffmpeg, run_quiet,
+    abspath, ffmpeg_base, make_temp_dir, refuse_output_is_input, remove_temp_dir, require_filter,
+    require_tool, run_ffmpeg, run_quiet,
 };
-use crate::state::{die, info, not_ported, parse_py_float, py_crash, st, warn};
+use crate::state::{die, die_hint, info, parse_py_float, st, warn};
 use serde_json::{Value, json};
 
 const TOOL: &str = "loop";
+/// More repeats than anybody watches; each is a line of a list ffmpeg reads.
+const MOST: f64 = 100_000.0;
+
+fn too_often(repeats: f64) -> ! {
+    die_hint(
+        format!(
+            "{} repeats are more than the {} one run makes",
+            crate::py::g(repeats),
+            crate::py::g(MOST)
+        ),
+        "loop the clip once to a longer one, then loop that",
+    )
+}
 const LOOP_FILTER_MAX_FRAMES: i64 = 32767;
 const MAX_PLAUSIBLE_FPS: f64 = 240.0;
 const SEAM_W: usize = 64;
@@ -347,22 +357,9 @@ fn measure_seam(output: &str, unit: f64, out_dur: f64, fps: f64, has_audio: bool
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_opts(TOOL, &opts, true, &[]);
-    let (times_given, duration_given) = (a.given.contains(&"times"), a.given.contains(&"duration"));
-    if times_given && duration_given {
-        usage_error(
-            TOOL,
-            "argument --duration: not allowed with argument --times/--count",
-        );
-    }
-    if !times_given && !duration_given {
-        usage_error(
-            TOOL,
-            "one of the arguments --times/--count --duration is required",
-        );
-    }
+    crate::args::one_of(TOOL, &opts, &a, &["times", "duration"], true);
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;
@@ -410,15 +407,12 @@ pub fn main() {
         let frames = conformed_frames(v, fps, src_dur);
         require_filter("xfade", "--crossfade");
         let fade = time_arg(&cf, "--crossfade", v["fps"].as_f64());
-        if !fade.is_finite() {
+        let scaled = fade * fps;
+        if !scaled.is_finite() {
             die(format!(
                 "--crossfade must be a finite number of seconds, got {}",
                 repr(&cf)
             ));
-        }
-        let scaled = fade * fps;
-        if !scaled.is_finite() {
-            py_crash("OverflowError: cannot convert float infinity to integer");
         }
         // round() is a Python int of any size: compared and divided as one before it is used
         let ff = scaled.round_ties_even();
@@ -465,14 +459,14 @@ pub fn main() {
                 ));
             }
             let n = (target / unit).ceil() - 1.0;
-            if n > 100_000.0 {
-                not_ported(TOOL, "a loop of more than 100000 repeats");
+            if n > MOST {
+                too_often(n);
             }
             (Some(target), n as i128)
         }
     };
-    if !boomerang && stream_loop + 1 > 100_000 {
-        not_ported(TOOL, "a loop of more than 100000 repeats");
+    if !boomerang && (stream_loop + 1) as f64 > MOST {
+        too_often((stream_loop + 1) as f64);
     }
 
     let vfr = truthy(&v["variable_frame_rate_suspected"]);
@@ -521,9 +515,7 @@ pub fn main() {
             );
         }
         let line = concat_list_line(&repeat) + "\n";
-        if crate::os::write_text(&listfile, line.repeat((stream_loop + 1) as usize)).is_err() {
-            not_ported(TOOL, "a loop list that cannot be written");
-        }
+        crate::runner::write_own(&listfile, &line.repeat((stream_loop + 1) as usize));
         let (vtrim, atrim) = av_trim_fill(concat_first_frame(&listfile), None, 0.0);
         let mut vtrim = with_cfr(&vtrim, &meta, conform);
         cmd = ffmpeg_base();
@@ -602,7 +594,7 @@ pub fn main() {
         return;
     }
     let result = probe(&output, Role::Output);
-    let rv = result_video(&result);
+    let rv = result_video(&output, &result);
     let out_dur = result["duration"].as_f64().unwrap_or(0.0);
     let tolerance = 1.5 / fps;
     let verification = json!([{"step": "duration", "requested": round_to(requested, 3),

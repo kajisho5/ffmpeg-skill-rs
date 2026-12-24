@@ -11,11 +11,11 @@ use crate::os::{
 use crate::probe::MEDIA_EXT;
 use crate::project::{brand_asset_files, input_files, repr60, under};
 use crate::py::repr;
-use crate::pyjson::{JsonError, dumps_sorted_ascii, os_error, parse_json};
+use crate::pyjson::{dumps_sorted_ascii, os_error, parse_json};
 use crate::runner::{dirname, realpath};
 use crate::stage::py_text;
 use crate::stagecache::{file_key, sha1_hex};
-use crate::state::{die, not_ported, py_crash, st, warn};
+use crate::state::{die, note, st, warn};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -111,7 +111,9 @@ pub fn clip_index(recipe: &Value) -> Option<usize> {
         _ => return None,
     };
     if n > 10_000 {
-        not_ported(TOOL, "a clip_key past 10000");
+        die(format!(
+            "recipe.clip_key {n}: no project holds that many clips"
+        ));
     }
     usize::try_from(n).ok()
 }
@@ -301,13 +303,17 @@ fn entries(dir: &str) -> Vec<String> {
     match std::fs::read_dir(dir) {
         Ok(d) => d
             .flatten()
-            .map(|e| match e.file_name().into_string() {
-                Ok(n) => n,
-                Err(_) => not_ported(TOOL, "a file name that is not UTF-8"),
+            .filter_map(|e| match e.file_name().into_string() {
+                Ok(n) => Some(n),
+                Err(n) => {
+                    let shown = n.to_string_lossy();
+                    note(format!("{shown}: left out, a name that is no text"));
+                    None
+                }
             })
             .collect(),
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => vec![],
-        Err(e) => py_crash(&format!("OSError: {}", os_error(&e, dir))),
+        Err(e) => die(format!("the folder cannot be read: {}", os_error(&e, dir))),
     }
 }
 
@@ -374,13 +380,19 @@ pub fn scan(folder: &str, pattern: &str, outdir: &str) -> (Vec<String>, Vec<Stri
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
     if parts.is_empty() {
-        py_crash("IndexError: tuple index out of range");
+        die(format!(
+            "\"glob\" names no file: {}",
+            crate::py::repr(pattern)
+        ));
     }
     if glob.ends_with(|c| HERE.is_sep(c)) {
         parts.push("");
     }
     if parts.iter().any(|p| p.contains("**") && *p != "**") {
-        py_crash("ValueError: Invalid pattern: '**' can only be an entire path component");
+        die(format!(
+            "\"glob\" {}: '**' stands alone between two slashes",
+            crate::py::repr(pattern)
+        ));
     }
     if !Path::new(folder).is_dir() {
         return (vec![], vec![]);
@@ -507,9 +519,7 @@ pub fn recipe_key(recipe: &Value) -> String {
         let path = py_text(&recipe["project"]);
         match std::fs::read(&path) {
             Ok(bytes) => {
-                let Ok(text) = String::from_utf8(bytes) else {
-                    not_ported(TOOL, "a recipe.project that is not UTF-8")
-                };
+                let text = String::from_utf8_lossy(&bytes);
                 let text = text.replace("\r\n", "\n").replace('\r', "\n");
                 content = format!("{text}\0{}", project_files_key(recipe, &path, &text));
             }
@@ -543,10 +553,8 @@ pub fn recipe_key(recipe: &Value) -> String {
 }
 
 fn project_files_key(recipe: &Value, path: &str, text: &str) -> String {
-    let mut proj = match parse_json(text) {
-        Ok(p) => p,
-        Err(JsonError::Value(_)) => return String::new(),
-        Err(JsonError::NotPorted(what)) => not_ported(TOOL, what),
+    let Ok(mut proj) = parse_json(text) else {
+        return String::new();
     };
     if !proj.is_object() {
         return String::new();
@@ -575,8 +583,7 @@ fn project_files_key(recipe: &Value, path: &str, text: &str) -> String {
 pub fn read(path: &str) -> Value {
     let mut recipe = match crate::pyjson::read_json(path) {
         Ok(v) => v,
-        Err(JsonError::Value(e)) => die(format!("cannot read recipe: {e}")),
-        Err(JsonError::NotPorted(what)) => not_ported(TOOL, what),
+        Err(e) => die(format!("cannot read recipe: {e}")),
     };
     if !recipe.is_object() {
         die("cannot read recipe: not a JSON object");
@@ -589,27 +596,6 @@ pub fn read(path: &str) -> Value {
         }
     }
     recipe
-}
-
-/// emit.shown(name): unsafe characters and line breaks written as escapes.
-pub fn shown(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        let u = c as u32;
-        let unsafe_char = (u < 0x20 && c != '\t')
-            || (0x7f..0xa0).contains(&u)
-            || matches!(u, 0x2028 | 0x2029 | 0x200e | 0x200f)
-            || (0x202a..0x202f).contains(&u)
-            || (0x2066..0x206a).contains(&u);
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            _ if unsafe_char && u < 0x100 => out.push_str(&format!("\\x{u:02x}")),
-            _ if unsafe_char => out.push_str(&format!("\\u{u:04x}")),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// An item's output fields for its row.

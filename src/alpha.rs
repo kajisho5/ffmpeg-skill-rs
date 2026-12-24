@@ -154,7 +154,8 @@ pub fn line(a: &Parsed, flag: &str, output: Option<&str>) -> Option<&'static Lin
             None,
         );
     }
-    if let Some(codec) = st().codec.clone() {
+    let codec = st().codec.clone();
+    if let Some(codec) = codec {
         input(
             format!(
                 "{flag} writes its own alpha line (--alpha-codec); --codec {codec} cannot carry an alpha channel"

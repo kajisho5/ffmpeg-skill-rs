@@ -4,9 +4,6 @@
 //! letterbox drawn in --background; the grid ends with its shortest clip or, with --pad, holds the
 //! shorter ones out to the longest; --audio-from's track is conformed to the grid's length to the
 //! sample. A still cell lasts as long as the grid. tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the
-//! environment variables listed in runner::refuse_env.
 
 use crate::analysis::{input_length, is_still_input, square_pixels};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_many, refuse_unread};
@@ -21,7 +18,7 @@ use crate::fonts::{Asked, script_font_for_text};
 use crate::probe::{Role, probe};
 use crate::py::{escape_drawtext, py_str};
 use crate::runner::{
-    drawtext_text_opts, ffmpeg_base, ffmpeg_filters, refuse_env, run_ffmpeg, still_input_args,
+    drawtext_text_opts, ffmpeg_base, ffmpeg_filters, run_ffmpeg, still_input_args,
 };
 use crate::state::{DieOpts, die, die_with, info, note, record_fallback};
 use crate::text::{drawtext_fontfile, font_choice, record_font_choice, width_em};
@@ -136,7 +133,6 @@ fn fit_label(stem: &str, cell_width: i128, font_size: i128) -> String {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_many(TOOL, &opts, "inputs", &["cols", "rows"]);
     a.vals.insert("crf", Val::Int(18));
@@ -507,7 +503,7 @@ pub fn main() {
     run_ffmpeg(cmd, true);
 
     let result = probe(&output, Role::Output);
-    let v = result_video(&result);
+    let v = result_video(&output, &result);
     info(&format!(
         "wrote {output} ({}, {}x{}, {cols}x{rows} grid, {n} clips, {})",
         fmt_secs(result["duration"].as_f64()),

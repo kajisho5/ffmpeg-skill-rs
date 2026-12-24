@@ -6,10 +6,6 @@
 //! frame, rate, length and streams. Subtitle and data streams are kept where the container takes
 //! them; --max-mb encodes in two passes to a size, --repair remuxes a damaged file.
 //! tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): the alpha presets (prores4444, prores4444xq, qtrle,
-//! vp9-alpha, hap-alpha, key-fill, png-sequence), --plan, --hw, a VideoToolbox line in place of a
-//! missing libx264/libx265, and the environment variables listed in runner::refuse_env.
 
 use crate::alpha::{self, Stats};
 use crate::analysis::{
@@ -18,13 +14,12 @@ use crate::analysis::{
 };
 use crate::args::{
     Opt, Ty, Val, apply_common, choice, common, opt, parse_optional_input, refuse_unread,
-    usage_error,
 };
 use crate::color::{bt709_label_filter, validate_color};
 use crate::decision::{
     Rate, bt709_matrix_args, bt709_matrix_filter, bt709_tag_args, cfr_args, default_output,
     default_output_ext, encoder_args, fmt_secs, frac_of_f64, hdr_rgb_matrix_args,
-    hdr_rgb_matrix_filter, hdr_tag_args, limit_denominator, refuse_vt_in_place_of, truthy,
+    hdr_rgb_matrix_filter, hdr_tag_args, limit_denominator, truthy,
 };
 use crate::emit::{emit, stream_inventory_step};
 use crate::fitting::{
@@ -36,12 +31,12 @@ use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr, round_int};
 use crate::runner::{
     AUDIO_MEDIA_EXT, Output, carried_stream_maps, child_args, fail_if_classified, ffmpeg_base,
-    ffmpeg_encoders, file_identity, gpu_family, make_temp_dir, probed_maps, refuse_env,
-    remove_temp_dir, require_tool, run_ffmpeg, run_quiet, run_tool, subtitle_codec_for,
+    ffmpeg_encoders, file_identity, make_temp_dir, probed_maps, remove_temp_dir, require_tool,
+    run_ffmpeg, run_quiet, run_tool, subtitle_codec_for,
 };
 use crate::state::{
-    DieOpts, die, die_hint, die_with, info, not_ported, note, parse_py_float, record_fallback,
-    record_skip, refuse, st, warn,
+    DieOpts, die, die_hint, die_with, info, note, parse_py_float, record_fallback, record_skip,
+    refuse, st, warn,
 };
 use crate::{compact, py_float, round_to};
 use serde_json::{Map, Value, json};
@@ -1214,7 +1209,12 @@ fn size_video_args(
         .map(|i| video[i + 1].as_str());
     if enc != Some("libx264") || !video.iter().any(|a| a == "-crf") {
         die(format!(
-            "--max-mb runs a two-pass x264 encode; --preset {preset_name} does not encode with x264"
+            "--max-mb runs a two-pass x264 encode; --preset {preset_name} does not encode with x264{}",
+            if st().gpu.on {
+                " (--hw puts it on the GPU encoder, which takes no two-pass line here)"
+            } else {
+                ""
+            }
         ));
     }
     if !max_mb.is_finite() || max_mb <= 0.0 {
@@ -1478,6 +1478,11 @@ fn key_fill(k: &KeyFill) {
     let key = format!("{}_key.mov", &output[..output.len() - ext.len()]);
     crate::analysis::guard_sidecar(output, &[k.input], &[&key]);
     crate::analysis::guard_sidecar(&key, &[k.input], &[output]);
+    if st().gpu.on {
+        note(
+            "--hw: --preset key-fill stays on prores_ks: one ffmpeg run writes the fill and the key as a pair, and VideoToolbox's ProRes encoder is not used for it",
+        );
+    }
     let mut fill_parts: Vec<String> = k.vf.to_vec();
     if k.mode == "premultiplied" {
         fill_parts.push("premultiply=inplace=1".into());
@@ -1850,10 +1855,12 @@ fn png_sequence(
     }
     let prefix = format!(".{}.ffskill-", crate::runner::basename(&abs));
     let stage = crate::runner::make_dir_in(&parent, &prefix).unwrap_or_else(|e| {
-        crate::state::py_crash(&format!(
-            "OSError: {}",
-            crate::pyjson::os_error(&e, &parent)
-        ))
+        let why = crate::pyjson::os_error(&e, &parent);
+        die_with(
+            "output",
+            format!("the folder of the output takes no new file: {why}"),
+            DieOpts::default(),
+        )
     });
     st().temp_dirs.push(stage.clone());
     st().written.insert(crate::runner::realpath(&stage));
@@ -1987,25 +1994,10 @@ fn png_sequence(
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_optional_input(TOOL, &opts);
-    if a.given.contains(&"normalize") && a.given.contains(&"no_normalize") {
-        let second = if a.given.iter().position(|d| *d == "normalize")
-            < a.given.iter().position(|d| *d == "no_normalize")
-        {
-            ("--no-normalize", "--normalize")
-        } else {
-            ("--normalize", "--no-normalize")
-        };
-        usage_error(
-            TOOL,
-            &format!(
-                "argument {}: not allowed with argument {}",
-                second.0, second.1
-            ),
-        );
-    }
+    let one = ["normalize", "no_normalize"];
+    crate::args::one_of(TOOL, &opts, &a, &one, false);
     apply_common(TOOL, &opts, &mut a);
     let mut preset_name = a.str("preset");
     let table = presets();
@@ -2024,7 +2016,7 @@ pub fn main() {
         } else {
             println!("{}", rows.join("\n"));
         }
-        std::process::exit(0);
+        crate::state::leave();
     }
     let input = a.input.clone();
     let Some(preset_name) = preset_name.filter(|_| !input.is_empty()) else {
@@ -2447,14 +2439,9 @@ pub fn main() {
             if st().fast { "veryfast" } else { "medium" },
             &meta,
         );
-        let mut i = 0;
-        while i < video.len() {
-            if video[i] == "-movflags" {
-                video.drain(i..(i + 2).min(video.len()));
-            } else {
-                i += 1;
-            }
-        }
+        let as_built = video.clone();
+        crate::gpu::without_movflags(&mut video);
+        crate::gpu::line_changed(&as_built, &video);
     }
     if let Some(c) = crf
         && p.codec.is_none() // else the encoder's own line took it, an HDR one's two more kept
@@ -2469,15 +2456,13 @@ pub fn main() {
         video[i + 1] = "veryfast".into();
     }
     let tag_bt709 = !p.intermediate && p.codec.is_none();
-    if p.codec.is_none() && !video.is_empty() {
-        // hw_preset_video(): a VideoToolbox line only on macOS, where libx264/libx265 is missing
-        let enc = video
-            .iter()
-            .position(|a| a == "-c:v")
-            .map(|i| video[i + 1].clone());
-        if let Some(e) = enc {
-            refuse_vt_in_place_of(&e);
-        }
+    let master = video.iter().any(|a| a == "prores_ks");
+    if p.alpha && master && st().gpu.on {
+        note(format!(
+            "--hw: --preset {preset_name} stays on prores_ks: VideoToolbox's ProRes encoder writes 422 HQ, without the alpha this preset keeps"
+        ));
+    } else if p.codec.is_none() {
+        video = crate::gpu::or_chip_for_preset(video, &meta, tag_bt709);
     }
     if let Some(mb) = max_mb {
         video = size_video_args(
@@ -2528,7 +2513,7 @@ pub fn main() {
         }
         if tag_bt709
             && let Some(e) = &encoder_name
-            && !gpu_family(e)
+            && crate::gpu::family(e).is_none()
         {
             cmd.extend(bt709_tag_args(e));
         }
@@ -2798,9 +2783,16 @@ pub fn main() {
                 }
                 let lock = crate::runner::Lock::take(&output);
                 crate::bounds::refuse_changed_output(&output, Some(&tmp));
-                if std::fs::rename(&tmp, &output).is_err() {
+                if let Err(e) = std::fs::rename(&tmp, &output) {
                     let _ = std::fs::remove_file(&tmp);
-                    not_ported(TOOL, "a --normalize result that cannot replace the export");
+                    die_with(
+                        "output",
+                        format!(
+                            "--normalize: the levelled file cannot take the place of {output}, which stays as it was: {}",
+                            crate::os::strerror(&e)
+                        ),
+                        Default::default(),
+                    );
                 }
                 drop(lock);
                 m = measure_loudness(&output);

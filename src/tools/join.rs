@@ -6,9 +6,6 @@
 //! match (stream layout, codec parameters, edit lists, picture against sound, AAC priming). Every
 //! input is checked first (missing, empty, unreadable, silent), and --list reads the clips from a
 //! file. tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
-//! runner::refuse_env.
 
 use crate::analysis::{
     display_size, dry_run_input_pending, guard_sidecar, input_length, py_splitlines,
@@ -33,7 +30,7 @@ use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr, round_int};
 use crate::round_to;
 use crate::runner::{
-    AUDIO_MEDIA_EXT, abspath, basename, ext_of, ffmpeg_base, make_temp_dir, realpath, refuse_env,
+    AUDIO_MEDIA_EXT, abspath, basename, ext_of, ffmpeg_base, make_temp_dir, realpath,
     refuse_output_is_input, refuse_unwritten_output, remove_temp_dir, require_tool, run_ffmpeg,
     run_quiet,
 };
@@ -509,7 +506,6 @@ fn find_duplicates(paths: &[String]) -> Vec<(String, Vec<usize>)> {
 }
 
 pub fn main() {
-    refuse_env(TOOL);
     let opts = options();
     let mut a = parse_star(TOOL, &opts, "inputs", &[]);
     if let Some(ch) = a.int("channels")
@@ -1940,6 +1936,13 @@ fn join_copy(c: &Call, metas: &[Value], book: &mut Book) {
     if st().codec.is_some() {
         encoder.push("--codec");
     }
+    let on_chip = {
+        let s = st();
+        s.gpu.on && s.gpu.source == Some("flag")
+    };
+    if on_chip {
+        encoder.push("--hw");
+    }
     if c.quality_given {
         encoder.push("--quality");
     }
@@ -2212,9 +2215,7 @@ fn join_copy(c: &Call, metas: &[Value], book: &mut Book) {
         .iter()
         .map(|p| concat_list_line(&abspath(p)) + "\n")
         .collect();
-    if crate::os::write_text(&listfile, text).is_err() {
-        crate::state::not_ported(TOOL, "a clip list that cannot be written");
-    }
+    crate::runner::write_own(&listfile, &text);
     let dry = st().dry_run;
     let joined = if dry {
         output.clone()
