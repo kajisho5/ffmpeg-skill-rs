@@ -320,6 +320,25 @@ def a_logo_is_named_as_in_edit(run):
 
 
 @case
+def a_wrong_call_says_what_is_wrong_and_what_to_write(run):
+    """Every command the same way; the single tools answered as argparse does, `usage: cut [-h] ...` first."""
+    for words, said, hint in (
+            ("cut --no-overwrite", "cut needs a file", "ffmpeg-skill cut INPUT -o OUTPUT"),
+            ("sync a.mp4 --no-overwrite", "sync needs a second file", "ffmpeg-skill sync REFERENCE SECOND"),
+            ("cut a.mp4 --strat 1 -o o.mp4", "cut has no --strat; did you mean --start?", "try: ffmpeg-skill cut a.mp4 --start 1 -o o.mp4"),
+            ("cut a.mp4 --nonsense 3 -o o.mp4", "cut has no --nonsense", "ffmpeg-skill cut --help lists what it takes"),
+            ("cut a.mp4 b.mp4 --start 1 -o o.mp4", "cut does not take b.mp4", "ffmpeg-skill cut --help"),
+            ("tools --nonsense --no-overwrite", "tools has no --nonsense", "--json"),
+            ("mcp --nonsense --no-overwrite", "mcp has no --nonsense", "--tools"),
+            ("ctu a.mp4", 'there is no tool "ctu"; did you mean cut?', "ffmpeg-skill alone"),
+            ("make long a.mp4", 'make has no job "long"', "make short"),
+            ("setup speach --no-overwrite", 'setup does not know "speach"', "setup speech")):
+        e = run(words, fails=2)["error"]
+        assert e["message"] == said and hint in e["hint"], (words, e)
+        assert run.said.splitlines()[0] == f"error: {said}" and "usage:" not in run.said, run.said
+
+
+@case
 def words_need_a_model_and_a_dry_run_says_so_too(run):
     """4.x's dry run promised captions that the real run then could not write."""
     none = {"FFMPEG_SKILL_MODELS": str(run.at / "no models")}

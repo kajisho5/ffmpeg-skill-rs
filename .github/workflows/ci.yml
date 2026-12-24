@@ -1,24 +1,70 @@
-name: ci
-# Build the Rust tools, lint them, and run tests/compare.py: every case must give the same result
-# as ffmpeg-skill's Python version of the tool (a fixed release, the reference). Linux runs every
-# case; macOS and Windows run a sample against the Python version on that same system.
+name: tests
+# A pull request: on Linux everything 5.0 does its own way and every third case of the comparison with the
+# last 4.x, on Windows a sample. Every case, on macOS too, runs once a week and when somebody asks for it.
 on:
   pull_request:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "17 18 * * 6"
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: tests-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # The last state of 4.x with every fix that was merged there: its branch `4.x`
+  REFERENCE: c93344ee12df906f38285eb4fd5c45aa6fd9c0c6
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kajisho5/ffmpeg-skill
+          ref: ${{ env.REFERENCE }}
+          path: reference
+      # argparse words some refusals differently in other versions of Python
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/ffmpeg
+      - run: cargo fmt --check
+      - run: cargo clippy --release --all-targets -- -D warnings
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: what is written from something else is up to date
+        run: |
+          python3 npm/manifests.py --check
+          python3 tests/gen_helps.py --py reference --check
+          python3 tests/gen_text_tables.py --py reference --check
+          python3 tests/readme.py --check --program target/release/ffmpeg-skill
+      - run: python3 tests/changed.py --program target/release/ffmpeg-skill
+      - run: python3 tests/edit.py --program target/release/ffmpeg-skill --jobs 4
+      - run: python3 tests/mcp.py --program target/release/ffmpeg-skill
+      - run: python3 npm/build.py --try target/release/ffmpeg-skill
+      # drawn text in 24 scripts, mixed scripts and emoji: the font, the line breaks, the pictures
+      - run: |
+          cargo build --release --example text
+          python3 tests/text.py --py reference --program target/release/examples/text
+          python3 tests/compare_words.py --py reference --rs target/release --jobs 4
+          python3 tests/emoji.py --program target/release/ffmpeg-skill
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: target/release/ffmpeg-skill
+          retention-days: 3
+
   compare:
-    # The tools are split over four jobs: one job running every case took about 35 minutes with
-    # 33 tools and grows with each port.
+    needs: linux
+    permissions:
+      contents: read
+      actions: read # the program the job above built
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -26,52 +72,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kajisho5/ffmpeg-skill
-          # The reference is a fixed release, not main: a fix merged there changes what the ports
-          # must match, and is brought in by the PR that ports it, which also moves this tag.
-          ref: &reference v4.40.43
+          ref: ${{ env.REFERENCE }}
           path: reference
-      # The reference's argparse wording changes between Python versions (the quoting of choices,
-      # which strings count as a negative number), so the Python side runs on the version the
-      # ports were compared against locally.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - run: cargo fmt --check
-      # src/helps.rs is every option's help as the reference's parsers hold it (the ranges and the
-      # hints apply_common() reads): generated, and current with the reference
-      - run: python3 tests/gen_helps.py --py reference --check
-      # what a character is, which font is asked for its script and how wide it is drawn: the same
-      - run: python3 tests/gen_text_tables.py --py reference --check
-      - run: cargo clippy --release -- -D warnings
-      - run: cargo test --lib
-        if: matrix.shard == 0
-      - run: cargo build --release
-      # drawn text in 24 scripts, mixed scripts and emoji: the font, the line breaks, the pictures
-      - name: compare drawn text in every language
-        if: matrix.shard == 1
-        run: |
-          sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-core
-          cargo build --release --example text
-          python3 tests/text.py --py reference --program target/release/examples/text
-          python3 tests/compare_words.py --py reference --rs target/release
-          python3 tests/emoji.py --program target/release/ffmpeg-skill
-      - name: compare this shard's tools
-        run: |
-          tools=$(python3 -c "import sys; sys.path.insert(0, 'tests'); import compare as c; ts = ['probe', *c.WRITE_TOOLS, *c.ANALYSIS_TOOLS]; print(' '.join(ts[${{ matrix.shard }}::4]))")
-          echo "tools: $tools"
-          fail=0
-          for t in $tools; do python3 tests/compare.py --py reference --rs target/release --tool "$t" || fail=1; done
-          exit $fail
+      - uses: ./.github/actions/ffmpeg
+      - run: gh run download "$GITHUB_RUN_ID" --name linux --dir built && chmod +x built/ffmpeg-skill
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: python3 tests/compare.py --py reference --rs built --shard ${{ matrix.shard }}/6 --every ${{ github.event_name == 'pull_request' && 3 || 1 }}
 
-  other-systems:
-    # Each with its own FFmpeg, as ffmpeg-skill's CI gets it: Homebrew's (8.x) and gyan.dev's (9.x).
-    # Every 8th case of every tool, and those about paths; one job each, macOS runners being few.
+  systems:
+    # Each with its own FFmpeg: Homebrew's (8.x) and gyan.dev's (9.x)
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest is out for now, its runners being needed elsewhere; it comes back before merge
-        os: [windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -82,29 +99,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kajisho5/ffmpeg-skill
-          ref: *reference
+          ref: ${{ env.REFERENCE }}
           path: reference
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - uses: ./.github/actions/ffmpeg
       - run: cargo clippy --release -- -D warnings
-      - run: cargo test --lib
+      - run: cargo test --release
       - run: cargo build --release
-      - name: Install ffmpeg (macOS)
-        if: runner.os == 'macOS'
-        # Homebrew's `ffmpeg` has no drawtext, subtitles or zscale; `ffmpeg-full` does, and is keg-only
-        run: |
-          brew install ffmpeg-full
-          echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
-      - name: Install ffmpeg (Windows)
-        if: runner.os == 'Windows'
-        # The version ffmpeg-skill's CI pins. The feed answers 503 under load, and has reported a
-        # success that put nothing on PATH: retried until ffmpeg runs.
-        run: |
-          for i in 1 2 3 4 5; do
-            choco install ffmpeg --version 9.1.0 -y --no-progress $([ $i -gt 1 ] && echo --force) && ffmpeg -version && ffprobe -version && exit 0
-            sleep $((15 * i))
-          done
-          exit 1
-      - name: compare a sample
-        run: python tests/compare.py --py reference --rs target/release --every 8
+      - run: python tests/changed.py --program target/release/ffmpeg-skill
+      - run: python tests/edit.py --program target/release/ffmpeg-skill --part ordinary,whole,moment,guessed,local --jobs 3
+      - run: python tests/mcp.py --program target/release/ffmpeg-skill
+      - run: python npm/build.py --try target/release/ffmpeg-skill
+      - run: python tests/compare.py --py reference --rs target/release --every 12

@@ -675,6 +675,7 @@ def run_case(base, new, project, argv, d: Path, fx: Path):
         if as_json:
             cmd.append("--json")
         proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        changes.listen(cmd, proc.stdout, proc.stderr)
         o = {"exit": proc.returncode}
         if proc.returncode == 2:
             # argparse's refusal, or one of the port's own: no document in either contract

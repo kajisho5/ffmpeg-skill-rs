@@ -1,0 +1,136 @@
+name: release
+# A release is the version in Cargo.toml that has no tag yet: a merged pull request that moves it is all it takes
+# (`python3 npm/manifests.py --version X.Y.Z`, and its part in CHANGELOG.md). Five programs are built, and each is
+# tried on the system it is for. Only when all five stand does `publish` make the npm package and the GitHub
+# release, of these same files: whole or not at all. Each of its steps asks first whether its part is there
+# already, so a run that stopped halfway is finished with "Re-run failed jobs". The tag comes last.
+#
+# npm lets this repository publish from a workflow of this very name (trusted publishing): keep `npm publish` here.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  version:
+    if: github.repository == 'kajisho5/ffmpeg-skill' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ask.outputs.version }}
+      stable: ${{ steps.ask.outputs.stable }}
+      go: ${{ steps.ask.outputs.go }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 npm/manifests.py --check
+      - id: ask
+        run: python3 npm/release.py ask | tee -a "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  programs:
+    needs: version
+    if: needs.version.outputs.go == 'true'
+    strategy:
+      matrix:
+        include:
+          - { system: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { system: linux-arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { system: darwin-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { system: darwin-x64, os: macos-latest, target: x86_64-apple-darwin } # it runs there through Rosetta
+          - { system: win32-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PROGRAM: target/${{ matrix.target }}/dist/ffmpeg-skill${{ matrix.system == 'win32-x64' && '.exe' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/ffmpeg
+      - if: matrix.system == 'darwin-x64'
+        run: pgrep -q oahd || softwareupdate --install-rosetta --agree-to-license
+      - run: rustup target add ${{ matrix.target }}
+      - run: cargo build --locked --profile dist --target ${{ matrix.target }}
+      - run: python tests/changed.py --program "$PROGRAM"
+      - run: python tests/edit.py --program "$PROGRAM" --part ordinary,whole,moment,local --jobs 3
+      - run: python tests/mcp.py --program "$PROGRAM"
+      - run: python npm/build.py --try "$PROGRAM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-${{ matrix.system }}
+          path: ${{ env.PROGRAM }}
+          if-no-files-found: error
+
+  publish:
+    needs: [version, programs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # the release and its tag, the branch `plugin`
+      id-token: write # npm's trusted publishing, the MCP registry's login
+      actions: write # the programs built above, a new build of the website
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.version.outputs.version }}
+      STABLE: ${{ needs.version.outputs.stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+      - run: gh run download "$GITHUB_RUN_ID" --pattern 'program-*' --dir programs
+      - run: python3 npm/release.py pack programs out
+      - name: The GitHub release, a draft with its files
+        run: |
+          python3 npm/release.py notes > notes.md
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md
+          gh release upload "$TAG" out/release/* --clobber
+      - name: npm
+        run: |
+          code=0; python3 npm/release.py on-npm || code=$?
+          case $code in
+            0) ;;
+            1) npm publish ./out/npm --provenance --access public --tag "$([ "$STABLE" = true ] && echo latest || echo next)" ;;
+            *) exit "$code" ;;
+          esac
+          python3 npm/release.py on-npm --wait
+      - name: The release, and with it the tag
+        run: gh release edit "$TAG" --draft=false --prerelease="$([ "$STABLE" = true ] && echo false || echo true)"
+
+      # What follows shows the release in other places. A step that fails turns the run red and undoes nothing.
+      - name: The branch plugin hosts install from
+        if: env.STABLE == 'true'
+        run: python3 npm/release.py plugin --push
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: ${{ !cancelled() && env.STABLE == 'true' }}
+      - name: The MCP registry
+        if: ${{ !cancelled() && env.STABLE == 'true' }}
+        env:
+          PUBLISHER: v1.8.1
+        run: |
+          code=0; python3 npm/release.py listed || code=$?
+          [ "$code" = 1 ] || exit "$code"
+          # its own guide's way: the signature of the publisher is checked before it runs
+          from="https://github.com/modelcontextprotocol/registry"; file=mcp-publisher_linux_amd64.tar.gz; at=$(mktemp -d)
+          curl -fsSL -o "$at/$file" "$from/releases/download/$PUBLISHER/$file"
+          curl -fsSL -o "$at/$file.sigstore.json" "$from/releases/download/$PUBLISHER/$file.sigstore.json"
+          cosign verify-blob --bundle "$at/$file.sigstore.json" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$from/.github/workflows/release.yml@refs/tags/$PUBLISHER" "$at/$file"
+          tar xzf "$at/$file" -C "$at" mcp-publisher
+          "$at/mcp-publisher" login github-oidc
+          "$at/mcp-publisher" publish
+      - name: The website
+        if: ${{ !cancelled() && env.STABLE == 'true' }}
+        run: gh workflow run pages.yml --ref main

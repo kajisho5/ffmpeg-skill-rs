@@ -713,6 +713,8 @@ pub fn main() {
         let mut rows = String::new();
         for r in c["checks"].as_array().cloned().unwrap_or_default() {
             let status = py_str(&r["status"]);
+            // a row that is only shown: nothing asks for it here
+            let shown = status == "INFO";
             let fix = if status != "PASS" {
                 html_escape(&if truthy(&r["fix"]) {
                     py_str(&r["fix"])
@@ -723,11 +725,16 @@ pub fn main() {
                 String::new()
             };
             rows += &format!(
-                "<tr class='{}'><td class='st'>{status}</td><td>{}</td><td>{}</td><td>{}</td><td>{fix}</td></tr>",
+                "<tr class='{}'><td class='st'>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{fix}</td></tr>",
                 status.to_lowercase(),
+                if shown { "" } else { &status },
                 html_escape(&py_str(&r["check"])),
                 html_escape(&py_str(&r["value"])),
-                html_escape(&py_str(&r["expected"]))
+                if shown {
+                    String::new()
+                } else {
+                    html_escape(&py_str(&r["expected"]))
+                }
             );
         }
         let ok = truthy(&c["ok"]);

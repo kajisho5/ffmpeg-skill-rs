@@ -3684,6 +3684,7 @@ def run_write_case(base, argv, d: Path, fx: Path):
     # timing (two runs of the Python version differ under load): one thread makes it reproducible
     env = dict(os.environ, OMP_NUM_THREADS="1", **asked)
     proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    changes.listen(cmd, proc.stdout, proc.stderr)
     o, out = write_outcome(proc.returncode, proc.stdout, proc.stderr, d)
     if "NONDET" in argv and "doc" in o:
         o["doc"] = _mask_sizes(o["doc"])
@@ -4648,6 +4649,7 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         cmd.append("--overwrite")
     before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file()}
     proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    changes.listen(cmd, proc.stdout, proc.stderr)
     o = {"exit": proc.returncode}
     try:
         doc = json.loads(proc.stdout)
@@ -4878,7 +4880,8 @@ def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice
         sides = (("py", [sys.executable, str(py_tool)], asked[0]),
                  ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)], asked[0 if py_twice else 1]))
         for side, base, words in sides:
-            o = run_analysis_case(base, words, work / f"{tool}_{i:02d}_{side}", fx, _mask_times if tool == "verify" else None)
+            mask = {"verify": _mask_times, "report": None if py_twice else changes.report_page}.get(tool)
+            o = run_analysis_case(base, words, work / f"{tool}_{i:02d}_{side}", fx, mask)
             results[side] = o if py_twice else changes.outcome(tool, o, new=side == "rs")
         same = results["py"] == results["rs"]
         failures += not same
@@ -4919,6 +4922,21 @@ def named_tools(rs: Path, into: Path) -> Path:
     return into
 
 
+# How long each tool's cases took (2026-12-24, three tools at a time on four cores), in minutes: to share them out
+MINUTES = {"cut": 30, "join": 16, "graphics": 14, "overlay": 13, "caption": 13, "silence": 10, "color": 9, "audio": 7, "waveform": 6, "broll": 5,
+           "straighten": 5, "loop": 5, "loudness": 5, "reverse": 5}
+
+
+def shard(tools, i, n):
+    """The Ith of N parts, the longest tools dealt out first, each to the part that is the shortest so far."""
+    parts = [[0, []] for _ in range(n)]
+    for t in sorted(tools, key=lambda t: -MINUTES.get(t, 3)):
+        part = min(parts, key=lambda p: p[0])
+        part[0] += MINUTES.get(t, 3)
+        part[1].append(t)
+    return parts[i - 1][1]
+
+
 def main() -> int:
     global EVERY
     sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
@@ -4928,6 +4946,7 @@ def main() -> int:
     ap.add_argument("--tool", choices=["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
     ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
     ap.add_argument("--every", type=int, default=1, help="run only every Nth case of each writing and analysis tool")
+    ap.add_argument("--shard", metavar="I/N", help="with every tool: only the Ith of N parts of about the same length, I from 1")
     ap.add_argument("--py-twice", action="store_true",
                     help="run the Python version on both sides of the writing tools' cases: shows the comparison "
                          "itself is deterministic (x264, x265 and the masks)")
@@ -4935,6 +4954,10 @@ def main() -> int:
     EVERY = args.every
     rs = Path(args.rs).resolve()
     tools = ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
+    if args.shard:
+        i, n = map(int, args.shard.split("/"))
+        tools = shard(tools, i, n)
+        print("tools:", *tools)
     for t in tools:
         if not (Path(args.py).resolve() / "scripts" / f"{t}.py").exists():
             sys.exit(f"not found: {t}.py in {args.py}")
@@ -4964,8 +4987,10 @@ def main() -> int:
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f
     shutil.rmtree(work, ignore_errors=True)
+    for line, call in changes.OF_PYTHON.items():
+        print(f"PYTHON {line!r}\n       ... {call}")
     print(f"\n{total - failures} of {total} cases agree")
-    return 1 if failures else 0
+    return 1 if failures or changes.OF_PYTHON else 0
 
 
 if __name__ == "__main__":

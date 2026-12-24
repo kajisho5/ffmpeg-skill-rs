@@ -686,6 +686,7 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
         if as_json:
             cmd.append("--json")
         code, stdout, stderr = _run(cmd, cwd, env, script, d, fx)
+        changes.listen(cmd, stdout, stderr)
         o = {"exit": code}
         if code == 2:  # a call that was not understood: no document in either contract
             o["stdout"] = _refused(stdout, d)

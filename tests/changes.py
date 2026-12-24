@@ -12,6 +12,34 @@ from pathlib import Path
 CUT_AT = ("reels", "x", "tiktok", "shorts", "linkedin", "ig", "instagram", "twitter", "youtube-shorts", "yt-shorts")
 
 
+# A word of Python in a sentence of 5.0's: something was printed that is no text. {the line: the first call that said it}
+OF_PYTHON = {}
+
+
+def listen(cmd, stdout, stderr):
+    """Keep what a run of 5.0 says in Python's words: None, True, False."""
+    if Path(cmd[0]).name.startswith("python"):
+        return
+
+    def sentences(v):
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k not in ("commands", "command", "argv", "cmd", "tags", "text"):
+                    yield from sentences(x)
+        elif isinstance(v, list):
+            for x in v:
+                yield from sentences(x)
+        elif isinstance(v, str):
+            yield v
+    try:
+        said = list(sentences(json.loads(stdout)))
+    except ValueError:
+        said = stdout.splitlines()
+    for line in said + [ln for ln in stderr.splitlines() if not re.match(r"\s*(\[dry-run\] )?\$ ", ln)]:
+        if re.search(r"\b(None|True|False)\b|Traceback", line):
+            OF_PYTHON.setdefault(line[:200], " ".join(map(str, cmd))[-160:])
+
+
 def _value(argv, *names):
     """Where an option's value is: (index, value, the option as `--name=` or None), or None."""
     for i, a in enumerate(argv):
@@ -49,7 +77,11 @@ def call(tool, argv, name=""):
         return None  # an emoji has its colours now: tests/emoji.py
     if tool == "audio" and any(a.startswith("WRITE:") and "NaN" in a for a in argv):
         return None  # no JSON
-    if tool == "overlay" and (at := _value(new, "--position")) and re.search(r"\d{19}", at[1]):
+    if tool == "loop" and (at := _value(new, "--times")) and at[1].isdigit() and int(at[1]) > 100000:
+        return None  # 4.x wrote for half an hour, and was stopped
+    if tool == "verify" and ("--timeout" in argv and "0.01" in argv or "TEXT.mp4/x" in argv):
+        return None  # how far a run gets in no time at all; and a traceback
+    if tool in ("overlay", "crop") and (at := _value(new, "--position", "--rect")) and re.search(r"\d{19}", at[1]):
         return None  # farther than any picture reaches: refused, where 4.x wrote a file without the layer
     if tool == "fit" and ((at := _value(new, "--aspect")) and max(map(len, at[1].split(":"))) > 30 or name == "a number with its unit"):
         return None
@@ -302,12 +334,49 @@ def _aligned(d):
             s["ppm"], s["why"] = drift and drift["ppm"], s.pop("unmeasured", {}).get("drift")
 
 
+def _refusal(text):
+    """A line about a call that cannot be read, in neither side's words: what is not known, what is missing."""
+    m = re.fullmatch(r"(\s*(?:error: )?)unrecognized arguments: (.*)", text)
+    if m:
+        words = [w for w in m[2].split() if w != "--"]
+        words = [w for before, w in zip([""] + words, words) if w.startswith("-") or not before.startswith("-")]
+        return f"{m[1]}not known: {' '.join(sorted(words))}"
+    m = re.fullmatch(r"(\s*(?:error: )?)(?:make short|[a-z]+) (?:has no (--?\w[^;]*?))?(?: and )?(?:does not take ([^;]*?))?(?:; .*)?", text)
+    if m and (m[2] or m[3]):
+        return f"{m[1]}not known: {' '.join(sorted((m[2] or '').replace(',', '').split() + (m[3] or '').split()))}"
+    m = re.fullmatch(r"(\s*(?:error: )?)the following arguments are required: (.*)", text)
+    if m:
+        return f"{m[1]}missing: {m[2]}"
+    m = re.fullmatch(r"(\s*(?:error: )?)[a-z]+ needs ((?:a |one file or more|-).*)", text)
+    if m:
+        for ours, theirs in (("one file or more", "inputs"), ("a reference file", "reference"), ("a second file", "second"), ("a folder", "folder"),
+                             ("a file", "input"), (" and ", ", ")):
+            text = text.replace(ours, theirs)
+        return f"{m[1]}missing: " + text.split(" needs ", 1)[1]
+    return text
+
+
+def _told_offsets(tool, text, new):
+    """How far recordings are apart, a line each: 4.x named the reference too, and had three ways to say it."""
+    out = []
+    for line in text.splitlines():
+        m = re.fullmatch(r"(\S+): ([+-][\d.]+)s(?: \(.*starts.*?\))?,? \(?confidence ([\d.]+)\)?(?:, drift (.*))?", line)
+        if m and not (tool == "multicam" and not new and m[2] == "+0.000" and m[3] == "1.00" and not out):
+            out += [f"{m[2]}s, confidence {m[3]}"] + ([f"drift: {m[4]}"] if m[4] else [])
+        elif not m:
+            out.append(re.sub(r"^(drift: .*\)), confidence [\d.]+$", r"\1", line))
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
 def _either(text):
     """A sentence of either side: a reason 4.x cut in the middle of a word, and the version each knows."""
+    text = re.sub(r"^(\s*)[a-z_]+(?:\.py)?: error: ", r"\1error: ", text)
+    text = _refusal(re.sub(r"^(\s*error: )argument ", r"\1", text))
     text = re.sub(r"(the dry run did not complete \(.{100}).*(\); its stages)", r"\1\2", text)
     text = re.sub(r"colour must be six hex digits RRGGBB \(e\.g\. FFD200 or #ffd200\), got ('.*?'); colour names are not accepted here", r"\1 is no colour", text)
     text = re.sub(r"('.*?') is no colour( \(did you mean \w+\?\))?: give a name \(yellow, navy\) or six hex digits \(FFD200, #ffd200\)", r"\1 is no colour", text)
     text = re.sub(r"(nor six or eight hex digits; use a name such as) \w+", r"\1 white", text)
+    text = re.sub(r"^(wrote \S+\.html) \(\d+ KB\)", r"\1", text)
     text = re.sub(r"--allow-silent( takes input numbers|'?.*'?: no input of this call).*", "--allow-silent: no such clip", text)
     text = re.sub(r"\b(\d+) of \d+ (\w+ )?checks failed", r"\1 checks failed", text)  # the shown ones do not count
     # Python's reader takes NaN for a number and the project was refused later; JSON has no such word
@@ -353,6 +422,12 @@ def _both(tool, d, new):
             d.pop(k, None)
     if "skill" in d and "stage" in d:
         del d["skill"]
+    if d.get("exit_code") == 2 and isinstance(d.get("error"), dict):
+        d["error"].pop("hint", None)  # each side teaches in its own way
+    if d.get("audio_peak") == 0.0 == d.get("audio_rms"):  # what is not there was not measured
+        d["audio_peak"] = d["audio_rms"] = None
+    if new and tool == "loudness" and "target" in d and isinstance(d.get("result"), dict) and d["result"].get("lufs") is None:
+        del d["result"]  # of a version that is only planned
     if new and isinstance(d.get("notes"), list):  # an old key of a brand file is read, and named
         kept = [n for n in d["notes"] if "its one name now" not in str(n)]
         if kept != d["notes"]:
@@ -401,6 +476,8 @@ def document(tool, value, new=False):
     if isinstance(value, list):
         return [document(tool, v, new) for v in value]
     if isinstance(value, str):
+        if tool in ("sync", "multicam") and ", confidence " in value.replace(" (confidence", ", confidence"):
+            value = _told_offsets(tool, value, new)
         if new:
             value = re.sub(r"\d+x\d+ \(stored (\d+x\d+)\)", r"\1", _either(value))  # 4.x said the stored size
             return re.sub(r"('[^']*') is not a time; .* are$", r"invalid float value: \1", value, flags=re.M)
@@ -438,8 +515,6 @@ def document(tool, value, new=False):
             d["waveforms"] = d.pop("planned_waveforms")
         if tool == "loudness" and "loudnorm_mode" in d and d.get("dry_run"):
             d["result"] = {"lufs": None, "tp": None, "lra": None, "loudnorm_mode": d.pop("loudnorm_mode")}
-        if tool == "scenes" and "scenes" in d and not d.get("_heard", True):
-            pass
         if "target_lufs" in d and "normalized" in d:  # export's loudness
             if d.pop("reason", None) == "not_measured":
                 d.pop("measured", None)
@@ -456,6 +531,20 @@ def document(tool, value, new=False):
             d["summary"].pop("lufs", None)  # the brief form says how loud it is as well
     _both(tool, d, new)
     return d
+
+
+def report_page(html):
+    """A report's page without the rows nothing asks for, which 5.0 shows and does not count."""
+    if not isinstance(html, str):
+        return html
+
+    def held(row):
+        status, check, value, expected = re.findall(r"<td[^>]*>(.*?)</td>", row[0])[:4]
+        shown = not status or expected == "any" or check == "chapters" or (check == "subtitles" and value == "none")
+        if shown or (check == "colour" and "podcast" in html):
+            return ""
+        return re.sub(r", silent \([^<]*\)", ", silent", re.sub(r"-inf (?:LUFS|dBTP)", "silent", row[0]))
+    return re.sub(r"<tr class='(?:pass|warn|fail|info)'>.*?</tr>", held, html)
 
 
 def _left_out(d, code):
@@ -495,7 +584,7 @@ def _table(text):
     return "\n".join(out)
 
 
-_NO_PICTURE = ("audio", "check", "cropdetect", "look", "loudness", "metadata", "probe", "proxy", "report", "scenes", "sync")
+_NO_PICTURE = ("audio", "check", "cropdetect", "look", "loudness", "metadata", "probe", "proxy", "report", "scenes", "sync", "verify")
 
 
 def outcome(tool, o, new=False):

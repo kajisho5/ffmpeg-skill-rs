@@ -394,14 +394,21 @@ fn plainly(tool: &str, msg: &str) -> String {
             .map(|n| match n {
                 "input" => "a file",
                 "inputs" => "one file or more",
+                "reference" => "a reference file",
+                "second" => "a second file",
+                "folder" => "a folder",
                 n => n,
             })
             .collect();
         return format!("{tool} needs {}", list(&named));
     }
     if let Some(unknown) = msg.strip_prefix(UNKNOWN) {
-        let (options, files): (Vec<&str>, Vec<&str>) =
-            unknown.split(' ').partition(|w| w.starts_with('-'));
+        let words: Vec<&str> = unknown.split(' ').collect();
+        let own = |i: usize| i > 0 && words[i - 1].starts_with('-');
+        let (options, files): (Vec<_>, Vec<_>) = (0..words.len())
+            .filter(|&i| words[i].starts_with('-') || !own(i)) // not the value of an option nobody knows
+            .map(|i| words[i])
+            .partition(|w| w.starts_with('-'));
         let mut said = vec![];
         if !options.is_empty() {
             said.push(format!("has no {}", options.join(", ")));

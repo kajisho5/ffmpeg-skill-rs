@@ -40,6 +40,12 @@ debug = "line-tables-only"
 [profile.release]
 strip = true
 
+# what is released: longer to build, smaller and quicker
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
 # what a browser loads with the review page: small first
 [profile.in-page]
 inherits = "release"
