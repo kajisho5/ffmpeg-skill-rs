@@ -5,24 +5,26 @@
 //! shorter ones out to the longest; --audio-from's track is conformed to the grid's length to the
 //! sample. A still cell lasts as long as the grid. tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --plan, --hw, a cell label (a file name) with a character
-//! outside printable ASCII (its script's font and advance table are not ported), and the
+//! Not ported yet (refused, exit 2): --plan, --hw, and the
 //! environment variables listed in runner::refuse_env.
 
-use crate::analysis::{input_length, is_still_input, resolve_font, square_pixels};
+use crate::analysis::{input_length, is_still_input, square_pixels};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_many, refuse_unread};
 use crate::color::{as_limited, drawn_chain_full, draws_chroma, mix_color_chains, validate_color};
+use crate::cuetimes::ws;
 use crate::decision::{
     Rate, X264_PRESETS, aac_args, cfr_args, conform_output_t, conform_to_length, default_output,
-    default_output_ext, escape_filter_path, fmt_secs, rate_text, truthy, video_args,
+    default_output_ext, fmt_secs, rate_text, truthy, video_args,
 };
 use crate::emit::{emit, result_video};
+use crate::fonts::{Asked, script_font_for_text};
 use crate::probe::{Role, probe};
-use crate::py::{escape_drawtext, py_str, text_width_em_ascii};
+use crate::py::{escape_drawtext, py_str};
 use crate::runner::{
     drawtext_text_opts, ffmpeg_base, ffmpeg_filters, refuse_env, run_ffmpeg, still_input_args,
 };
-use crate::state::{DieOpts, die, die_with, info, not_ported, note, record_fallback};
+use crate::state::{DieOpts, die, die_with, info, note, record_fallback};
+use crate::text::{drawtext_fontfile, font_choice, record_font_choice, width_em};
 use serde_json::{Value, json};
 
 const TOOL: &str = "grid";
@@ -112,38 +114,24 @@ fn options() -> Vec<Opt> {
 }
 
 /// _fit_label(stem, cell_width, font_size): the label as drawn, its head and an ellipsis when it
-/// is wider than the cell. None for a stem the ASCII table cannot measure.
-fn fit_label(stem: &str, cell_width: i128, font_size: i128) -> Option<String> {
+/// is wider than the cell.
+fn fit_label(stem: &str, cell_width: i128, font_size: i128) -> String {
     let room = (cell_width - 2 * LABEL_MARGIN - 8) as f64 / font_size.max(1) as f64;
-    if text_width_em_ascii(stem)? <= room {
-        return Some(stem.to_string());
+    if width_em(stem) <= room {
+        return stem.to_string();
     }
     let first: String = stem.chars().take(1).collect();
     if room <= 1.0 {
-        return Some(first);
+        return first;
     }
-    // the ellipsis is U+2026: DejaVu's advance table has no entry, so it is the 0.57 of "anything
-    // else Latin-ish"
-    let width = |s: &str| text_width_em_ascii(s).unwrap() + 0.57;
-    let mut head: String = stem.to_string();
-    while !head.is_empty() && width(&head) > room {
+    let mut head = stem.to_string();
+    while !head.is_empty() && width_em(&format!("{head}\u{2026}")) > room {
         head.pop();
     }
-    Some(if head.is_empty() {
+    if head.is_empty() {
         first
     } else {
-        format!("{}\u{2026}", head.trim_end())
-    })
-}
-
-/// fonts.font_choice(asked) for Latin text: the family resolved to a file, or by name.
-fn font_choice(asked: &str) -> Value {
-    match resolve_font(asked) {
-        None => {
-            json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
-        }
-        Some((file, family, substituted)) => json!({"asked": asked, "file": file,
-            "family": family, "how": "resolved", "substituted": substituted, "via": crate::os::FONT_VIA}),
+        format!("{}\u{2026}", head.trim_end_matches(ws))
     }
 }
 
@@ -306,38 +294,53 @@ pub fn main() {
         .collect();
     let font = a.str("font").unwrap();
     let font_size = a.int("font_size").unwrap_or(16);
-    if auto && let Some(s) = stems.iter().find(|s| text_width_em_ascii(s).is_none()) {
-        not_ported(
-            TOOL,
-            &format!(
-                "a cell label with a character outside printable ASCII ({})",
-                crate::py::repr(s)
-            ),
-        );
-    }
-    let font_used = font_choice(&font);
-    if auto && font_used["substituted"] == true {
-        record_fallback(
-            &format!(
-                "font: '{}' is not installed here; drawing with {} ({}) instead",
-                font,
-                font_used["family"].as_str().unwrap_or("?"),
-                py_str(&font_used["file"])
-            ),
-            "font_substituted",
-            vec![
-                ("asked", json!(font)),
-                ("file", font_used["file"].clone()),
-                ("family", font_used["family"].clone()),
-                ("via", font_used["via"].clone()),
-            ],
-        );
-    }
-    let labels: Vec<String> = if auto {
+    // each label is drawn with a font that covers its own script
+    let explicit = font != DEFAULT_FONT;
+    let fonts: Vec<Value> = if auto {
         stems
             .iter()
-            .map(|s| fit_label(s, cw, font_size).unwrap_or_default())
+            .map(|stem| {
+                let asked = Asked {
+                    font: Some(&font),
+                    explicit,
+                    ..Default::default()
+                };
+                let (_, script) = script_font_for_text(stem, &asked);
+                font_choice(&font, None, &script)
+            })
             .collect()
+    } else {
+        vec![]
+    };
+    if let Some(first) = fonts.first() {
+        record_font_choice(first);
+        let mut files: Vec<&Value> = Vec::new();
+        for f in &fonts {
+            if !files.contains(&&f["file"]) {
+                files.push(&f["file"]);
+            }
+        }
+        if files.len() > 1 {
+            let mut named: Vec<String> = fonts
+                .iter()
+                .map(|f| {
+                    py_str(if truthy(&f["family"]) {
+                        &f["family"]
+                    } else {
+                        &f["file"]
+                    })
+                })
+                .collect();
+            named.sort();
+            named.dedup();
+            note(format!(
+                "cell labels drawn with more than one font, by script: {}",
+                named.join("; ")
+            ));
+        }
+    }
+    let labels: Vec<String> = if auto {
+        stems.iter().map(|s| fit_label(s, cw, font_size)).collect()
     } else {
         // not drawn: only the count of shortened ones is read, and only with labels
         stems.clone()
@@ -374,10 +377,6 @@ pub fn main() {
     }
     let chroma = draws_chroma(&colours, &Value::Null);
     let convert = mix_color_chains(&metas, chroma);
-    let font_opt = match font_used["file"].as_str() {
-        Some(f) => format!("fontfile={}", escape_filter_path(f)),
-        None => format!("font='{}'", escape_drawtext(&font)),
-    };
     let mut parts: Vec<String> = vec![];
     for i in 0..n {
         let mut drawn: Vec<(String, String)> = vec![
@@ -398,6 +397,10 @@ pub fn main() {
             drawn.push((f.clone(), f));
         }
         if auto {
+            let font_opt = match fonts[i]["file"].as_str() {
+                Some(f) => drawtext_fontfile(f),
+                None => format!("font='{}'", escape_drawtext(&font)),
+            };
             drawn.push((
                 format!(
                     "drawtext={}:{font_opt}:fontsize={font_size}:fontcolor={font_color}:x=w-tw-{LABEL_MARGIN}:y=h-th-{LABEL_MARGIN}:box=1:boxcolor=black@0.5:boxborderw=4",
@@ -523,7 +526,7 @@ pub fn main() {
     ];
     extra.push(("picture_from".into(), json!(inputs)));
     if auto {
-        extra.push(("font_used".into(), font_used));
+        extra.push(("font_used".into(), fonts[0].clone()));
     }
     emit(&output, extra);
 }

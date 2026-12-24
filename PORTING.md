@@ -77,7 +77,7 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `speedramp` | 190 | ported (`--plan`, `--hw` refused): 141 cases |
 | `freeze` | 197 | ported (`--plan`, `--hw` refused): 129 cases |
 | `cropdetect` | 216 | ported (`--plan` refused): 50 cases |
-| `grid` | 236 | ported (`--plan`, `--hw`, a cell label outside printable ASCII refused): 81 cases |
+| `grid` | 236 | ported (`--plan`, `--hw` refused): 81 cases, and drawn text in every language |
 | `sequence` | 279 | ported (`--plan`, `--hw`, a replayed plan's frame digest, a recursive `**` glob, a `%e`/`%g` frame pattern refused): 66 cases |
 | `broll` | 282 | ported (`--plan`, `--hw` refused): 140 cases |
 | `report` | 354 | ported (`--plan` refused; loudness measured as `loudness.py --measure-only` answers): 57 cases |
@@ -88,11 +88,11 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `metadata` | 420 | ported (`--plan`, a `.wma` output refused): 164 cases |
 | `scenes` | 464 | partial (`--beats`, `--find`/`--words`/`--nth`, `--plan` refused): 67 cases |
 | `look` | 478 | ported (`--plan` refused): 119 cases |
-| `waveform` | 503 | partial (`--title`, `--srt`, `--text` (the graphics.py and caption.py stages), `--brand`, `--plan`, `--hw` refused): 160 cases |
+| `waveform` | 503 | ported (`--plan`, `--hw` refused): 160 cases, and its title in every language |
 | `sync` | 508 | ported (`--plan`, `--hw` refused): 88 cases |
 | `color` | 698 | partial (`--keep-alpha`, a source with an alpha plane on a re-encode outside `--dry-run`, a `LUT_3D_SIZE` of more than twelve digits, `--plan`, `--hw` refused): 166 cases |
-| `overlay` | 774 | ported (`--plan`, `--hw`, `--keep-alpha`, `--text` with a character outside printable ASCII, a pixel `--position` past 15 digits refused): 206 cases |
-| `graphics` | 932 | ported (`--plan`, `--hw`, `--keep-alpha`, template text with a character outside printable ASCII, a Vietnamese `--lang` without a font file refused): 203 cases |
+| `overlay` | 774 | ported (`--plan`, `--hw`, `--keep-alpha`, a pixel `--position` past 15 digits refused): 206 cases, and drawn text in every language |
+| `graphics` | 932 | ported (`--plan`, `--hw`, `--keep-alpha` refused): 203 cases, and drawn text in every language |
 | `check` | 982 | partial (`--levels`, `--plan` refused): 125 cases |
 | `fit` | 1001 | ported (`--plan`, `--hw`, a `--crop-path` file that is not valid JSON or cannot be read for a reason but permission, a `--crop-path` number past 9e15, an aspect side or a centred `--rect` box of more than 30 digits refused): 265 cases |
 | `silence` | 1004 | partial (`--filler` and the sentence flags with word timings to read, `--transcribe`, the pacing profiles `--profile`/`--protect-ranges`/`--extract-profile`/`--references`, `--plan`, `--hw` refused): 233 cases |
@@ -101,5 +101,5 @@ and the rest), and 4,000 in the contract, the MCP server and the review page.
 | `audio` | 1233 | ported (`--plan`, an `--eq-file` or `--gain-envelope` file that cannot be read or is not JSON serde reads refused): 285 cases |
 | `batch` | 1416 | ported (`--plan`, `--hw`, a step in a mode its own port refuses, a recipe or project that is not UTF-8 or holds `NaN`, `Infinity`, a lone surrogate or a whole number past 64 bits, a project whose clips are neither a list nor null refused before the first item): 382 cases |
 | `cut` | 2227 | partial (`--smart`, `--snap beats`, `--words`/`--word-segments`, `--audition`, `--plan`, `--hw` refused): 231 cases |
-| `caption` | 2239 | ported (`--transcribe`, `--plan`, `--hw`, a burned cue with a character outside printable ASCII, a Vietnamese `--language` on drawn text, a cue time past 1e35 s refused): 264 cases |
+| `caption` | 2239 | ported (`--transcribe`, `--plan`, `--hw`, a cue time past 1e35 s refused): 264 cases, and drawn text in every language |
 | `render` | 2878 | ported (`--plan`, `--hw`, a stage in a mode its own port refuses, a saved plan of a `sequence` bound to its frames or of `silence` with a pacing cut plan, a project that is not UTF-8 or holds `NaN`, `Infinity`, a lone surrogate or a whole number past 64 bits, a frame side of more than nine digits, a timeline time past 128-bit fractions refused before anything is written): 362 cases |

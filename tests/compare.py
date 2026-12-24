@@ -3267,7 +3267,7 @@ def _normalise(value, d: Path):
     if isinstance(value, str):
         # by the case's own name too: inside a filter, a repr or a file: URL the path is spelt otherwise
         value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
-        value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
+        value = re.sub(r"ffskill-(vis-|titled-)?\d+", r"ffskill-\1<pid>", value)
         value = re.sub(r"ffskill-join-\d+", "ffskill-join-<pid>", value)
         value = re.sub(r"(ffmpeg-skill-(?:text|vidstab|measure)-)[A-Za-z0-9_]+(?=[/\\])", r"\1<tmp>", value)
         value = re.sub(r"([/\\])chapters-\d+-", r"\1chapters-<pid>-", value)

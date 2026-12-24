@@ -236,6 +236,13 @@ STAGE_CASES = [
     ("loudness of a silent clip", P([{"src": "mute.mp4"}], loudness={"lufs": -14}), _RUN),
     ("loudness of a sound", P([{"src": "tone.wav", "in": 0.1}], output="out.m4a", loudness={"lufs": -16}), _RUN),
     ("an audiogram", P([{"src": "tone.wav"}], audiogram={"image": "cover.png", "style": "bars", "width": 160, "height": 90, "fps": 10}), _RUN),
+    ("an audiogram with a title", P([{"src": "tone.wav"}], audiogram={"background": "black", "title": "こんにちは", "width": 320, "height": 180, "fps": 10}), _RUN),
+    ("an audiogram in a brand's colours", P([{"src": "tone.wav"}], audiogram={"width": 160, "height": 90, "fps": 10}, brand="colors.json"), _RUN),
+    ("an audiogram with a title and captions", P([{"src": "tone.wav"}], audiogram={"background": "navy", "title": "Тест", "width": 320, "height": 180, "fps": 10},
+                                                 captions=_CAP), _RUN),
+    ("captions with an accent", P(captions={"text": "accent.txt"}), _RUN),
+    ("a Japanese overlay and an export", P(_CUT, overlays=[{"text": "\u3053\u3093\u306b\u3061\u306f"}], export=_X_EX), _RUN),
+    ("a title with a dash and an export", P(graphics=[{"template": "title", "title": "A \u2014 B"}], export=_X_EX), _RUN),
     ("an audiogram on a colour", P([{"src": "tone.wav", "in": 0.5}], audiogram={"background": "navy", "width": 160, "height": 90, "fps": 10}), _DRY),
     ("chapters inline", P(chapters=[{"at": 0, "title": "Intro"}, {"at": "0:01", "title": "Main; part = 2"}]), _RUN),
     ("chapters from a file", P(chapters="chapters.txt"), _RUN),
@@ -487,11 +494,6 @@ PLAN_CASES = [
 RENDER_REFUSED = [
     (P(_CUT), _RUN + ["--hw"]),
     (P(_CUT, snap={"to": "beats"}), _RUN),
-    (P(captions={"text": "accent.txt"}), _RUN),
-    (P(_CUT, overlays=[{"text": "\u3053"}], export=_X_EX), _RUN),
-    (P(graphics=[{"template": "title", "title": "\u2014"}], export=_X_EX), _RUN),
-    (P([{"src": "tone.wav"}], audiogram={"background": "black", "title": "Hi"}), _RUN),
-    (P([{"src": "tone.wav"}], audiogram={"background": "black"}, brand="colors.json"), _RUN),
     ('{"clips": [{"src": "a.mp4", "speed": NaN}]}', _RUN),
     ('{"clips": [{"src": "a.mp4", "speed": 123456789012345678901234}]}', _RUN),
     ('{"clips": [{"src": "\\ud83d"}]}', _RUN),
@@ -544,6 +546,9 @@ def _refused(stdout: str, d: Path):
 
 def _mask(value, d: Path):
     if isinstance(value, dict):
+        # a table names the tool that reads it, and 5.0's name for it is longer
+        if str(value.get("output", "")).endswith(".md") and isinstance(value.get("output_identity"), dict):
+            value = dict(value, output_identity=dict(value["output_identity"], size=0))
         # a check that printed usage: its last line, the ports' usage being shorter
         value = {k: (v.splitlines()[-1] if k == "stderr_tail" and v else v) for k, v in value.items()}
         return {k: (0 if k in ("mtime_ns", "ino", "pid", "saved_seconds") and isinstance(v, (int, float)) else _mask(v, d))

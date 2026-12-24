@@ -332,7 +332,7 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
             None => usage_error(
                 tool,
                 &format!(
-                    "argument {}: invalid finite_float value: {}",
+                    "argument {}: invalid float value: {}",
                     display(o),
                     repr(raw)
                 ),

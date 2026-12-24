@@ -35,16 +35,26 @@ jobs:
       # ports were compared against locally.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.13"
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - run: cargo fmt --check
       # src/helps.rs is every option's help as the reference's parsers hold it (the ranges and the
       # hints apply_common() reads): generated, and current with the reference
       - run: python3 tests/gen_helps.py --py reference --check
+      # what a character is, which font is asked for its script and how wide it is drawn: the same
+      - run: python3 tests/gen_text_tables.py --py reference --check
       - run: cargo clippy --release -- -D warnings
       - run: cargo test --lib
         if: matrix.shard == 0
       - run: cargo build --release
+      # drawn text in 24 scripts, mixed scripts and emoji: the font, the line breaks, the pictures
+      - name: compare drawn text in every language
+        if: matrix.shard == 1
+        run: |
+          sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-core
+          cargo build --release --example text
+          python3 tests/text.py --py reference --program target/release/examples/text
+          python3 tests/compare_words.py --py reference --rs target/release
       - name: compare this shard's tools
         run: |
           tools=$(python3 -c "import sys; sys.path.insert(0, 'tests'); import compare as c; ts = ['probe', *c.WRITE_TOOLS, *c.ANALYSIS_TOOLS]; print(' '.join(ts[${{ matrix.shard }}::4]))")
@@ -75,7 +85,7 @@ jobs:
           path: reference
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.13"
       - run: cargo clippy --release -- -D warnings
       - run: cargo test --lib
       - run: cargo build --release

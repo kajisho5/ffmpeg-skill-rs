@@ -5,7 +5,7 @@
 
 use crate::py::repr;
 use crate::state::{DieOpts, die, die_with, info, note, parse_py_float, parse_py_int};
-use crate::text::{width_em, wrap_text};
+use crate::text::wrap_text;
 use serde_json::Value;
 
 /// A cue: (start, end, text).
@@ -521,6 +521,25 @@ pub fn ass_color(hex_rgb: &str, alpha: u32) -> String {
         ));
     }
     format!("&H{alpha:02X}{}{}{}", &h[4..6], &h[2..4], &h[0..2]).to_uppercase()
+}
+
+/// One character stands in drawn text where an emoji was, until the gap for its picture is written.
+pub const EMOJI_SENTINEL: char = '\u{E000}';
+
+/// ass_base_encoding(texts): -1 lets libass find the direction of an event that has right-to-left
+/// text.
+pub fn ass_base_encoding<'a>(texts: impl IntoIterator<Item = &'a str>) -> i32 {
+    let back = |t: &str| t.chars().any(crate::chars::right_to_left);
+    if texts.into_iter().any(back) { -1 } else { 1 }
+}
+
+/// emoji_placeholder(box_px, back_alpha): the override that keeps `box_px` free and draws nothing:
+/// a hidden character of no width with that much space after it.
+pub fn emoji_placeholder(box_px: f64, back_alpha: u32) -> String {
+    format!(
+        "{{\\alpha&HFF&\\fsp{box_px:.1}}}\u{200b}{{\\alpha&H00&\\4a&H{:02X}&\\fsp0}}",
+        back_alpha & 0xFF
+    )
 }
 
 /// ass_font_name(name): no `, : \ '` and no control characters.
@@ -1135,117 +1154,6 @@ fn unspaced(c: char) -> bool {
 
 // ---- wrap and fit (_common.wrap) -------------------------------------------------------------
 
-fn atoms(line: &str) -> Vec<(String, bool)> {
-    let mut out = vec![];
-    let mut word = String::new();
-    let (mut spaced, mut pending) = (false, false);
-    for ch in line.chars() {
-        if ch.is_ascii_whitespace() {
-            if !word.is_empty() {
-                out.push((std::mem::take(&mut word), spaced));
-            }
-            pending = true;
-        } else {
-            if word.is_empty() {
-                spaced = pending;
-                pending = false;
-            }
-            word.push(ch);
-        }
-    }
-    if !word.is_empty() {
-        out.push((word, spaced));
-    }
-    out
-}
-
-fn slice_atom(atom: &str, max_em: f64) -> Vec<String> {
-    let mut pieces: Vec<String> = vec![];
-    let mut rest: Vec<char> = atom.chars().collect();
-    loop {
-        let mut cut = 0;
-        let mut all_fit = true;
-        for end in 1..=rest.len() {
-            let prefix: String = rest[..end].iter().collect();
-            if width_em(&prefix) > max_em {
-                all_fit = false;
-                break;
-            }
-            if 1 < end && end < rest.len() && rest[end - 1] == '-' {
-                cut = end;
-            }
-        }
-        if all_fit {
-            pieces.push(rest.iter().collect());
-            return pieces;
-        }
-        if cut == 0 {
-            break;
-        }
-        pieces.push(rest[..cut].iter().collect());
-        rest = rest[cut..].to_vec();
-    }
-    let mut cur = String::new();
-    for ch in rest {
-        let mut candidate = cur.clone();
-        candidate.push(ch);
-        if !cur.is_empty() && width_em(&candidate) > max_em {
-            pieces.push(std::mem::take(&mut cur));
-            cur = ch.to_string();
-        } else {
-            cur = candidate;
-        }
-    }
-    if !cur.is_empty() {
-        pieces.push(cur);
-    }
-    if pieces.is_empty() {
-        vec![atom.to_string()]
-    } else {
-        pieces
-    }
-}
-
-fn join(left: &str, atom: &str, spaced: bool) -> String {
-    if left.is_empty() {
-        return atom.to_string();
-    }
-    format!("{left}{}{atom}", if spaced { " " } else { "" })
-}
-
-/// _greedy_chunks(raw, max_em, slice_overlong=True): the greedy fill alone.
-fn greedy_chunks(raw: &str, max_em: f64) -> Vec<String> {
-    let mut chunk: Vec<String> = vec![];
-    let start_line = |chunk: &mut Vec<String>, atom: &str| -> String {
-        if width_em(atom) > max_em {
-            let pieces = slice_atom(atom, max_em);
-            if pieces.len() > 1 {
-                chunk.extend(pieces[..pieces.len() - 1].iter().cloned());
-                return pieces[pieces.len() - 1].clone();
-            }
-        }
-        atom.to_string()
-    };
-    let mut current = String::new();
-    for (atom, spaced) in atoms(raw) {
-        if current.is_empty() {
-            current = start_line(&mut chunk, &atom);
-            continue;
-        }
-        let candidate = join(&current, &atom, spaced);
-        if width_em(&candidate) > max_em {
-            chunk.push(std::mem::take(&mut current));
-            current = start_line(&mut chunk, &atom);
-        } else {
-            current = candidate;
-        }
-    }
-    if !current.is_empty() {
-        chunk.push(current);
-    }
-    chunk
-}
-
 /// wrap_variants(text, max_em, mode=, lang=, slice_overlong=True, sliced=): (wrapped, greedy,
 /// measured) for one cue.
 pub fn wrap_variants(
@@ -1255,25 +1163,8 @@ pub fn wrap_variants(
     lang: Option<&str>,
     sliced: &mut Vec<usize>,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let wrapped = wrap_text(text, max_em, mode, lang, true, sliced);
-    let mut greedy = vec![];
-    for raw in text.split('\n') {
-        if raw
-            .trim_matches(|c: char| c.is_ascii_whitespace())
-            .is_empty()
-        {
-            continue;
-        }
-        greedy.extend(greedy_chunks(raw, max_em));
-    }
-    if greedy.is_empty() {
-        greedy = vec![text.to_string()];
-    }
-    let measured = if mode == "measured" {
-        greedy.clone()
-    } else {
-        wrap_text(text, max_em, "measured", None, true, &mut vec![])
-    };
+    let [wrapped, greedy, measured] =
+        crate::text::wrap_variants(text, max_em, mode, lang, true, sliced);
     (wrapped, greedy, measured)
 }
 
@@ -1473,26 +1364,45 @@ fn sfnt_names(path: &str, index: u32) -> Option<SfntNames> {
     Some((families, fullnames, weight))
 }
 
+/// The files of a folder of fonts, by name; None where it cannot be read.
+pub fn font_files(dir: &str) -> Option<Vec<String>> {
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let p = crate::py::path_join(dir, &name);
+            (!name.starts_with('.') && std::path::Path::new(&p).is_file()).then_some(p)
+        })
+        .collect();
+    files.sort();
+    Some(files)
+}
+
 /// fonts_dir_face(fonts_dir, family, bold): (file, found) for `family` in `fonts_dir`.
 pub fn fonts_dir_face(fonts_dir: &str, family: &str, bold: bool) -> (Option<String>, Option<bool>) {
+    let (face, found) = fonts_dir_face_index(fonts_dir, family, bold);
+    (face.map(|f| f.0), found)
+}
+
+/// A face as fontconfig names it: its file and its number there.
+type FaceAt = (String, u32);
+
+/// _fonts_dir_face(): the face, and whether the folder has the family.
+pub fn fonts_dir_face_index(
+    fonts_dir: &str,
+    family: &str,
+    bold: bool,
+) -> (Option<FaceAt>, Option<bool>) {
     let Some(exe) = crate::runner::which("fc-scan") else {
         return (None, None);
     };
     if fonts_dir.is_empty() || !std::path::Path::new(fonts_dir).is_dir() {
         return (None, None);
     }
-    let Ok(rd) = std::fs::read_dir(fonts_dir) else {
+    let Some(files) = font_files(fonts_dir) else {
         return (None, None);
     };
-    let mut files: Vec<String> = rd
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let p = crate::py::path_join(fonts_dir, &name);
-            (!name.starts_with('.') && std::path::Path::new(&p).is_file()).then_some(p)
-        })
-        .collect();
-    files.sort();
     let fmt = "%{file}\t%{index}\t%{family}\t%{postscriptname}\t%{fontformat}\t%{weight}\t%{slant}\t%{fullname}\t%{outline}\n";
     let mut lines: Vec<String> = vec![];
     for chunk in files.chunks(200) {
@@ -1574,7 +1484,7 @@ pub fn fonts_dir_face(fonts_dir: &str, family: &str, bold: bool) -> (Option<Stri
             let s = pystrip(if slant.is_empty() { "0" } else { slant });
             let upright = s.is_empty() || s == "0";
             if upright && weight == Some(want_weight) {
-                exact.push(path.to_string());
+                exact.push((path.to_string(), index as u32));
             } else {
                 other_styles = true;
             }
@@ -1589,7 +1499,7 @@ pub fn fonts_dir_face(fonts_dir: &str, family: &str, bold: bool) -> (Option<Stri
                 .collect()
         };
         if !wanted.is_empty() && names.contains(&wanted) {
-            named.push(path.to_string());
+            named.push((path.to_string(), index as u32));
         }
     }
     if let Some(f) = named.first().or(exact.first()) {

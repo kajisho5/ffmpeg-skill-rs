@@ -8,9 +8,12 @@
 
 use crate::decision::truthy;
 use crate::probe::Role;
-use crate::runner::{abspath, dirname};
-use crate::state::{not_ported, remove_temp_dirs, st};
+use crate::runner::{abspath, dirname, run_tool};
+use crate::state::{DieOpts, die_with, info, not_ported, remove_temp_dirs, st};
 use serde_json::{Map, Value, json};
+
+/// Fields of a result, in their order.
+pub type Extra = Vec<(String, Value)>;
 
 pub const STAGE_ENV: &str = "FFMPEG_SKILL_STAGE";
 
@@ -461,4 +464,104 @@ pub fn failed_rows(check: &Value) -> Vec<String> {
         .filter(|r| r["status"] == "FAIL")
         .map(|r| py_text(&r["check"]))
         .collect()
+}
+
+/// What a child printed, as a document; an empty one where it printed none.
+pub fn doc_of(stdout: &str) -> Value {
+    let t = stdout.trim();
+    serde_json::from_str(if t.is_empty() { "{}" } else { t }).unwrap_or(json!({}))
+}
+
+/// The first characters of a text.
+pub fn chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// refuse_missing_components_first(): this same command as a dry run, so a filter or an encoder
+/// the build lacks (or a mode a port refuses) is met before anything is encoded.
+pub fn dry_run_first(tool: &str, what: &str) {
+    if st().dry_run {
+        return;
+    }
+    info(&format!(
+        "checking every {what} against this ffmpeg build first (a dry run of this command)"
+    ));
+    let mut argv: Vec<String> = crate::args::argv();
+    let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    argv.splice(at..at, ["--dry-run".to_string(), "--json".into()]);
+    let (code, stdout, stderr) = run_tool(tool, &argv);
+    refuse_unported_child(tool, tool, code, &stderr);
+    if code == 0 {
+        return;
+    }
+    let doc = doc_of(&stdout);
+    let err = &doc["error"];
+    if err["reason"] != "filter_missing" && err["reason"] != "encoder_missing" {
+        info(&format!(
+            "the dry run did not complete ({}); its stages are checked as they run",
+            if err.is_object() {
+                chars(&py_text(&err["message"]), 200)
+            } else {
+                format!("exit {code}, no document")
+            }
+        ));
+        return;
+    }
+    let mut extra: Extra = vec![];
+    for k in ["stage", "encoder"] {
+        if truthy(&doc[k]) {
+            extra.push((k.into(), doc[k].clone()));
+        }
+    }
+    die_with(
+        err["kind"].as_str().unwrap_or("ffmpeg"),
+        py_text(&err["message"]),
+        DieOpts {
+            hint: err["hint"].as_str().map(str::to_string),
+            reason: err["reason"].as_str().map(str::to_string),
+            details: Some(err["details"].clone()).filter(|d| !d.is_null()),
+            code: Some(doc["exit_code"].as_i64().unwrap_or(1) as i32),
+            extra,
+        },
+    );
+}
+
+/// waveform._child(): one of the other tools run on this run's own files. What it ran joins this
+/// result, and its failure is this run's, with its own kind, exit code, reason and hint.
+pub fn finish_with(tool: &str, name: &str, mut argv: Vec<String>) {
+    if st().no_hw {
+        argv.push("--no-hw".into());
+    }
+    argv.extend(crate::runner::child_args());
+    info(&format!("→ {name} {}", argv.join(" ")));
+    argv.push("--json".into());
+    let (code, stdout, stderr) = run_tool(name, &argv);
+    refuse_unported_child(tool, name, code, &stderr);
+    let doc = doc_of(&stdout);
+    let ran = doc["commands"].as_array().into_iter().flatten();
+    st().commands.extend(ran.map(py_text));
+    if code == 0 {
+        return;
+    }
+    let err = &doc["error"];
+    let last = stderr.trim().lines().last().unwrap_or("?");
+    let said = err["message"].as_str().filter(|m| !m.is_empty());
+    let mut extra: Extra = vec![("stage".into(), json!(name))];
+    if truthy(&doc["encoder"]) {
+        extra.push(("encoder".into(), doc["encoder"].clone()));
+    }
+    die_with(
+        err["kind"].as_str().unwrap_or("input"),
+        format!(
+            "{name} failed: {}",
+            said.map_or_else(|| chars(last, 300), String::from)
+        ),
+        DieOpts {
+            hint: err["hint"].as_str().map(String::from),
+            reason: err["reason"].as_str().map(String::from),
+            details: Some(err["details"].clone()).filter(|d| !d.is_null()),
+            code: Some(doc["exit_code"].as_i64().unwrap_or(1) as i32),
+            extra,
+        },
+    );
 }

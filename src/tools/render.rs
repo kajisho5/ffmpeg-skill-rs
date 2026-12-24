@@ -10,9 +10,8 @@
 //!
 //! The stages are named as the reference names them (`cut.py`) in every message and record.
 //!
-//! Not ported (refused, exit 2): --hw; a stage in a mode its port refuses (beat snapping, a
-//! character outside printable ASCII in drawn text, an audiogram's title or brand, ...), met by
-//! the dry run a render makes of itself first, before anything is written; a plan of a
+//! Not ported (refused, exit 2): --hw; a stage in a mode its port refuses (beat snapping, ...), met
+//! by the dry run a render makes of itself first, before anything is written; a plan of a
 //! sequence bound to its frame list, or of silence with a pacing cut_plan; a project that is not
 //! UTF-8 or holds what the JSON reader here cannot (NaN, Infinity, a whole number past 64 bits, a
 //! lone surrogate); a frame side past nine digits; a timeline time past 128-bit fractions.
@@ -43,8 +42,8 @@ use crate::runner::{
     refuse_unwritten_output, require_tool, run_quiet, run_tool, run_tool_env, same_file,
 };
 use crate::stage::{
-    STAGE_ENV, absorb_stage, check_not_run, failed_rows, guidance_warns, option_args, py_text,
-    refuse_unported_child, run_check, stderr_records,
+    Extra, STAGE_ENV, absorb_stage, chars, check_not_run, doc_of, dry_run_first, failed_rows,
+    guidance_warns, option_args, py_text, refuse_unported_child, run_check, stderr_records,
 };
 use crate::stagecache::{AUDIT_LOG, Cache, STAGE_ORDER, audit, owned_identity};
 use crate::state::{DieOpts, die, die_with, info, not_ported, record_skip, refuse, st, warn};
@@ -62,8 +61,6 @@ const SRT_TRIM_TOLERANCE: f64 = 0.25;
 const X264_STAGES: [&str; 8] = [
     "cut", "fit", "join", "silence", "caption", "graphics", "overlay", "waveform",
 ];
-
-type Extra = Vec<(String, Value)>;
 
 fn options() -> Vec<Opt> {
     let text = |name: &'static str, dest: &'static str| opt(&[name], dest, Ty::Str, "", Val::None);
@@ -152,15 +149,6 @@ fn guard_side(path: &str, inputs: &[String], siblings: &[&str]) {
     }
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     guard_sidecar(path, &inputs, siblings);
-}
-
-fn doc_of(stdout: &str) -> Value {
-    let t = stdout.trim();
-    serde_json::from_str(if t.is_empty() { "{}" } else { t }).unwrap_or(json!({}))
-}
-
-fn chars(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
 }
 
 // ---- running the stages ------------------------------------------------------------------------
@@ -1372,55 +1360,6 @@ fn preview_width(current: &str, fit: &Value, first: &str) -> i64 {
     2 * (w as f64 * scale / 2.0).round_ties_even() as i64
 }
 
-/// refuse_missing_components_first(): this same command as a dry run, so a filter or an encoder
-/// the build lacks (or a mode a port refuses) is met before anything is encoded.
-fn dry_run_first() {
-    if st().dry_run {
-        return;
-    }
-    info(
-        "checking every stage's filters and encoders against this ffmpeg build first (a dry run of this command)",
-    );
-    let mut argv: Vec<String> = crate::args::argv();
-    let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    argv.splice(at..at, ["--dry-run".to_string(), "--json".into()]);
-    let (code, stdout, stderr) = run_tool(TOOL, &argv);
-    refuse_unported_child(TOOL, TOOL, code, &stderr);
-    if code == 0 {
-        return;
-    }
-    let doc = doc_of(&stdout);
-    let err = &doc["error"];
-    if err["reason"] != "filter_missing" && err["reason"] != "encoder_missing" {
-        info(&format!(
-            "the dry run did not complete ({}); its stages are checked as they run",
-            if err.is_object() {
-                chars(&py_text(&err["message"]), 200)
-            } else {
-                format!("exit {code}, no document")
-            }
-        ));
-        return;
-    }
-    let mut extra: Extra = vec![];
-    for k in ["stage", "encoder"] {
-        if truthy(&doc[k]) {
-            extra.push((k.into(), doc[k].clone()));
-        }
-    }
-    die_with(
-        err["kind"].as_str().unwrap_or("ffmpeg"),
-        py_text(&err["message"]),
-        DieOpts {
-            hint: err["hint"].as_str().map(str::to_string),
-            reason: err["reason"].as_str().map(str::to_string),
-            details: Some(err["details"].clone()).filter(|d| !d.is_null()),
-            code: Some(doc["exit_code"].as_i64().unwrap_or(1) as i32),
-            extra,
-        },
-    );
-}
-
 // ---- --export-timeline -------------------------------------------------------------------------
 
 fn export_timeline(proj: &Value, rel: &dyn Fn(&Value) -> String, dest: &str, project: &str) {
@@ -2239,7 +2178,7 @@ fn render(
             refuse_copied_container(&mid, &output);
         }
     }
-    dry_run_first();
+    dry_run_first(TOOL, "stage's filters and encoders");
     let dry = st().dry_run;
     let (keep, own_work) = (a.flag("keep"), val(a, "work"));
     let mut created = own_work.as_ref().is_some_and(|w| !Path::new(w).exists());
