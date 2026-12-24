@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill. It watches. It listens. It cuts. A wide clip of a man talking becomes an upright one: the pauses are taken out, the frame follows his face, each word lights up as he says it, and four green ticks say what was measured: 1080×1920, 15 s to 7 s, -14.0 LUFS, all 7 checks passed."></a>
+  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="Say what should change. A quay at night, and videos standing on it as slabs of glass. A man in a yellow coat walks past a green line: left of it are clips as they were filmed, right of it what became of them, cropped, brighter, upright with captions. In a box somebody types: Cut the pauses, make it vertical, add captions."></a>
 </p>
 
 <h1 align="center">Video editing for your AI agent</h1>
@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/v/ffmpeg-skill?color=101013&labelColor=101013&label=npm" alt="npm version"></a>
-  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/dm/ffmpeg-skill?color=101013&labelColor=101013" alt="npm downloads per month"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-101013?labelColor=101013" alt="MIT license"></a>
-  <a href="https://github.com/sponsors/kajisho5"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-101013?labelColor=101013&logo=githubsponsors&logoColor=FFD60A" alt="Sponsor"></a>
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/v/ffmpeg-skill?color=07111C&labelColor=07111C&label=npm" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/dm/ffmpeg-skill?color=07111C&labelColor=07111C" alt="npm downloads per month"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-07111C?labelColor=07111C" alt="MIT license"></a>
+  <a href="https://github.com/sponsors/kajisho5"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-07111C?labelColor=07111C&logo=githubsponsors&logoColor=2CE683" alt="Sponsor"></a>
 </p>
 
 <p align="center">
@@ -47,28 +47,33 @@ folders it may read and write; leave it out to allow all.
 
 ## You say it, it is done
 
-> Make a Short out of talk.mp4 and call it "Three ways to look at video".
+Left of the green line is what you have. Right of it is what you get.
 
-Your agent makes one call:
+<table>
+<tr><td width="50%"><img src="brand/example-1.jpg" alt=""><br><b>“Cut the pauses, make it vertical, add captions.”</b></td><td width="50%"><img src="brand/example-2.jpg" alt=""><br><b>“Put her in front of the harbour.”</b></td></tr>
+<tr><td width="50%"><img src="brand/example-3.jpg" alt=""><br><b>“It looks grey. Give it some colour.”</b></td><td width="50%"><img src="brand/example-4.jpg" alt=""><br><b>“Make one film of these, and call it The boat.”</b></td></tr>
+</table>
+
+For the first one your agent makes one call:
 
 ```bash
-ffmpeg-skill make short talk.mp4 --title "Three ways to look at video"
+ffmpeg-skill make short talk.mp4 --title "Say what should change"
 ```
 
 and reads the answer:
 
 ```
 talk_short.mp4
-1080x1920, 20.8 s, all 7 checks passed
-took out 10.0 of 30.7 s
-face in the frame in 103 of 103 looks
-12 captions from whisper small
+1080x1920, 5.2 s, all 7 checks passed
+took out 7.8 of 13.0 s: 5 ums and the pauses
+face in the frame in 26 of 26 looks
+2 captions from whisper small
 title over the first seconds
-loudness -14.0 LUFS
+loudness -14.1 LUFS
 before and after: talk_short.png
 ```
 
-<p><img src="brand/short.png" alt="The picture written beside the clip. Before: a wide shot, 1280×720, 30.7 s, with the part that was kept outlined in yellow. After: two upright moments, 1080×1920, 20.8 s, with the word being said in yellow. Under them a bar of what was kept and what was taken out."></p>
+<p><img src="brand/short.png" alt="The picture written beside the clip. Before: a wide shot, 1280×720, 13.0 s, with the part that was kept outlined in yellow. After: two upright moments, 1080×1920, 5.2 s, with the word being said in yellow. Under them a bar of what was kept and what was taken out."></p>
 
 It listened for where nobody talks, kept the speaker in an upright frame, wrote each word as it is said, set the
 loudness the apps play at, and then measured the file. That picture is written beside every clip, so you see at a
@@ -85,8 +90,6 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
   --frame 9:16 --captions auto --logo logo.png --lufs -14
 ```
 
-<p><img src="brand/wishes.png" alt="One clip and what it becomes: with captions and a logo; upright with a title, captions and a logo; upright on a blurred copy of itself; in black and white; square."></p>
-
 | You want | You add |
 |---|---|
 | a part of it, or without a part | `--from 0:10 --to 0:40` · `--last 5` · `--only 0:05-0:09,1:00-1:04` · `--cut 12-15` |
@@ -94,6 +97,7 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | another shape, following whoever speaks | `--frame 9:16` · `1:1` · `4:5`, or all of it with `--bars` or `--fit blur`; not a face but this: `--focus left` · `350,360` |
 | it ready for a place | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
 | words on it | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--text "ANNA@1-4"` · `--logo logo.png` |
+| somebody out of a green screen | `--behind harbour.mp4`, or a photo |
 | other sound | `--lufs -14` · `--clean` (hum and noise out) · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--sound-delay 0.2` · `--mute` |
 | no pauses, no ums, another speed, fades | `--no-pauses` · `--no-ums` · `--trim` (silence at the ends) · `--speed 2` · `--fade 1` |
 | other light | `--brightness +10%` · `--contrast +10%` · `--saturation -20%` · `--grayscale` |
@@ -102,6 +106,9 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | something that is not a video | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` · `-o talk.srt` (what is said) |
 
 `ffmpeg-skill edit --help` has all of them.
+
+To find something in a long video, `ffmpeg-skill look talk.mp4 --strip` puts all of it into one picture and names the moments at
+which something changes.
 
 ### `make short`: a talk becomes a clip
 
@@ -157,6 +164,22 @@ agent said about them was not read.
 (2026-12-23). The requests are older than 5.0 and were known while it was written.
 [What was asked and how it is graded](benchmarks/three_ways.py) · [every run](benchmarks/results/2026-12-23.json)</sub>
 
+### And how much quicker than 4.x is it?
+
+The same jobs on the same 65 seconds of talk (1920x1080), four processor cores, the middle of three rounds. The files are as large or smaller.
+
+| | 4.40 | 5.0 | |
+|---|---|---|---|
+| Cut, vertical, captions and loudness together | 105.9 s (three calls) | **22.1 s** (one call) | 4.8 times |
+| The loudness set | 21.1 s | **4.1 s** | 5.2 times |
+| Pauses taken out | 48.4 s | **19.8 s** | 2.4 times |
+| Vertical for Shorts | 87.8 s | **38.5 s** | 2.3 times |
+| 30 seconds of it, to the frame | 31.0 s | **13.9 s** | 2.2 times |
+| Captions on the picture | 65.8 s | **36.1 s** | 1.8 times |
+| One picture of its moments | 4.8 s | **3.0 s** | 1.6 times |
+
+Another title, or a word corrected in the captions of a clip `make short` made: only the stretches that changed are encoded, 8 s instead of 22 s. [Measure it yourself](benchmarks/speed.py).
+
 ## What is inside
 
 One program. It brings its own eyes (it finds faces), its own ears (it hears where somebody speaks, and with a speech
@@ -174,9 +197,9 @@ else: no Python, no graphics card, no network after `setup`.
 |---|---|
 | `audio` | Clean up a voice, lay music under it, change level, fades, pan and channels |
 | `background` | A clip of one colour or a gradient, also see-through |
-| `batch` | The same steps for every file in a folder; a second run does only what changed, and runs at the same time share it |
+| `batch` | The same steps for every file of a folder; what is made is not made again, by any run |
 | `broll` | Show another clip for a while, and come back; the first one's timeline stays |
-| `caption` | Captions from SRT, ASS, text or speech, burned in or as a track; several agents can share the work |
+| `caption` | Captions from SRT, ASS, text or speech, burned in or a track; agents can share the work |
 | `check` | Does a file meet a place's rules, or yours: length, shape, size, loudness |
 | `color` | Exposure, contrast, white balance, curves, LUTs, HDR to SDR, wrong colour tags |
 | `crop` | Keep one rectangle of the picture |
@@ -248,7 +271,7 @@ Environment variables. None has to be set.
 |---|---|---|
 | to run it | Python 3.10 and FFmpeg | FFmpeg |
 | a request with five wishes | five tools, or a project file | one `edit`, one encode |
-| what an agent reads first | 15,475 characters | 2,944 characters |
+| what an agent reads first | 15,475 characters | 6,183 characters |
 | the review page | shows a finished file and takes notes | an editor that makes the file |
 | an upright frame | the middle, or a path you give | follows the face |
 | captions from speech | an engine you install | `setup speech` |

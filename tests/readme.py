@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 READMES = [p for p in (ROOT / "README.md", ROOT / "README.ja.md", ROOT / "README.pt-BR.md") if p.exists()]
 # what the program sets for its own steps, and the clock its makers read
-NOT_SETTINGS = {"FFMPEG_SKILL_STAGE", "FFMPEG_SKILL_STEPS", "FFMPEG_SKILL_REPLAY_SEQUENCE_FRAMES", "FFMPEG_SKILL_TIMES", "FFMPEG_SKILL_HW_EXPLICIT"}
+NOT_SETTINGS = {"FFMPEG_SKILL_STAGE", "FFMPEG_SKILL_STEPS", "FFMPEG_SKILL_REPLAY_SEQUENCE_FRAMES", "FFMPEG_SKILL_TIMES", "FFMPEG_SKILL_HW_EXPLICIT", "FFMPEG_SKILL_PACING_PLAN_SHA"}
 
 
 def rows_of(name):
@@ -55,11 +55,11 @@ def main() -> int:
     wrong = []
     if new != text:
         wrong.append("README.md: a table is out of date: run python3 tests/readme.py")
-    read = {n for f in (ROOT / "src").rglob("*.rs") for n in re.findall(r"FFMPEG_SKILL_[A-Z_]+[A-Z]", f.read_text(encoding="utf-8"))}
+    read = {n for f in (ROOT / "src").rglob("*.rs") for n in re.findall(r"(?<!_)FFMPEG_SKILL_[A-Z_]+[A-Z]", f.read_text(encoding="utf-8"))}
     said = {n for n, _ in rows_of("SETTINGS")}
     wrong += [f"src/usage.rs: SETTINGS does not have {n}" for n in sorted(read - said - NOT_SETTINGS)]
     wrong += [f"src/usage.rs: nothing reads {n}" for n in sorted(said - {n for f in (ROOT / "src").rglob("*.rs") if f.name != "usage.rs"
-                                                                         for n in re.findall(r"FFMPEG_SKILL_[A-Z_]+[A-Z]", f.read_text(encoding="utf-8"))})]
+                                                                         for n in re.findall(r"(?<!_)FFMPEG_SKILL_[A-Z_]+[A-Z]", f.read_text(encoding="utf-8"))})]
     names = [n for n, _ in about()]
     known = {}
 
@@ -93,7 +93,7 @@ def main() -> int:
                     if o not in have:
                         wrong.append(f"{p.name}: `{line}`: {m[1]} has no {o}")
         # the wishes of edit, named by themselves in the table
-        for cell in re.findall(r"^\| .* \| (`.*) \|$", t, re.M):
+        for cell in re.findall(r"^\| (?!`).* \| (`.*) \|$", t, re.M):
             for o in re.findall(r"(?<![\w-])--[a-z][a-z-]*", cell):
                 if o not in options("edit"):
                     wrong.append(f"{p.name}: edit has no {o} (in: {cell[:60]})")

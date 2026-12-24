@@ -1,6 +1,6 @@
 <!-- short -->
 <p align="center">
-  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill. Ele vê, ouve e corta. Um vídeo largo de um homem falando vira um vídeo vertical: as pausas saem, o quadro segue o rosto e cada palavra acende quando é dita."></a>
+  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="«Say what should change.» Um cais à noite, com vídeos em pé como placas de vidro. Um homem de casaco amarelo passa por uma linha verde: à esquerda, os clipes como foram filmados; à direita, o que viraram."></a>
 </p>
 
 <h1 align="center">Edição de vídeo para o seu agente de IA</h1>
@@ -19,15 +19,15 @@ npx ffmpeg-skill setup
 O comando coloca a skill onde o Claude Code, o Cursor e o Codex a procuram e instala o FFmpeg se ele faltar. Depois, é só
 pedir ao seu agente:
 
-> Faça um Short do talk.mp4 com o título "Três jeitos de olhar um vídeo".
+> Faça um Short do talk.mp4 com o título "Diga o que deve mudar".
 
 O agente faz uma chamada só:
 
 ```bash
-ffmpeg-skill make short talk.mp4 --title "Três jeitos de olhar um vídeo"
+ffmpeg-skill make short talk.mp4 --title "Diga o que deve mudar"
 ```
 
-<p><img src="brand/short.png" alt="A imagem gravada junto com o vídeo. Antes: plano aberto, 1280×720, 30,7 s, com a parte mantida em destaque. Depois: dois momentos verticais, 1080×1920, 20,8 s, com a palavra dita em amarelo."></p>
+<p><img src="brand/short.png" alt="A imagem gravada junto com o vídeo. Antes: plano aberto, 1280×720, 13,0 s, com a parte mantida em destaque. Depois: dois momentos verticais, 1080×1920, 5,2 s, com a palavra dita em amarelo."></p>
 
 ## Três comandos
 

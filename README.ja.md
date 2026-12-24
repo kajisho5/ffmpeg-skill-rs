@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://kajisho5.github.io/ffmpeg-skill/?lang=ja"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill。見て、聞いて、切る。横長の動画で話している男性が縦長の動画になる様子。間が詰まり、枠が顔を追い、話した言葉が順に光る。右に測った結果が4つ並ぶ: 1080×1920、15秒が7秒に、-14.0 LUFS、7項目すべて合格。"></a>
+  <a href="https://kajisho5.github.io/ffmpeg-skill/?lang=ja"><img src="brand/hero.webp" width="960" alt="「Say what should change.」（どう変えたいかを言うだけ）。夜の港の石畳に、動画がガラスの板になって並ぶ。黄色いコートの男性が緑の線を通り過ぎる。線の左は撮ったままの動画、右は切り抜かれ、色が整い、字幕の付いた縦長になった動画。"></a>
 </p>
 
 <h1 align="center">AIエージェントのための動画編集</h1>
@@ -10,10 +10,10 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/v/ffmpeg-skill?color=101013&labelColor=101013&label=npm" alt="npm のバージョン"></a>
-  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/dm/ffmpeg-skill?color=101013&labelColor=101013" alt="npm の月間ダウンロード数"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-101013?labelColor=101013" alt="MIT ライセンス"></a>
-  <a href="https://github.com/sponsors/kajisho5"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-101013?labelColor=101013&logo=githubsponsors&logoColor=FFD60A" alt="スポンサーになる"></a>
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/v/ffmpeg-skill?color=07111C&labelColor=07111C&label=npm" alt="npm のバージョン"></a>
+  <a href="https://www.npmjs.com/package/ffmpeg-skill"><img src="https://img.shields.io/npm/dm/ffmpeg-skill?color=07111C&labelColor=07111C" alt="npm の月間ダウンロード数"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-07111C?labelColor=07111C" alt="MIT ライセンス"></a>
+  <a href="https://github.com/sponsors/kajisho5"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-07111C?labelColor=07111C&logo=githubsponsors&logoColor=2CE683" alt="スポンサーになる"></a>
 </p>
 
 <p align="center">
@@ -45,28 +45,33 @@ Claude Code、Cursor、Codex がスキルを探す場所に入れ、FFmpeg が�
 
 ## 言えば、できている
 
-> talk.mp4 をショート動画にして。タイトルは「動画を見る3つの方法」。
+緑の線の左が手元の動画、右ができあがりです。
 
-エージェントが打つのは1回だけです。
+<table>
+<tr><td width="50%"><img src="brand/example-1.jpg" alt=""><br><b>「間を詰めて、縦にして、字幕を付けて」</b></td><td width="50%"><img src="brand/example-2.jpg" alt=""><br><b>「この人を港の前に立たせて」</b></td></tr>
+<tr><td width="50%"><img src="brand/example-3.jpg" alt=""><br><b>「くすんでいるから、色を出して」</b></td><td width="50%"><img src="brand/example-4.jpg" alt=""><br><b>「これを1本にまとめて、題は The boat」</b></td></tr>
+</table>
+
+1つ目で、エージェントが打つのは1回だけです。
 
 ```bash
-ffmpeg-skill make short talk.mp4 --title "動画を見る3つの方法"
+ffmpeg-skill make short talk.mp4 --title "Say what should change"
 ```
 
 返ってくる答えは、これだけです。
 
 ```
 talk_short.mp4
-1080x1920, 20.8 s, all 7 checks passed
-took out 10.0 of 30.7 s
-face in the frame in 103 of 103 looks
-12 captions from whisper small
+1080x1920, 5.2 s, all 7 checks passed
+took out 7.8 of 13.0 s: 5 ums and the pauses
+face in the frame in 26 of 26 looks
+2 captions from whisper small
 title over the first seconds
-loudness -14.0 LUFS
+loudness -14.1 LUFS
 before and after: talk_short.png
 ```
 
-<p><img src="brand/short.png" alt="動画と一緒に書き出される1枚。左が使う前: 1280×720、30.7秒の横長の画面で、残した範囲が黄色い枠で囲まれている。右が使った後: 1080×1920、20.8秒の縦長の画面が2つ、話している言葉だけが黄色い。下の帯は、残した部分と取った部分。"></p>
+<p><img src="brand/short.png" alt="動画と一緒に書き出される1枚。左が使う前: 1280×720、13.0秒の横長の画面で、残した範囲が黄色い枠で囲まれている。右が使った後: 1080×1920、5.2秒の縦長の画面が2つ、話している言葉だけが黄色い。下の帯は、残した部分と取った部分。"></p>
 
 だれも話していないところを見つけて詰め、話している人を縦の枠に収め続け、言葉を話すのに合わせて出し、音量をアプリの基準にそろえ、最後にできたファイルを測ります。上の1枚は毎回一緒に書き出されるので、何をしたのかがひと目で分かります。
 
@@ -81,8 +86,6 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
   --frame 9:16 --captions auto --logo logo.png --lufs -14
 ```
 
-<p><img src="brand/wishes.png" alt="1本の動画と、その変わり方: 字幕とロゴ付き、題と字幕とロゴ付きの縦長、ぼかした自分自身を背景にした縦長、白黒、正方形。"></p>
-
 | したいこと | 書くこと |
 |---|---|
 | 一部だけにする、一部を抜く | `--from 0:10 --to 0:40` · `--last 5` · `--only 0:05-0:09,1:00-1:04` · `--cut 12-15` |
@@ -90,6 +93,7 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | 形を変える（話している人を追う） | `--frame 9:16` · `1:1` · `4:5`。全体を残すなら `--bars` か `--fit blur`。顔ではなくここを、なら `--focus left` · `350,360` |
 | 出す場所に合わせる | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
 | 文字を載せる | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--text "アンナ@1-4"` · `--logo logo.png` |
+| 緑の背景から抜いて、別の景色の前に | `--behind harbour.mp4`。写真でもよい |
 | 音を変える | `--lufs -14` · `--clean`（うなりと雑音を取る） · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--sound-delay 0.2` · `--mute` |
 | 間を詰める、「えー」を抜く、速さ、フェード | `--no-pauses` · `--no-ums` · `--trim`（前後の無音だけ） · `--speed 2` · `--fade 1` |
 | 明るさや色 | `--brightness +10%` · `--contrast +10%` · `--saturation -20%` · `--grayscale` |
@@ -98,6 +102,8 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | 動画以外にする | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` · `-o talk.srt`（話した言葉） |
 
 全部の一覧は `ffmpeg-skill edit --help` にあります。
+
+長い動画の中を探すときは `ffmpeg-skill look talk.mp4 --strip`。全体が1枚の絵になり、場面が変わる時刻も返ります。
 
 ### `make short`: 話している動画を、見てもらえる1本に
 
@@ -143,6 +149,22 @@ ffmpeg-skill review talk.mp4
 
 <sub>24件を続けて行ったときの平均です。小さくて安いモデルを使い、3つのやり方を同じマシンで同時に動かしました（2026年12月23日）。依頼は5.0より前からあるもので、開発中も中身を知っていました。
 [依頼の内容と採点の方法](benchmarks/three_ways.py) · [1回ごとの結果](benchmarks/results/2026-12-23.json)</sub>
+
+### 4.x からどれくらい速くなったか
+
+同じ65秒の話し動画（1920x1080）に同じ仕事をさせた時間です。プロセッサは4コア、3回ずつの真ん中の値。できたファイルの大きさは同じか、少し小さくなっています。
+
+| | 4.40 | 5.0 | |
+|---|---|---|---|
+| カット・縦型・字幕・音量をまとめて | 105.9秒（3回の呼び出し） | **22.1秒**（1回） | 4.8倍 |
+| 音量をそろえる | 21.1秒 | **4.1秒** | 5.2倍 |
+| 間を詰める | 48.4秒 | **19.8秒** | 2.4倍 |
+| ショート用の縦型にする | 87.8秒 | **38.5秒** | 2.3倍 |
+| 30秒を1コマ単位で切り出す | 31.0秒 | **13.9秒** | 2.2倍 |
+| 字幕を画面に載せる | 65.8秒 | **36.1秒** | 1.8倍 |
+| 場面の一覧を1枚に | 4.8秒 | **3.0秒** | 1.6倍 |
+
+`make short` で作った動画の題や字幕の言葉を直すときは、変わった区間だけを作り直します。22秒が8秒になりました。[自分で測る](benchmarks/speed.py)
 
 ## 中身
 
@@ -206,7 +228,7 @@ ffmpeg-skill review talk.mp4
 |---|---|---|
 | 動かすのに要るもの | Python 3.10 と FFmpeg | FFmpeg |
 | 注文が5つある依頼 | 道具を5つ、またはプロジェクトファイル | `edit` 1回、書き出しも1回 |
-| エージェントが最初に読む量 | 15,475文字 | 2,944文字 |
+| エージェントが最初に読む量 | 15,475文字 | 6,183文字 |
 | レビューページ | できたファイルを見て、メモを書く | その場で編集して、ファイルまで作る |
 | 縦長の枠 | 真ん中、または自分で渡した位置 | 顔を追う |
 | 話し声からの字幕 | 音声認識を自分で入れる | `setup speech` |
