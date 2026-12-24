@@ -19,3 +19,7 @@ the town are the same everywhere. The files here are re-encoded once (H.264, CRF
 | `green` | 8 | a green screen |
 | `dog` | 8 | a shaky phone: steadying |
 | `boat` | 8 | a calm picture: loops, titles, fades |
+
+## clips-1440p
+
+The same ten clips at 2560x1440 (enlarged with fal-ai/bytedance-upscaler, preset aigc, fidelity high), with the original sound. `NOTES.md` lists every request and what it cost.
