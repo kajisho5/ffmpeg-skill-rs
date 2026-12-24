@@ -3,6 +3,7 @@
 //! against every wish that can be measured. The answer is two or three lines.
 
 mod about;
+mod behind;
 mod letters;
 pub mod out;
 mod picture;
@@ -61,7 +62,7 @@ pub fn main() {
     let mut inputs: Vec<String> = w.inputs.iter().map(|i| i.path.clone()).collect();
     let words = w.captions.clone().filter(|c| c != "auto");
     inputs.extend(
-        [&words, &w.audio, &w.music, &w.logo]
+        [&words, &w.audio, &w.music, &w.logo, &w.behind]
             .into_iter()
             .flatten()
             .cloned(),

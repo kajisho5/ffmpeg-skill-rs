@@ -3,6 +3,7 @@
 use super::captions::{self, Written};
 use super::graph::{chosen, dimmed, framed};
 use super::level::Sound;
+use super::pieces;
 use super::sound::{self, Level};
 use super::source::{Source, by_clock};
 use editing::captions::{band, top};
@@ -10,6 +11,7 @@ use editing::pace;
 use editing::plan::Plan;
 use ffskill::runner::{ffmpeg_base, make_temp_dir, remove_temp_dir, run_ffmpeg};
 use ffskill::state::{joined, st};
+use senses::film::Strip;
 use senses::letters::Letters;
 use senses::voice;
 
@@ -28,12 +30,15 @@ pub struct Made {
     pub captions: Option<(Written, (u32, u32, u32, u32))>,
 }
 
+/// Make the clip. `keep`: what is encoded is kept for the next time.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     src: &Source,
     plan: &Plan,
     room: f64,
     lufs: f64,
     how: &How,
+    keep: bool,
     letters: &mut Letters,
     output: &str,
 ) -> Made {
@@ -41,7 +46,7 @@ pub fn render(
     let at = |name: &str| format!("{work}/{name}");
     let frame = &plan.frame;
     let mut made = Made::default();
-    let mut films: Vec<(String, (u32, u32))> = vec![];
+    let mut films: Vec<(Strip, (u32, u32))> = vec![];
     if !plan.pages.is_empty() {
         let w = captions::film(
             &plan.pages,
@@ -52,13 +57,13 @@ pub fn render(
             &at("captions.mov"),
         );
         let top = top(frame, band(frame, &plan.look).1, plan.captions_at);
-        films.push((at("captions.mov"), (0, top)));
+        films.push((w.film.clone(), (0, top)));
         let (x, y, cw, ch) = w.filled;
         made.captions = Some((w, (x, top + y, cw, ch)));
     }
     if let Some(t) = &plan.title {
-        let (_, h) = captions::title_film(t, frame, letters, &at("title.mov"));
-        films.push((at("title.mov"), (0, top(frame, h, t.at))));
+        let (film, h) = captions::title_film(t, frame, letters, &at("title.mov"));
+        films.push((film, (0, top(frame, h, t.at))));
     }
     let mut finished: Sound = vec![];
     if src.sound {
@@ -78,7 +83,15 @@ pub fn render(
         (made.level, finished) = sound::deliver(&cut, lufs, -1.0, &work, &at("sound.m4a"), false);
     }
     let sound_file = src.sound.then(|| at("sound.m4a"));
-    let cmd = encode(src, plan, &films, sound_file, how, output);
+    let whole = |sound: Option<String>| {
+        let shot = Shot {
+            pieces: &plan.pieces,
+            window: framed(src.shown, &plan.window, (frame.width, frame.height), src),
+            frames: frame.frames,
+        };
+        let films: Vec<_> = films.iter().map(|(f, at)| (f.path.clone(), *at)).collect();
+        encode(src, &shot, &films, sound, how, output)
+    };
     st().duration_hint = Some(plan.seconds());
     // while the picture is encoded, the finished sound is listened to once more: the rests left are
     // heard in it, not worked out from what was cut
@@ -91,7 +104,15 @@ pub fn render(
                     .then(|| said.windows(2).map(|p| p[1].0 - p[0].1).fold(0.0, f64::max))
             })
         });
-        run_ffmpeg(cmd, true);
+        let kept = if st().dry_run {
+            None
+        } else {
+            pieces::film(src, plan, &films, how, keep, &work)
+        };
+        match kept {
+            Some(film) => pieces::with_sound(&film, sound_file, output),
+            None => run_ffmpeg(whole(sound_file), true),
+        };
         ear.and_then(joined)
     });
     if std::env::var("FFMPEG_SKILL_TIMES").is_ok_and(|v| v == "keep") {
@@ -106,22 +127,29 @@ pub fn render(
     made
 }
 
+/// So many frames of the finished clip, one after the other: the pieces of the source they are, and the filters
+/// that frame them.
+pub struct Shot<'a> {
+    pub pieces: &'a [(u64, u64)],
+    pub window: String,
+    pub frames: u64,
+}
+
 /// The kept pieces, framed, with the films laid over them and the sound beside.
-fn encode(
+pub fn encode(
     src: &Source,
-    plan: &Plan,
+    shot: &Shot,
     films: &[(String, (u32, u32))],
     sound: Option<String>,
     how: &How,
     output: &str,
 ) -> Vec<String> {
-    let (w, h) = (plan.frame.width, plan.frame.height);
+    let window = &shot.window;
     let rate = format!("{}/{}", src.rate.0, src.rate.1);
-    let window = framed(src.shown, &plan.window, (w, h), src);
     let light = dimmed(src);
     let mut cmd = ffmpeg_base();
     let mut inputs = 0;
-    let head = chosen(src, &plan.pieces, by_clock(&src.meta), "", "s", |args| {
+    let head = chosen(src, shot.pieces, by_clock(&src.meta), "", "s", |args| {
         cmd.extend(args);
         inputs += 1;
         inputs - 1
@@ -170,7 +198,7 @@ fn encode(
             "-r",
             &rate,
             "-frames:v",
-            &plan.frame.frames.to_string(),
+            &shot.frames.to_string(),
             "-map_metadata",
             "-1",
             "-movflags",

@@ -1,6 +1,7 @@
 //! The picture of what is made, as one graph: every input's used frames, framed, one after the other,
 //! and over them what is written or laid on top.
 
+use super::behind;
 use super::letters::{self, Over, Said};
 use super::out::{self, Kind};
 use super::wish::Wish;
@@ -144,6 +145,20 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
         }
     };
     let mut tail = dimmed(src);
+    if let Some(path) = &w.behind {
+        let k = behind::key(p);
+        let (input, chain) = behind::backdrop(path, work, p.frames);
+        let input = g.input(&input);
+        g.say(format!("[{input}:V:0]{chain}[r{i}]"));
+        tail += &format!(
+            ",{}[w{i}];[r{i}][w{i}]overlay=0:0:eof_action=pass:format=yuv420",
+            behind::out(&k)
+        );
+        let did = behind::told(&k, path);
+        if !g.did.contains(&did) {
+            g.did.push(did);
+        }
+    }
     if w.lit() {
         tail.push_str(&lit(w));
     }

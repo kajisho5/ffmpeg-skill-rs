@@ -106,6 +106,20 @@ wishes together at random and holds each `edit` against them this way. It found 
   "nobody is there", and was remembered. Both end with an error or a warning now.
 - A file that is written while its check fails is named: it is there, and it is not checked.
 
+## A correction in seconds
+
+`make short` encodes the picture in stretches and keeps them. Another title, or another word in a caption, and only the
+stretches are encoded in which something changed: 21.9 s became 8.0 s for a clip of 65 s of talk. The first time takes as
+long as before, and the pictures are the same. A run that was stopped goes on where it was, and two runs that need the same
+stretch make it once. The stretches lie in the cache folder, for their owner alone, for seven days and up to 1 GB;
+`--no-cache` or `FFMPEG_SKILL_CACHE=off` keeps none.
+
+## Somebody before a green screen
+
+`edit IN -o OUT --behind PHOTO_OR_VIDEO` puts them before something else, their sound stays. The colour, green or blue, and
+how close to it a pixel has to be are read from the picture's edges; white and grey always stay. A file without such a
+screen is refused. `--text-color` colours the captions too; before, it said nothing and left them white.
+
 ## Hearing and seeing less often
 
 - What was heard is known by its sound: a copy, another name or another picture over the same sound is not listened to

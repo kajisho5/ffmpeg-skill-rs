@@ -146,6 +146,9 @@ pub fn said(w: &Wish, work: &Work) -> Option<Said> {
         widest = f.width as f32 * room(w, &f) as f32;
     }
     let mut look = Look::named("plain", size);
+    if w.letters_ink != Ink::WHITE {
+        (look.style, look.accent) = (inked(look.style, w.letters_ink), w.letters_ink);
+    }
     let mut letters = Letters::new("en", &[]);
     if wanted == "auto" {
         let shape = Shape::subtitles(widest, 2);
@@ -415,6 +418,20 @@ fn missing(letters: &str) {
     }
 }
 
+/// Letters of another colour; dark ones are read against a light edge.
+fn inked(style: Style, ink: Ink) -> Style {
+    let dark = ink.0 as u32 * 3 + ink.1 as u32 * 6 + (ink.2 as u32) < 900;
+    let style = Style { ink, ..style };
+    if !dark {
+        return style;
+    }
+    Style {
+        edge_ink: Ink::WHITE,
+        drop_ink: Ink::NONE,
+        ..style
+    }
+}
+
 /// The letters somebody wants, in lines, as large as they are wanted or as they fit.
 fn laid(w: &Wish, f: &Frame, l: &Wanted, room: f64) -> drawn::Block {
     let text = l.text.replace("\\n", "\n");
@@ -426,18 +443,8 @@ fn laid(w: &Wish, f: &Frame, l: &Wanted, room: f64) -> drawn::Block {
         Some(At::Corner(..)) => 0.0,
         _ => 0.5,
     };
-    let ink = w.letters_ink;
-    let dark = ink.0 as u32 * 3 + ink.1 as u32 * 6 + (ink.2 as u32) < 900;
     let mut draw = |size: f32| {
-        let mut style = Style {
-            ink,
-            ..Style::caption(size)
-        };
-        if dark {
-            // dark letters are read against a light edge
-            style.edge_ink = Ink::WHITE;
-            style.drop_ink = Ink::NONE;
-        }
+        let style = inked(Style::caption(size), w.letters_ink);
         let lines = wrapped(&text, language, widest, &style, &mut letters);
         drawn::block(&lines, &style, align, &mut letters)
     };

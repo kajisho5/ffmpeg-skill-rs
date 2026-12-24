@@ -2,7 +2,7 @@
 //! another one: a QuickTime movie of PNG frames, each shown for as many frames as it is needed. One
 //! caption that stays two seconds is one picture, not sixty.
 
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use tiny_skia::Pixmap;
 
 pub struct Film<W: Write + Seek> {
@@ -13,7 +13,62 @@ pub struct Film<W: Write + Seek> {
     rate: (u32, u32),
     data_at: u64,
     at: u64,
-    pictures: Vec<(u64, u32, u32)>,
+    pictures: Vec<Shown>,
+}
+
+/// One picture of a film: where it lies in the file, how long it is, for how many frames it is shown, and
+/// whether there is nothing on it.
+#[derive(Clone, Copy, Debug)]
+struct Shown {
+    at: u64,
+    size: u32,
+    frames: u32,
+    empty: bool,
+}
+
+/// A film that is written, and what a part of it is taken from.
+#[derive(Clone, Debug)]
+pub struct Strip {
+    pub path: String,
+    width: u32,
+    height: u32,
+    rate: (u32, u32),
+    pictures: Vec<Shown>,
+}
+
+impl Strip {
+    /// The frames from `from` to before `to` as a film of their own; false, and no film, where nothing is on any
+    /// of them.
+    pub fn part(&self, from: u64, to: u64, out: &str) -> io::Result<bool> {
+        let (mut begins, mut wanted) = (0u64, vec![]);
+        for p in &self.pictures {
+            let ends = begins + p.frames as u64;
+            let frames = ends.min(to).saturating_sub(begins.max(from));
+            if frames > 0 {
+                wanted.push((*p, frames as u32));
+            }
+            begins = ends;
+        }
+        if wanted.iter().all(|(p, _)| p.empty) {
+            return Ok(false);
+        }
+        // ffmpeg shows the last picture of a film no longer than its beginning: here it is there once more, past
+        // the end
+        if let Some((last, _)) = wanted.last().copied() {
+            wanted.push((last, 1));
+        }
+        let mut all = std::fs::File::open(&self.path)?;
+        let to = io::BufWriter::new(std::fs::File::create(out)?);
+        let mut film = Film::new(to, self.width, self.height, self.rate)?;
+        for (p, frames) in wanted {
+            let mut png = vec![0; p.size as usize];
+            all.seek(SeekFrom::Start(p.at))?;
+            all.read_exact(&mut png)?;
+            film.add(&png, frames, p.empty)?;
+        }
+        film.finish()?;
+        Ok(true)
+    }
 }
 
 pub(crate) fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
@@ -67,15 +122,37 @@ impl<W: Write + Seek> Film<W> {
             w.write_image_data(&picture.clone().take_demultiplied())
                 .map_err(io::Error::other)?;
         }
-        self.out.write_all(&png)?;
-        self.pictures.push((self.at, png.len() as u32, frames));
+        self.add(&png, frames, picture.data().iter().all(|b| *b == 0))
+    }
+
+    fn add(&mut self, png: &[u8], frames: u32, empty: bool) -> io::Result<()> {
+        self.out.write_all(png)?;
+        self.pictures.push(Shown {
+            at: self.at,
+            size: png.len() as u32,
+            frames,
+            empty,
+        });
         self.at += png.len() as u64;
         Ok(())
     }
 
+    /// Close the film, which lies at `path`, and have what its parts are taken from.
+    pub fn strip(self, path: &str) -> io::Result<Strip> {
+        let strip = Strip {
+            path: path.into(),
+            width: self.width as u32,
+            height: self.height as u32,
+            rate: self.rate,
+            pictures: self.pictures.clone(),
+        };
+        self.finish()?;
+        Ok(strip)
+    }
+
     /// Frames shown so far.
     pub fn frames(&self) -> u64 {
-        self.pictures.iter().map(|p| p.2 as u64).sum()
+        self.pictures.iter().map(|p| p.frames as u64).sum()
     }
 
     /// Write the index and close the file.
@@ -130,19 +207,19 @@ impl<W: Write + Seek> Film<W> {
         let mut described = numbers(&[0, 1]);
         described.extend(atom(b"png ", &picture));
         let mut times: Vec<(u32, u32)> = vec![];
-        for (_, _, frames) in &self.pictures {
+        for p in &self.pictures {
             match times.last_mut() {
-                Some((n, d)) if *d == frames * each => *n += 1,
-                _ => times.push((1, frames * each)),
+                Some((n, d)) if *d == p.frames * each => *n += 1,
+                _ => times.push((1, p.frames * each)),
             }
         }
         let n = self.pictures.len() as u32;
         let mut stts = numbers(&[0, times.len() as u32]);
         stts.extend(times.iter().flat_map(|(n, d)| numbers(&[*n, *d])));
         let mut sizes = numbers(&[0, 0, n]);
-        sizes.extend(self.pictures.iter().flat_map(|p| p.1.to_be_bytes()));
+        sizes.extend(self.pictures.iter().flat_map(|p| p.size.to_be_bytes()));
         let mut places = numbers(&[0, n]);
-        places.extend(self.pictures.iter().flat_map(|p| p.0.to_be_bytes()));
+        places.extend(self.pictures.iter().flat_map(|p| p.at.to_be_bytes()));
         let table = atoms(
             b"stbl",
             &[
@@ -184,6 +261,30 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn a_part_has_the_pictures_of_its_frames() {
+        let at = std::env::temp_dir().join(format!("ffskill-strip-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        let name = |n: &str| at.join(n).to_string_lossy().to_string();
+        let file = std::fs::File::create(name("all.mov")).unwrap();
+        let mut f = Film::new(file, 16, 8, (30, 1)).unwrap();
+        let mut p = Pixmap::new(16, 8).unwrap();
+        f.show(&p, 10).unwrap();
+        p.fill(tiny_skia::Color::from_rgba8(255, 0, 0, 255));
+        f.show(&p, 20).unwrap();
+        let s = f.strip(&name("all.mov")).unwrap();
+        assert!(!s.part(0, 10, &name("none.mov")).unwrap());
+        assert!(!at.join("none.mov").exists());
+        // the same pictures for the same time are the same file, wherever they are taken from
+        assert!(s.part(12, 22, &name("a.mov")).unwrap());
+        assert!(s.part(15, 25, &name("b.mov")).unwrap());
+        assert!(s.part(5, 15, &name("c.mov")).unwrap());
+        let read = |n: &str| std::fs::read(name(n)).unwrap();
+        assert_eq!(read("a.mov"), read("b.mov"));
+        assert_ne!(read("a.mov"), read("c.mov"));
+        std::fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
     fn the_index_points_at_every_picture() {
         let mut f = Film::new(Cursor::new(vec![]), 16, 8, (30000, 1001)).unwrap();
         let mut p = Pixmap::new(16, 8).unwrap();
@@ -192,7 +293,7 @@ mod tests {
         f.show(&p, 0).unwrap();
         f.show(&p, 5).unwrap();
         assert_eq!(f.frames(), 8);
-        let places: Vec<(u64, u32)> = f.pictures.iter().map(|p| (p.0, p.1)).collect();
+        let places: Vec<(u64, u32)> = f.pictures.iter().map(|p| (p.at, p.size)).collect();
         let file = f.finish().unwrap().into_inner();
         assert_eq!(places.len(), 2);
         for (at, size) in places {

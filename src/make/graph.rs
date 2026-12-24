@@ -120,7 +120,19 @@ pub fn even(v: f64) -> f64 {
 }
 
 /// The window of a picture `shown` big as a frame of `w` x `h`.
-pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), src: &Source) -> String {
+pub fn framed(shown: (i64, i64), window: &Window, size: (u32, u32), src: &Source) -> String {
+    let glides = window.path.moves.iter().any(|m| m.x0 != m.x1);
+    framed_as(shown, window, size, src, glides)
+}
+
+/// The same where only a part of the way is known: `glides` says whether the window ever does.
+pub fn framed_as(
+    shown: (i64, i64),
+    window: &Window,
+    (w, h): (u32, u32),
+    src: &Source,
+    glides: bool,
+) -> String {
     if window.view != WHOLE {
         // what is above or below is not there for all that follows
         let (top, bottom) = window.view;
@@ -131,7 +143,7 @@ pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), src: &Sour
             view: WHOLE,
             ..window.clone()
         };
-        let rest = framed((shown.0, high as i64), &left, (w, h), src);
+        let rest = framed_as((shown.0, high as i64), &left, (w, h), src, glides);
         return format!("crop={}:{high}:0:{y},{rest}", shown.0 / 2 * 2);
     }
     let (sw, sh) = (shown.0 as f64, shown.1 as f64);
@@ -139,7 +151,7 @@ pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), src: &Sour
     if part > 0.9999 {
         return scaled(w, h, src);
     }
-    if moves.iter().any(|m| m.x0 != m.x1) {
+    if glides {
         // scaled before it is cropped, so a slow move goes by single pixels
         return if window.across {
             let full = even(sw * h as f64 / sh);

@@ -1,5 +1,5 @@
 //! `make`: whole jobs in one call. A job looks at and listens to the source, decides what an editor
-//! would, does all of it in one encode, and checks what it made.
+//! would, does all of it from the one source, and checks what it made.
 
 pub(crate) mod captions;
 pub(crate) mod checks;
@@ -9,6 +9,7 @@ pub(crate) mod graph;
 pub(crate) mod level;
 pub mod page;
 mod picture;
+mod pieces;
 pub(crate) mod render;
 mod server;
 mod short;

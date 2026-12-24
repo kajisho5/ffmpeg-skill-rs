@@ -157,11 +157,11 @@ fn open(path: &str) -> io::Result<Part> {
     })
 }
 
-/// A box with some of those in it replaced; `None` leaves one as it is.
-fn with(
-    b: &[u8],
-    change: &dyn Fn(&[u8; 4], &[u8]) -> io::Result<Option<Vec<u8>>>,
-) -> io::Result<Vec<u8>> {
+/// What becomes of a box: another one, nothing at all, or `None` where it stays as it is.
+type Changed = io::Result<Option<Vec<u8>>>;
+
+/// A box with some of those in it replaced.
+fn with(b: &[u8], change: &dyn Fn(&[u8; 4], &[u8]) -> Changed) -> io::Result<Vec<u8>> {
     let mut out = vec![];
     for (kind, inside) in boxes(b)? {
         match change(&kind, inside)? {
@@ -217,9 +217,12 @@ pub fn splice(parts: &[String], to: &str) -> io::Result<u64> {
     let first = all
         .first()
         .ok_or_else(|| bad("there is nothing to put together"))?;
-    let (own, each) = (described(first)?, first.each);
+    // where in its first picture's time a film begins: later when pictures are not written in their order
+    let begins =
+        |p: &Part| find(&p.index, &[b"trak", b"edts", b"elst"]).and_then(|e| number(e, 12));
+    let (own, each, start) = (described(first)?, first.each, begins(first).ok());
     for p in &all {
-        if described(p)? != own || p.each != each {
+        if described(p)? != own || p.each != each || begins(p).ok() != start {
             return Err(bad("the films are not made alike"));
         }
     }
@@ -259,7 +262,7 @@ pub fn splice(parts: &[String], to: &str) -> io::Result<u64> {
     let n = sizes.len() as u32;
     let list = |head: &[u32], rest: Vec<u32>| numbers(&[head, &rest].concat());
     let flat = |p: &[(u32, u32)]| p.iter().flat_map(|(a, b)| [*a, *b]).collect::<Vec<u32>>();
-    let table = |kind: &[u8; 4], _: &[u8]| -> io::Result<Option<Vec<u8>>> {
+    let table = |kind: &[u8; 4], _: &[u8]| -> Changed {
         Ok(match kind {
             b"stsd" => Some(atom(kind, &own)),
             b"stts" => Some(atom(kind, &numbers(&[0, 1, n, each]))),
@@ -277,26 +280,26 @@ pub fn splice(parts: &[String], to: &str) -> io::Result<u64> {
             _ => None,
         })
     };
-    let inner = |kind: &[u8; 4], b: &[u8]| -> io::Result<Option<Vec<u8>>> {
+    let inner = |kind: &[u8; 4], b: &[u8]| -> Changed {
         Ok(match kind {
             b"stbl" => Some(atom(kind, &with(b, &table)?)),
             _ => None,
         })
     };
-    let media = |kind: &[u8; 4], b: &[u8]| -> io::Result<Option<Vec<u8>>> {
+    let media = |kind: &[u8; 4], b: &[u8]| -> Changed {
         Ok(match kind {
             b"mdhd" => Some(atom(kind, &lasting(b, 16, long as u32)?)),
             b"minf" => Some(atom(kind, &with(b, &inner)?)),
             _ => None,
         })
     };
-    let edits = |kind: &[u8; 4], b: &[u8]| -> io::Result<Option<Vec<u8>>> {
+    let edits = |kind: &[u8; 4], b: &[u8]| -> Changed {
         Ok(match kind {
             b"elst" => Some(atom(kind, &lasting(b, 8, shown)?)),
             _ => None,
         })
     };
-    let track = |kind: &[u8; 4], b: &[u8]| -> io::Result<Option<Vec<u8>>> {
+    let track = |kind: &[u8; 4], b: &[u8]| -> Changed {
         Ok(match kind {
             b"tkhd" => Some(atom(kind, &lasting(b, 20, shown)?)),
             b"edts" => Some(atom(kind, &with(b, &edits)?)),
@@ -304,7 +307,7 @@ pub fn splice(parts: &[String], to: &str) -> io::Result<u64> {
             _ => None,
         })
     };
-    let movie = |kind: &[u8; 4], b: &[u8]| -> io::Result<Option<Vec<u8>>> {
+    let movie = |kind: &[u8; 4], b: &[u8]| -> Changed {
         Ok(match kind {
             b"mvhd" => Some(atom(kind, &lasting(b, 16, shown)?)),
             b"trak" => Some(atom(kind, &with(b, &track)?)),

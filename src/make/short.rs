@@ -495,6 +495,7 @@ pub fn main() {
         plan::room(&e.safe()),
         e.lufs,
         &how,
+        !a.flag("no_cache"),
         &mut letters,
         &output,
     );

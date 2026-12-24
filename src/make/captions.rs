@@ -6,7 +6,7 @@ use editing::captions::{Frame, Look, Title, band};
 use editing::pages::Page;
 use editing::style::Style;
 use ffskill::state::die;
-use senses::film::Film;
+use senses::film::{Film, Strip};
 use senses::letters::{Ink, Letters, Line, plate};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
@@ -110,28 +110,29 @@ pub fn picture(set: &Set, look: &Look, active: Option<usize>, letters: &mut Lett
 }
 
 /// What a film is written with, and what it said when it could not be.
-struct Reel(Film<std::io::BufWriter<std::fs::File>>);
+struct Reel(Film<std::io::BufWriter<std::fs::File>>, String);
 
 impl Reel {
     fn new(out: &str, size: (u32, u32), rate: (u32, u32)) -> Reel {
         let film = std::fs::File::create(out)
             .and_then(|f| Film::new(std::io::BufWriter::new(f), size.0, size.1, rate));
-        Reel(film.unwrap_or_else(|e| die(format!("could not write the letters' film: {e}"))))
+        let film = film.unwrap_or_else(|e| die(format!("could not write the letters' film: {e}")));
+        Reel(film, out.into())
     }
     fn show(&mut self, p: &Pixmap, frames: u64) {
         if let Err(e) = self.0.show(p, frames as u32) {
             die(format!("could not write the letters' film: {e}"));
         }
     }
-    fn finish(self) {
-        if let Err(e) = self.0.finish() {
-            die(format!("could not write the letters' film: {e}"));
-        }
+    fn finish(self) -> Strip {
+        let done = self.0.strip(&self.1);
+        done.unwrap_or_else(|e| die(format!("could not write the letters' film: {e}")))
     }
 }
 
 /// What the written film holds.
 pub struct Written {
+    pub film: Strip,
     /// The box the letters fill at their widest, in the band: x, y, width, height.
     pub filled: (u32, u32, u32, u32),
     /// Letters no font of this machine has.
@@ -188,9 +189,10 @@ pub fn film(
         now = to;
     }
     reel.show(&empty, frame.frames - now);
-    reel.finish();
+    let film = reel.finish();
     let (x0, x1, y0, y1) = seen;
     Written {
+        film,
         filled: (
             x0.min(x1),
             y0.min(y1),
@@ -250,7 +252,7 @@ pub fn title_picture(title: &Title, letters: &mut Letters) -> Pixmap {
 }
 
 /// Write the title as a film; returns its size.
-pub fn title_film(title: &Title, frame: &Frame, letters: &mut Letters, out: &str) -> (u32, u32) {
+pub fn title_film(title: &Title, frame: &Frame, letters: &mut Letters, out: &str) -> (Strip, u32) {
     let full = title_picture(title, letters);
     let size = (full.width(), full.height());
     let mut reel = Reel::new(out, size, frame.rate);
@@ -271,8 +273,7 @@ pub fn title_film(title: &Title, frame: &Frame, letters: &mut Letters, out: &str
         reel.show(&full, title.frames);
     }
     reel.show(&blank(size), frame.frames - title.frames.min(frame.frames));
-    reel.finish();
-    size
+    (reel.finish(), size.1)
 }
 
 /// Letters in a picture no larger than they are.
@@ -319,7 +320,8 @@ pub fn block_film(b: &Block, frames: u64, rate: (u32, u32), out: &str) {
     let still = frames.saturating_sub((come.len() + go.len()) as u64);
     if still < 6 {
         reel.show(&b.picture, frames);
-        return reel.finish();
+        reel.finish();
+        return;
     }
     for solid in come {
         reel.show(&scaled(&b.picture, 1.0, solid), 1);

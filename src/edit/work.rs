@@ -786,6 +786,7 @@ fn keep(w: &Wish, work: &mut Work) {
         && w.letters.is_empty()
         && w.title.is_none()
         && w.logo.is_none()
+        && w.behind.is_none()
         && w.fade == (0.0, 0.0)
         && w.most_bytes.is_none()
         && w.crf.is_none()

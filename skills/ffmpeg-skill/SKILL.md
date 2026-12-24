@@ -19,12 +19,14 @@ OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav, 
 - shape: `--frame 9:16` (1:1, 4:5, 16:9) fills the frame and follows a face; `--center` crops the middle, `--focus left` (or 30%, or the point 350,360) what you say, `--bars` shows all of it with black bars
 - size: `--size 1280x720`, `720p`, `50%`, `--width 320`; `--max-mb 10`; `--smaller`
 - `--for tiktok` (or reels, shorts, x, linkedin, youtube): that place's frame and loudness
-- picture: `--rotate 90`, `--flip h`, `--fps 24`, `--grayscale`, `--brightness +10%` (also `--contrast`, `--saturation`)
-- on it: `--title "TEXT"` (the first 3 s), `--text "ANNA@1-4" --text-at bottom-left --text-color yellow`, `--logo logo.png --logo-at bottom-right`
+- picture: `--flip h`, `--fps 24`, `--grayscale`, `--brightness +10%` (also `--contrast`, `--saturation`)
+- on it: `--title "TEXT"` (the first 3 s), `--text "ANNA@1-4" --text-at bottom-left --text-color yellow` (the captions too), `--logo logo.png --logo-at bottom-right`
+- green screen: `--behind beach.jpg` (or a video)
 - fades: `--fade 1` at both ends, `--fade-in 1`, `--fade-out 1`
 - captions: `--captions subs.srt`, or `--captions auto` to write what is said; `--captions-to out.srt` (or `track`) puts them there instead of on the picture. They move with every cut. Subtitles the picture already has are left out of a cropped frame (`--old-captions keep` leaves them)
 - time: `--speed 2`, `--no-pauses`, `--no-ums` (every um and uh out; needs `ffmpeg-skill setup speech`), `--trim` (only the silence at both ends)
-- sound: `--mute`, `--lufs -14`, `--clean` (hum and noise out), `--gain 6` (dB), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
+- sound: `--mute`, `--lufs -14`, `--clean` (hum and noise out), `--gain 6` (dB), `--sound-delay -0.2` (earlier; 0.2 is later), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
+- `--rotate 90` turns clockwise: a picture that fell over to the right needs `--rotate 270`
 - one picture: `-o frame.jpg --at 4`
 - about the file: `--chapters "0:00 Intro, 0:20 Talk"`, `--tag artist=Anna`, `--no-tags`
 
@@ -36,8 +38,18 @@ Example: `ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:
 
 `--for` is shorts (YouTube), reels (Instagram), tiktok, x or linkedin. It takes the pauses and the ums out, keeps the face in the frame, lights up the words as they are said, sets the loudness.
 Too long for the place: it ends with code 3 and lists the sentences by number; choose the best and call again with
-`--keep 2,5-7`. Also `--only 1:00-3:00`, `--take-out "you know"`, `--fix HEARD=RIGHT`, `--page` (one HTML file in which a
+`--keep 2,5-7`. Also `--only 1:00-3:00`, `--take-out "you know"`, `--fix HEARD=RIGHT`, `--max-seconds 45`, `--page` (one HTML file in which a
 person can change the clip and gets a line to paste back to you).
+
+## What needs a tool of its own
+
+    ffmpeg-skill redact IN -o OUT --x 300 --y 400 --width 120 --height 40            # blur a place
+    ffmpeg-skill speedramp IN -o OUT --speed 0.5 --start 4 --end 6                   # only this part slower or faster
+    ffmpeg-skill overlay SCREEN -o OUT --video FACE --position bottom-right --scale-percent 25   # small in the corner
+    ffmpeg-skill stabilize IN -o OUT          # also: reverse IN -o OUT, loop IN -o OUT --times 3
+    ffmpeg-skill check IN --platform youtube  # is it ready for this place
+
+`ffmpeg-skill` lists all 41 (denoise, color, multicam, ...), `ffmpeg-skill NAME --help` says what one takes.
 
 ## Look
 
@@ -70,4 +82,4 @@ Nobody writes into the file of another, and what one run has heard no other hear
 First line: the file. Then size, length, checks, what was done. A line with `!` or `warning` is for the person: pass it
 on. An existing file is replaced only with `--overwrite`. No speech model yet: `ffmpeg-skill setup speech` (once).
 
-`ffmpeg-skill edit --help` has every wish; `ffmpeg-skill` lists 41 single tools (stabilize, denoise, color, multicam, ...).
+`ffmpeg-skill edit --help` has every wish.

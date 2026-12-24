@@ -242,9 +242,113 @@ fn forget(folder: &Path) {
     }
 }
 
+/// Encoded stretches of video on a shelf: each under a name that says all it depends on.
+pub struct Shelf {
+    folder: String,
+    /// It is the cache's own, where others look too.
+    kept: bool,
+}
+
+impl Shelf {
+    /// Longer than this nobody comes back to a video, and more than this nobody wants to find on his disk.
+    const DAYS: u64 = 7;
+    const MOST: u64 = 1 << 30;
+
+    /// `keep` false, or no cache at all: they lie in `work` and go with it.
+    pub fn new(keep: bool, work: &str) -> Shelf {
+        let own = folder().filter(|_| keep);
+        let own = own.map(|f| f.to_string_lossy().to_string());
+        match own.filter(|f| private_folders(f).is_ok()) {
+            Some(folder) => Shelf { folder, kept: true },
+            None => Shelf {
+                folder: work.into(),
+                kept: false,
+            },
+        }
+    }
+
+    /// Where the film lies that `cmd` makes out of `source` and the films in `parts`. It is another one when the
+    /// command is, when the source was written to since, when a film holds something else or ffmpeg is a new one.
+    pub fn name(&self, cmd: &[String], source: &str, parts: &[&str]) -> Option<String> {
+        let mut all = format!("{}|{}", identity(cmd.first()?)?, identity(source)?);
+        for word in &cmd[1..] {
+            all.push('\u{1f}');
+            match parts.iter().find(|p| *p == word) {
+                Some(p) => all += &sha256_hex(&std::fs::read(p).ok()?),
+                None => all += word,
+            }
+        }
+        let name = &sha256_hex(all.as_bytes())[..32];
+        Some(format!("{}/piece-{name}.mp4", self.folder))
+    }
+
+    /// Whether the film `name` is there, after `make` was asked for it where it was not. Several runs that want
+    /// the same one make it once.
+    pub fn once(&self, name: &str, make: impl FnOnce(&str) -> bool) -> bool {
+        let there = || Path::new(name).is_file();
+        let took = |name: &str| {
+            // asked for again: it stays another while
+            if let Ok(f) = std::fs::File::options().append(true).open(name) {
+                let _ = f.set_modified(SystemTime::now());
+            }
+            true
+        };
+        if there() {
+            return took(name);
+        }
+        let _turn = Lock::wait(name, there, || {});
+        if there() {
+            return took(name);
+        }
+        let stem = name.trim_end_matches(".mp4");
+        let part = format!("{stem}.{}.part", std::process::id());
+        let made = make(&part) && std::fs::rename(&part, name).is_ok();
+        if !made {
+            let _ = std::fs::remove_file(&part);
+        }
+        made
+    }
+
+    /// Throw away what nobody asked for in days, and the oldest where it is too much.
+    pub fn tidy(&self) {
+        if !self.kept {
+            return;
+        }
+        let Ok(all) = std::fs::read_dir(&self.folder) else {
+            return;
+        };
+        let mut films: Vec<(SystemTime, u64, PathBuf)> = all
+            .flatten()
+            .filter(|f| {
+                let name = f.file_name().to_string_lossy().to_string();
+                name.starts_with("piece-") && ours(&name)
+            })
+            .filter_map(|f| {
+                let m = f.metadata().ok()?;
+                Some((m.modified().ok()?, m.len(), f.path()))
+            })
+            .collect();
+        films.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let mut sum = 0;
+        for (when, size, path) in films {
+            sum += size;
+            let old = when
+                .elapsed()
+                .is_ok_and(|a| a.as_secs() > Self::DAYS * 24 * 3600);
+            // what a run that was stopped left half made
+            let half = path.extension().is_some_and(|e| e == "part")
+                && when.elapsed().is_ok_and(|a| a.as_secs() > 3600);
+            if old || half || sum > Self::MOST {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// A name this cache gives: what it is, a dash, 32 digits. Somebody may have named a folder of his own.
 fn ours(name: &str) -> bool {
-    let whole = name.strip_suffix(".json").or_else(|| {
+    let whole = [".json", ".mp4"].iter().find_map(|e| name.strip_suffix(e));
+    let whole = whole.or_else(|| {
         let (name, id) = name.strip_suffix(".part")?.rsplit_once('.')?;
         id.bytes().all(|b| b.is_ascii_digit()).then_some(name)
     });
@@ -293,6 +397,7 @@ mod kept {
         let sum = "0123456789abcdef0123456789abcdef";
         assert!(ours(&format!("heard-{sum}.json")));
         assert!(ours(&format!("seen-{sum}.4711.part")));
+        assert!(ours(&format!("piece-{sum}.mp4")));
         for other in [
             "notes.json",
             "my-notes.json",
