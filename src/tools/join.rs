@@ -1726,7 +1726,7 @@ fn join_video(
         ("audio_substituted".into(), json!(substituted)),
         (
             "dropped_non_av_streams".into(),
-            json!(metas.iter().any(|m| crate::probe::other_streams(&m))),
+            json!(metas.iter().any(crate::probe::other_streams)),
         ),
     ]);
     emit(&output, extra);
@@ -2320,7 +2320,7 @@ fn join_copy(c: &Call, metas: &[Value], book: &mut Book) {
         ("stream_reference".into(), json!(metas)),
         (
             "dropped_non_av_streams".into(),
-            json!(metas.iter().any(|m| crate::probe::other_streams(&m))),
+            json!(metas.iter().any(crate::probe::other_streams)),
         ),
     ]);
     emit(&output, extra);

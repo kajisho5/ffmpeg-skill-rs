@@ -7,6 +7,7 @@ mod edit;
 mod install;
 mod make;
 mod mcp;
+mod prove;
 mod setup;
 
 use ffskill::tools::{BY_NAME, TOOLS, find};
@@ -21,7 +22,9 @@ fn overview() -> String {
          ffmpeg-skill review talk.mp4\n    \
          the same by hand, in the browser: strike a word and the picture is cut\n\
          ffmpeg-skill look in.mp4\n    \
-         one picture that shows what is in a video\n\n\
+         one picture that shows what is in a video\n\
+         ffmpeg-skill prove \"ffmpeg -i in.mp4 -vf trim=10:12 out.mp4\"\n    \
+         what an ffmpeg command of your own would make, told in a second and without touching a file\n\n\
          `ffmpeg-skill edit --help` lists what edit can change. For one thing in every detail there is a\n\
          tool, each with its own --help; `ffmpeg-skill tools` says what each is for:\n",
     );
@@ -120,6 +123,7 @@ fn main() {
         "edit" => Some(edit::main as fn()),
         "make" => Some(make::main as fn()),
         "review" => Some(make::page::main as fn()),
+        "prove" => Some(prove::main as fn()),
         "setup" => Some(setup::setup as fn()),
         "doctor" => Some(setup::doctor as fn()),
         "tools" => Some(tools as fn()),
@@ -140,7 +144,9 @@ fn main() {
             &TOOLS
                 .iter()
                 .map(|(n, _)| *n)
-                .chain(["edit", "make", "review", "setup", "doctor", "tools", "mcp"])
+                .chain([
+                    "edit", "make", "review", "prove", "setup", "doctor", "tools", "mcp",
+                ])
                 .collect::<Vec<_>>(),
         );
         ffskill::args::set_call(&name, words);

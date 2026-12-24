@@ -28,6 +28,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[derive(Default)]
 pub struct Output {
     /// subprocess's returncode
     pub code: i64,
@@ -3433,7 +3434,7 @@ pub fn default_selection_maps(meta: &Value, dst: &str) -> Vec<String> {
         return vec![];
     }
     let mut maps = probed_maps(meta);
-    let subs = crate::probe::subtitles(&meta);
+    let subs = crate::probe::subtitles(meta);
     let codec = subs
         .first()
         .and_then(|s| s["codec"].as_str())

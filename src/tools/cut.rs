@@ -277,7 +277,7 @@ fn stream_maps(meta: &Value, dst: &str, copy: bool) -> Vec<String> {
     if truthy(&meta["audio"]) {
         maps.extend(strs(&["-map", "0:a:0"]));
     }
-    let subs = crate::probe::subtitles(&meta);
+    let subs = crate::probe::subtitles(meta);
     if copy && !audio_only && !subs.is_empty() {
         let codec = subs[0]["codec"].as_str().unwrap_or("").to_string();
         let ext = ext_of(dst).trim_start_matches('.').to_lowercase();
@@ -429,7 +429,7 @@ fn cut_one(
             }
         }
         cmd.extend(strs(&["-sn", "-dn"]));
-        if crate::probe::other_streams(&meta) {
+        if crate::probe::other_streams(meta) {
             c::g().dropped.push(dst.to_string());
         }
         cmd.extend(c::encode_args(meta, dst, cf.crf, cf.preset));
@@ -1016,7 +1016,7 @@ fn run_smart(j: &SmartJob) -> Result<Map<String, Value>, Fallback> {
         st().temp_files.retain(|x| *x != dst);
     }
     remove_temp_dir(&tmp);
-    if done.is_ok() && (crate::probe::other_streams(&j.meta)) {
+    if done.is_ok() && crate::probe::other_streams(j.meta) {
         c::g().dropped.push(j.output.to_string());
     }
     done

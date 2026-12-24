@@ -82,6 +82,25 @@ In 4.x two agents that worked on the same thing at the same time did it twice, o
 somebody talks for eight seconds or more without a caption (`--allow-gaps` when that is meant), or a name is written
 another way than in the glossary. It names the part and the caption, and only that part has to be done again.
 
+## A command that is proven before it is run
+
+`ffmpeg-skill prove "ffmpeg ..."` is new. It runs a command, or several with `&&` between them, on doubles of the
+files: films in which every picture is one flat colour and the colour is the picture's number, with a sound whose
+pitch is the time. What comes out says which second of which file is seen and heard when, which part of the picture it
+is, how long and how large it gets, and what is likely not meant: sound and picture out of step, a picture that is
+squeezed, a copy that starts at the key picture before, a command that never ends. No file is read but for its length
+and size, and none is written. A double is not encoded but written bit by bit, so five minutes of video are proven in
+some seconds.
+
+The same goes for a call of this program: `ffmpeg-skill prove "ffmpeg-skill edit ..."`. `tests/proven.py` throws
+wishes together at random and holds each `edit` against them this way. It found that `--speed` together with `--fps`
+(or a speed like 1.5) chose the pictures unevenly, so that the motion limped; they are even now.
+
+## Smaller
+
+`edit --smaller` no longer takes one strength for every video. It tries a few moments at two strengths at once, goes
+by the slope between them, and takes the last one at which nothing shows.
+
 ## Subtitles that are in the picture already
 
 4.x did not notice them: a clip brought to 9:16 with new captions said everything twice, and every check passed

@@ -49,6 +49,22 @@ impl Page {
     }
 }
 
+/// Pages that are up at the same time get a row each: the first one the lowest, whoever comes while it is
+/// still there the next one up. As few rows as there are pages at once. Two that only touch take turns.
+pub fn rows(mut pages: Vec<Page>) -> Vec<Vec<Page>> {
+    const TOUCH: f64 = 0.15;
+    pages.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut all: Vec<Vec<Page>> = vec![];
+    for p in pages {
+        let free = |row: &Vec<Page>| row.last().is_none_or(|l| l.end <= p.start + TOUCH);
+        match all.iter().position(free) {
+            Some(i) => all[i].push(p),
+            None => all.push(vec![p]),
+        }
+    }
+    all
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
     /// The widest a line may be, in the unit `width` answers in.
@@ -399,6 +415,30 @@ mod tests {
     };
     fn letters(t: &str) -> f32 {
         t.chars().count() as f32
+    }
+
+    #[test]
+    fn pages_that_are_up_together_get_a_row_each() {
+        let page = |start: f64, end: f64| Page {
+            start,
+            end,
+            lines: vec![],
+        };
+        let told = |all: &[(f64, f64)]| -> Vec<Vec<f64>> {
+            rows(all.iter().map(|p| page(p.0, p.1)).collect())
+                .iter()
+                .map(|r| r.iter().map(|p| p.start).collect())
+                .collect()
+        };
+        assert_eq!(
+            told(&[(0.0, 1.0), (1.0, 2.0), (1.9, 3.0)]),
+            [[0.0, 1.0, 1.9]]
+        );
+        assert_eq!(
+            told(&[(0.5, 3.5), (1.5, 4.5), (4.0, 5.0), (4.6, 6.0)]),
+            [vec![0.5, 4.0], vec![1.5, 4.6]]
+        );
+        assert_eq!(told(&[(1.0, 9.0), (0.0, 9.0), (2.0, 9.0)]).len(), 3);
     }
 
     #[test]

@@ -47,17 +47,17 @@ fn filters(bands: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-type C = (f32, f32);
+pub(crate) type C = (f32, f32);
 
-/// The transform of `x[from], x[from + step], ...` (`n` of them) into `out`: evens and odds down to
-/// 25 points, which are summed as they stand.
-fn fft(x: &[C], from: usize, step: usize, out: &mut [C], turns: &[C]) {
+/// The transform of `x[from], x[from + step], ...` (as many as `out` holds) into `out`: evens and odds down
+/// to an odd number of points, which are summed as they stand. `turns` goes once round for all of `x`.
+pub(crate) fn fft(x: &[C], from: usize, step: usize, out: &mut [C], turns: &[C]) {
     let n = out.len();
     if n % 2 == 1 {
         for (k, o) in out.iter_mut().enumerate() {
             let mut sum = (0f32, 0f32);
             for j in 0..n {
-                let (v, t) = (x[from + j * step], turns[(j * k * step) % N_FFT]);
+                let (v, t) = (x[from + j * step], turns[(j * k * step) % turns.len()]);
                 sum.0 += v.0 * t.0 - v.1 * t.1;
                 sum.1 += v.0 * t.1 + v.1 * t.0;
             }

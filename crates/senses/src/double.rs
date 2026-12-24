@@ -7,6 +7,7 @@
 //! time a program needs to start.
 
 use crate::film::{UNTURNED, atom, atoms, numbers};
+use crate::mel::{C, fft};
 use std::io::{self, Seek, SeekFrom, Write};
 
 // ---- colours ----------------------------------------------------------------------------------
@@ -18,11 +19,14 @@ const FIRST: usize = 20;
 /// Steps on each of the three scales.
 const STEPS: usize = 54;
 
-/// The colours that count, in the order of their numbers: every one can be shown in red, green and blue,
-/// whichever way it is converted, and each is beside the one before.
+/// The colours that count: every one can be shown in red, green and blue, whichever way it is converted.
+/// The next number is a colour far away: where two pictures are mixed, the colours in between are numbers
+/// that jump about, and nobody takes them for a film that goes on.
 pub struct Colours {
     all: Vec<[u8; 3]>,
     number: Vec<u32>,
+    /// How far the next one is, and the way back.
+    leap: (usize, usize),
 }
 
 fn shown(yuv: [usize; 3]) -> bool {
@@ -46,13 +50,9 @@ impl Default for Colours {
     fn default() -> Colours {
         let level = |i: usize| FIRST + STEP * i;
         let (mut all, mut number) = (vec![], vec![u32::MAX; STEPS.pow(3)]);
-        // forth and back, so that the next number is the next colour
-        let turned = |i: usize, back: bool| if back { STEPS - 1 - i } else { i };
         for v in 0..STEPS {
             for u in 0..STEPS {
-                let u = turned(u, v % 2 == 1);
                 for y in 0..STEPS {
-                    let y = turned(y, u % 2 == 1);
                     let c = [level(y), level(u), level(v)];
                     if shown(c) {
                         number[(v * STEPS + u) * STEPS + y] = all.len() as u32;
@@ -61,7 +61,15 @@ impl Default for Colours {
                 }
             }
         }
-        Colours { all, number }
+        // the golden part of them, or the next step up that comes by all of them
+        let n = all.len();
+        let back = |leap: usize| (1..n).find(|b| leap * b % n == 1);
+        let leap = (n * 618 / 1000..n).find_map(|l| Some((l, back(l)?)));
+        Colours {
+            leap: leap.unwrap_or((1, 1)),
+            all,
+            number,
+        }
     }
 }
 
@@ -71,7 +79,7 @@ impl Colours {
     }
 
     pub fn of(&self, number: usize) -> [u8; 3] {
-        self.all[number % self.all.len()]
+        self.all[number % self.all.len() * self.leap.0 % self.all.len()]
     }
 
     /// The number of a colour, or of the one it was before it was rounded.
@@ -82,7 +90,7 @@ impl Colours {
         };
         let [y, u, v] = yuv.map(step);
         let n = self.number[(v? * STEPS + u?) * STEPS + y?];
-        (n != u32::MAX).then_some(n as usize)
+        (n != u32::MAX).then(|| n as usize * self.leap.1 % self.all.len())
     }
 }
 
@@ -302,6 +310,73 @@ fn key(s: &Screen, colour: [u8; 3], n: u32) -> Vec<u8> {
     b.unit(0x65)
 }
 
+/// Colour runs from here to there across the picture, one from left to right, the other from top to bottom.
+const EDGE: (f64, f64) = (88.0, 168.0);
+/// Brightness that says whose map it is: the first one, and how far apart they are.
+const MAPS: (u8, u8) = (80, 6);
+pub const MOST_MAPS: usize = 16;
+
+/// Which map, and which place on it, from 0 to 1, a point shows.
+pub fn on_map(yuv: [u8; 3]) -> Option<(usize, f64, f64)> {
+    let over = yuv[0].checked_sub(MAPS.0 - MAPS.1 / 2)?;
+    let place = |c: u8| (c as f64 - EDGE.0) / (EDGE.1 - EDGE.0);
+    let (x, y) = (place(yuv[1]), place(yuv[2]));
+    let inside = |v: f64| (-0.03..=1.03).contains(&v);
+    let which = (over / MAPS.1) as usize;
+    (which < MOST_MAPS && inside(x) && inside(y)).then_some((which, x, y))
+}
+
+/// A picture whose colours say where on it they are, sample by sample.
+fn map(s: &Screen, which: usize) -> Vec<u8> {
+    let mut b = Bits::default();
+    b.ue(0);
+    b.ue(7);
+    b.ue(0);
+    b.put(0, COUNTED);
+    b.ue(0);
+    b.put(0b00, 2);
+    b.se(0);
+    b.ue(1);
+    let bright = MAPS.0 + MAPS.1 * which as u8;
+    let of = |k: u32, size: u32| {
+        let part = (2 * k + 1) as f64 / size as f64;
+        (EDGE.0 + (EDGE.1 - EDGE.0) * part.min(1.0)).round() as u8
+    };
+    for top in 0..blocks(s.height) {
+        for left in 0..blocks(s.width) {
+            b.ue(25);
+            if b.held > 0 {
+                b.put(0, 8 - b.held);
+            }
+            b.out.extend([bright; 256]);
+            for _ in 0..8 {
+                b.out.extend((0..8).map(|x| of(left * 8 + x, s.width)));
+            }
+            for y in 0..8 {
+                b.out.extend([of(top * 8 + y, s.height); 8]);
+            }
+        }
+    }
+    b.unit(0x65)
+}
+
+/// The same picture once more.
+fn again(s: &Screen, n: u32) -> Vec<u8> {
+    let mut b = Bits::default();
+    b.ue(0);
+    b.ue(5);
+    b.ue(0);
+    b.put(n % (1 << COUNTED), COUNTED);
+    b.put(0b00, 2);
+    b.ue(0);
+    b.ue(0);
+    b.put(0b000, 3);
+    b.se(0);
+    b.ue(1);
+    b.ue(blocks(s.width) * blocks(s.height));
+    b.unit(0x41)
+}
+
 /// The weight and what is added that make one level out of another.
 fn weight(from: u8, to: u8) -> (i32, i32) {
     let (from, to) = (from as i32, to as i32);
@@ -433,6 +508,109 @@ impl Sound {
     }
 }
 
+/// So many samples a second are listened to, one channel.
+pub const HEARD_RATE: u32 = 16_000;
+/// ... and so many at once: what is heard is what sounds in the middle of them.
+pub const HEARD: usize = 2048;
+
+/// A sound of a double, found again in another sound.
+#[derive(Clone, Copy, Debug)]
+pub struct Heard {
+    pub voice: usize,
+    /// Seconds of the tape.
+    pub tape: f64,
+    /// Times as loud as it was.
+    pub loud: f64,
+}
+
+pub struct Ear {
+    window: Vec<f32>,
+    turns: Vec<C>,
+    /// How long the tape of each voice is; 0 for one that is not used.
+    tapes: [f64; VOICES],
+}
+
+impl Ear {
+    pub fn new(tapes: [f64; VOICES]) -> Ear {
+        let turn = |i: usize| std::f64::consts::TAU * i as f64 / HEARD as f64;
+        Ear {
+            window: (0..HEARD)
+                .map(|i| (0.5 - 0.5 * turn(i).cos()) as f32)
+                .collect(),
+            turns: (0..HEARD)
+                .map(|i| (turn(i).cos() as f32, -turn(i).sin() as f32))
+                .collect(),
+            tapes,
+        }
+    }
+
+    /// Tones between two pitches: how high, and how loud, the loudest first.
+    fn tones(&self, loud: &[f64], from: f64, to: f64) -> Vec<(f64, f64)> {
+        let bin = HEARD_RATE as f64 / HEARD as f64;
+        let (a, b) = ((from / bin) as usize, (to / bin) as usize);
+        let most = loud[a..=b].iter().copied().fold(0.0, f64::max);
+        let mut all = vec![];
+        for k in a.max(1)..=b {
+            let [l, m, r] = [loud[k - 1], loud[k], loud[k + 1]];
+            if m < 0.001 || m < most / 20.0 || m < l || m <= r {
+                continue;
+            }
+            // between the steps: the top of the curve through the three
+            let [x, y, z] = [l, m, r].map(|v| v.max(1e-9).ln());
+            let off = 0.5 * (x - z) / (x - 2.0 * y + z);
+            let top = (y - 0.25 * (x - z) * off).exp();
+            all.push(((k as f64 + off) * bin, top));
+        }
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        all.truncate(4);
+        all
+    }
+
+    /// What sounds in the middle of these samples.
+    pub fn read(&self, sound: &[f32]) -> Vec<Heard> {
+        let x: Vec<C> = sound
+            .iter()
+            .zip(&self.window)
+            .map(|(s, w)| (s * w, 0.0))
+            .collect();
+        let mut out = vec![(0.0, 0.0); HEARD];
+        fft(&x, 0, 1, &mut out, &self.turns);
+        let loud: Vec<f64> = out[..HEARD / 2]
+            .iter()
+            .map(|c| (c.0 as f64).hypot(c.1 as f64) * 4.0 / HEARD as f64)
+            .collect();
+        let mut all: Vec<Heard> = vec![];
+        for (voice, tape) in self.tapes.iter().enumerate().filter(|t| *t.1 > 0.0) {
+            let v = Voice { voice, tape: *tape };
+            let ((low, slow), (high, quick), again) = (v.slow(), v.quick(), v.again());
+            let fine = self.tones(&loud, high - 20.0, high + 820.0);
+            // as sure as the slow tone is about the time
+            let near = (0.1 + 1.5 / slow).min(again / 3.0);
+            for (hz, l) in self.tones(&loud, low - 8.0, low + 508.0) {
+                let rough = (hz - low) / slow;
+                let say = |f: &(f64, f64)| {
+                    let within = (f.0 - high) / quick;
+                    within + ((rough - within) / again).round() * again
+                };
+                let best = fine
+                    .iter()
+                    .map(say)
+                    .min_by(|a, b| (a - rough).abs().total_cmp(&(b - rough).abs()))
+                    .filter(|t| (t - rough).abs() <= near);
+                // where the high tones are gone, the low one has to do
+                if best.is_some() || fine.is_empty() {
+                    all.push(Heard {
+                        voice,
+                        tape: best.unwrap_or(rough),
+                        loud: l / LOUD,
+                    });
+                }
+            }
+        }
+        all
+    }
+}
+
 // ---- the file ---------------------------------------------------------------------------------
 
 pub enum Track {
@@ -443,6 +621,8 @@ pub enum Track {
         pictures: Vec<Picture>,
         /// When the last one ends.
         end: i64,
+        /// All of them are this map instead, and say where, not when.
+        map: Option<usize>,
     },
     Sound {
         sound: Sound,
@@ -491,7 +671,8 @@ pub fn write<W: Write + Seek>(out: &mut W, tracks: &[Track]) -> io::Result<()> {
                 clock,
                 pictures,
                 end,
-            } => painted(out, &mut at, screen, *clock, pictures, *end)?,
+                map,
+            } => painted(out, &mut at, screen, *clock, pictures, *end, *map)?,
             Track::Sound { sound, at: when } => sung(out, &mut at, sound, *when)?,
         });
     }
@@ -509,11 +690,19 @@ fn painted<W: Write>(
     clock: u32,
     pictures: &[Picture],
     end: i64,
+    which: Option<usize>,
 ) -> io::Result<Index> {
     let (mut sizes, mut places, mut keys) = (vec![], vec![], vec![]);
     let (mut since, mut was) = (0, [128; 3]);
     for (i, p) in pictures.iter().enumerate() {
-        let unit = if i == 0 || p.key {
+        let unit = if let Some(m) = which {
+            if i == 0 {
+                keys.push(1);
+                map(screen, m)
+            } else {
+                again(screen, i as u32)
+            }
+        } else if i == 0 || p.key {
             since = 0;
             keys.push(i as u32 + 1);
             key(screen, p.colour, i as u32)
@@ -782,6 +971,70 @@ mod tests {
             assert!((0..=127).contains(&w) && (-128..=127).contains(&o));
             assert_eq!(w * from as i32 + o, to as i32);
         }
+    }
+
+    fn sound(voice: usize, tape: f64, from: f64, at: f64) -> Vec<f32> {
+        let sine: Vec<f32> = (0..4096)
+            .map(|i| (i as f32 / 4096.0 * std::f32::consts::TAU).sin())
+            .collect();
+        let s = Sound {
+            rate: HEARD_RATE,
+            channels: 1,
+            samples: 0,
+            voice: Voice { voice, tape },
+            from,
+        };
+        let mut out = vec![0i16; HEARD];
+        let first = ((at - from) * HEARD_RATE as f64) as u64 - HEARD as u64 / 2;
+        s.fill(&sine, first, &mut out);
+        out.iter().map(|v| *v as f32 / 32768.0).collect()
+    }
+
+    #[test]
+    fn a_sound_says_when_it_was() {
+        for tape in [5.0, 61.0, 900.0, 7200.0] {
+            let ear = Ear::new([tape; VOICES]);
+            for voice in 0..VOICES {
+                for at in [0.31, 0.5, 0.77].map(|p| p * tape + 0.4) {
+                    let heard = ear.read(&sound(voice, tape, 0.3, at));
+                    let [h] = heard[..] else {
+                        panic!("{tape} {voice} {at}: {heard:?}")
+                    };
+                    assert_eq!(h.voice, voice);
+                    assert!(
+                        (h.tape - at).abs() < 0.01,
+                        "{tape} {voice}: {} {at}",
+                        h.tape
+                    );
+                    assert!((h.loud - 1.0).abs() < 0.12, "{}", h.loud);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sounds_that_are_heard_together_are_told_apart() {
+        let ear = Ear::new([60.0, 60.0, 0.0, 0.0]);
+        let (a, b, c) = (
+            sound(0, 60.0, 0.0, 11.0),
+            sound(0, 60.0, 0.0, 47.0),
+            sound(1, 60.0, 0.0, 30.0),
+        );
+        let mix: Vec<f32> = (0..HEARD).map(|i| a[i] + b[i] + c[i] / 4.0).collect();
+        let mut heard = ear.read(&mix);
+        heard.sort_by(|a, b| a.tape.total_cmp(&b.tape));
+        let said: Vec<(usize, i64, i64)> = heard
+            .iter()
+            .map(|h| {
+                (
+                    h.voice,
+                    h.tape.round() as i64,
+                    (h.loud * 4.0).round() as i64,
+                )
+            })
+            .collect();
+        assert_eq!(said, [(0, 11, 4), (1, 30, 1), (0, 47, 4)]);
+        assert!(ear.read(&[0.0; HEARD]).is_empty());
     }
 
     #[test]

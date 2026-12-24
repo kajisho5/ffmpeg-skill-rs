@@ -101,10 +101,12 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
             g.input(&args)
         })
     };
+    // on a clock that knows the moments in between: on one that ticks once a picture two would share a tick,
+    // and the motion would limp
     let slower = if w.speed == 1.0 {
         String::new()
     } else {
-        format!("/{}", w.speed)
+        format!(",settb=AVTB,setpts=PTS/{}", w.speed)
     };
     let pace = if w.speed == 1.0 && f.rate == src.rate {
         String::new()

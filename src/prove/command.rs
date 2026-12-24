@@ -43,22 +43,14 @@ impl File {
     }
 }
 
-/// One run of ffmpeg.
+/// One run of ffmpeg, or of this program.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Command {
+    /// The words behind `ffmpeg-skill`; nothing for ffmpeg itself.
+    pub own: Vec<String>,
     pub all: Vec<Opt>,
     pub inputs: Vec<File>,
     pub outputs: Vec<File>,
-}
-
-impl Command {
-    /// The graph that stands for itself, not for one output.
-    pub fn graph(&self) -> Option<&str> {
-        let one = self.all.iter().rev();
-        one.into_iter()
-            .find(|o| matches!(o.base(), "filter_complex" | "lavfi"))
-            .map(Opt::value)
-    }
 }
 
 /// Options that stand alone. All others take the next word.
@@ -132,9 +124,7 @@ fn pieces(line: &str) -> Result<Vec<Piece>, String> {
                 Some(c) => word.get_or_insert_default().extend(['\\', c]),
                 None => {}
             },
-            (None, '#') if word.is_none() => {
-                while it.next_if(|c| *c != '\n').is_some() {}
-            }
+            (None, '#') if word.is_none() => while it.next_if(|c| *c != '\n').is_some() {},
             (None, '\n' | ';') => {
                 end(&mut word, &mut out);
                 out.push(Piece::Between(";".into()));
@@ -150,7 +140,10 @@ fn pieces(line: &str) -> Result<Vec<Piece>, String> {
             }
             (None, '>' | '<') => {
                 // where messages go does not matter here: 2>&1, 2> /dev/null, &> log.txt
-                if word.as_ref().is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())) {
+                if word
+                    .as_ref()
+                    .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()))
+                {
                     word = None;
                 }
                 end(&mut word, &mut out);
@@ -188,12 +181,14 @@ pub fn commands(words: &[String]) -> Result<(Vec<Command>, Vec<String>), String>
                 Piece::Between(_) => None,
             })
             .collect();
-        let is = |w: &String| {
+        let program = |w: &String| {
             let name = w.rsplit(['/', '\\']).next().unwrap_or(w).to_lowercase();
-            matches!(name.as_str(), "ffmpeg" | "ffmpeg.exe")
+            name.trim_end_matches(".exe").to_string()
         };
-        // time ffmpeg, nice -n 19 ffmpeg, FOO=1 ffmpeg
+        let is = |w: &String| matches!(program(w).as_str(), "ffmpeg" | "ffmpeg-skill");
+        // time ffmpeg, nice -n 19 ffmpeg, FOO=1 ffmpeg, npx ffmpeg-skill
         match words.iter().take(4).position(is) {
+            Some(at) if program(&words[at]) == "ffmpeg-skill" => runs.push(ours(&words[at + 1..])?),
             Some(at) => runs.push(read(&words[at + 1..])?),
             None if words.is_empty() => {}
             None => others.push(words.join(" ")),
@@ -203,6 +198,46 @@ pub fn commands(words: &[String]) -> Result<(Vec<Command>, Vec<String>), String>
         return Err("there is no ffmpeg in it".into());
     }
     Ok((runs, others))
+}
+
+/// A call of this program: every word that names a file goes in, and what stands behind -o comes out.
+fn ours(words: &[String]) -> Result<Command, String> {
+    let mut c = Command {
+        own: words.to_vec(),
+        ..Command::default()
+    };
+    for (i, w) in words.iter().enumerate() {
+        let before = i.checked_sub(1).map_or("", |b| words[b].as_str());
+        if matches!(before, "-o" | "--output") {
+            c.outputs.push(File {
+                path: w.clone(),
+                ..File::default()
+            });
+            continue;
+        }
+        // in.mp4@5-12: a stretch of it
+        let path = w.split('@').next().unwrap_or(w);
+        let path = if std::path::Path::new(w).is_file() {
+            w
+        } else {
+            path
+        };
+        let words_only = [
+            ".srt", ".vtt", ".ass", ".txt", ".json", ".ttf", ".otf", ".cube",
+        ];
+        let small = path.to_lowercase();
+        if std::path::Path::new(path).is_file() && !words_only.iter().any(|e| small.ends_with(e)) {
+            c.inputs.push(File {
+                path: path.to_string(),
+                ..File::default()
+            });
+        }
+    }
+    match (c.inputs.is_empty(), c.outputs.is_empty()) {
+        (true, _) => Err("no file of the call is there".into()),
+        (_, true) => Err("say with -o what the call writes".into()),
+        _ => Ok(c),
+    }
 }
 
 fn read(words: &[String]) -> Result<Command, String> {
@@ -282,7 +317,8 @@ mod tests {
         assert_eq!(c.inputs.len(), 2);
         assert_eq!(c.inputs[0].path, "my film.mp4");
         assert_eq!(c.inputs[0].get("ss"), Some("10"));
-        assert_eq!(c.graph(), Some("[0:v][1:v]overlay=10:10[v]"));
+        let g = c.all.iter().find(|o| o.name == "filter_complex").unwrap();
+        assert_eq!(g.value(), "[0:v][1:v]overlay=10:10[v]");
         let o = &c.outputs[0];
         assert_eq!((o.path.as_str(), o.get("c")), ("out.mp4", Some("libx264")));
         assert_eq!(o.opts[2].kind(), Some('v'));

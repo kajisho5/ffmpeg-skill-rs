@@ -40,6 +40,7 @@ fn main() {
                 clock: fps as u32,
                 pictures,
                 end: count as i64,
+                map: a.get(5).map(|m| m.parse().unwrap()),
             },
             Track::Sound { sound, at: 0.0 },
         ],

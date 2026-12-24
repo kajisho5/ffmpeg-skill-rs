@@ -751,7 +751,7 @@ impl Listener {
                 let mel = log_mel(part(from, to), self.bands);
                 let sound = self.encode(mel, &RunOptions::default())?;
                 let c = self.language_chances(&sound)?;
-                opening = Some(sound).filter(|_| parts.first() == Some(&(from, to)));
+                opening = (parts.first() == Some(&(from, to))).then_some(sound);
                 self.languages[best(&c)].clone()
             }
             (None, None) => Default::default(),

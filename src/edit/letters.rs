@@ -10,7 +10,7 @@ use crate::make::facts::{self, Ask};
 use crate::make::source::Source;
 use editing::captions::{self, Frame, Look, Title, band, top};
 use editing::pace;
-use editing::pages::{Page, Shape, Unit, pages};
+use editing::pages::{Page, Shape, Unit, pages, rows};
 use editing::places::Safe;
 use editing::plan::free;
 use editing::style::{Ink, Measure, Style};
@@ -268,22 +268,38 @@ pub fn over(w: &Wish, work: &Work, dir: &str, said: Option<&mut Said>, g: &mut G
     {
         g.did.push(s.did.clone());
         if !s.pages.is_empty() {
-            let file = format!("{dir}/captions.mov");
-            let film = drawn::film(&s.pages, f, &s.look, room, &mut s.letters, &file);
-            missing(&film.missing);
             let (_, bh) = band(f, &s.look);
             let tall = s.look.lines as f64 * s.look.step() as f64 / f.height as f64;
-            let middle = 1.0 - edges.bottom - tall / 2.0;
-            filled.push(Filled {
-                high: (middle - tall / 2.0, middle + tall / 2.0),
-                span: (0, f.frames),
-            });
-            out.push(Over {
-                input: g.input(&["-i".into(), file]),
-                before: String::new(),
-                at: format!("0:{}", top(f, bh, middle)),
-                stays: false,
-            });
+            // two speak at once: the one who came later stands above
+            for (row, own) in rows(s.pages.clone()).iter().enumerate() {
+                let middle = 1.0 - edges.bottom - tall * (row as f64 * 1.1 + 0.5);
+                if middle - tall / 2.0 < 0.0 {
+                    let more = own.len();
+                    note(format!(
+                        "{more} captions are left out: so many at the same time do not fit on the picture"
+                    ));
+                    break;
+                }
+                let file = format!("{dir}/captions{row}.mov");
+                let film = drawn::film(own, f, &s.look, room, &mut s.letters, &file);
+                missing(&film.missing);
+                filled.push(Filled {
+                    high: (middle - tall / 2.0, middle + tall / 2.0),
+                    span: match row {
+                        0 => (0, f.frames),
+                        _ => (
+                            own.first().map_or(0, |p| f.at(p.start)),
+                            own.last().map_or(f.frames, |p| f.at(p.end)),
+                        ),
+                    },
+                });
+                out.push(Over {
+                    input: g.input(&["-i".into(), file]),
+                    before: String::new(),
+                    at: format!("0:{}", top(f, bh, middle)),
+                    stays: false,
+                });
+            }
         }
     }
     if let Some(t) = w.title.as_deref().filter(|t| !t.trim().is_empty())

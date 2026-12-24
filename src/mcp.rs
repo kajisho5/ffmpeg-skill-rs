@@ -88,7 +88,8 @@ fn tools() -> Value {
         {
             "name": "tool",
             "description": format!("For one thing in every detail, a tool of its own, called as on a command line. args \
-    [\"--help\"] says what it can do. {}", names.join(" ")),
+    [\"--help\"] says what it can do. prove [\"ffmpeg ...\"] tells what an ffmpeg command of your own would make, before it \
+    is run. {}", names.join(" ")),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -236,7 +237,7 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
         }
         "tool" => {
             let n = need("name")?;
-            if find(&n).is_none() && !["doctor", "setup", "tools"].contains(&n.as_str()) {
+            if find(&n).is_none() && !["prove", "doctor", "setup", "tools"].contains(&n.as_str()) {
                 return Err(format!(
                     "there is no tool {n:?}; the description of `tool` lists them"
                 ));

@@ -30,7 +30,7 @@ pub fn folder() -> Option<PathBuf> {
         let off = p
             .to_str()
             .is_some_and(|p| matches!(p.to_ascii_lowercase().as_str(), "0" | "off" | "none"));
-        return Some(p).filter(|_| !off);
+        return (!off).then_some(p);
     }
     let base = if cfg!(windows) {
         var("LOCALAPPDATA")
