@@ -65,26 +65,27 @@ fn matching_total(a: &[char], b: &[char]) -> usize {
 
 /// The closest of `possibilities` to `word` with a ratio of at least 0.6, as difflib picks it.
 pub fn close_match(word: &str, possibilities: &[&str]) -> Option<String> {
+    close_matches(word, possibilities, 1, 0.6).pop()
+}
+
+/// difflib.get_close_matches: the `n` best with a ratio of at least `cutoff`, best first (of two
+/// alike, the one that sorts later).
+pub fn close_matches(word: &str, possibilities: &[&str], n: usize, cutoff: f64) -> Vec<String> {
     let b: Vec<char> = word.chars().collect();
-    let mut best: Option<(f64, String)> = None;
-    for x in possibilities {
-        let a: Vec<char> = x.chars().collect();
-        let t = a.len() + b.len();
-        let r = if t == 0 {
-            1.0
-        } else {
-            2.0 * matching_total(&a, &b) as f64 / t as f64
-        };
-        if r >= 0.6 {
-            let cand = (r, x.to_string());
-            let better = match &best {
-                None => true,
-                Some((br, bx)) => r > *br || (r == *br && cand.1 > *bx),
+    let mut found: Vec<(f64, &str)> = possibilities
+        .iter()
+        .filter_map(|x| {
+            let a: Vec<char> = x.chars().collect();
+            let t = a.len() + b.len();
+            let r = if t == 0 {
+                1.0
+            } else {
+                2.0 * matching_total(&a, &b) as f64 / t as f64
             };
-            if better {
-                best = Some(cand);
-            }
-        }
-    }
-    best.map(|b| b.1)
+            (r >= cutoff).then_some((r, *x))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(a.1)));
+    found.truncate(n);
+    found.into_iter().map(|(_, x)| x.to_string()).collect()
 }

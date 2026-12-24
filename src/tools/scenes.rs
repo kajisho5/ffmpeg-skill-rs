@@ -128,7 +128,7 @@ fn options() -> Vec<Opt> {
             &["--find"],
             "find",
             Ty::Str,
-            "when a word or phrase is said, from --words; nothing else runs (#692)",
+            "when a word or phrase is said, from --words; nothing else runs",
             Val::None,
         ),
         opt(

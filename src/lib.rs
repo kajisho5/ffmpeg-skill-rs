@@ -14,14 +14,17 @@ pub mod bounds;
 pub mod brand;
 pub mod captions;
 pub mod changecheck;
+pub mod chars;
 pub mod color;
 pub mod contentcheck;
 pub mod cuetimes;
 pub mod cutting;
 pub mod decision;
 pub mod emit;
+pub mod emoji;
 pub mod eq;
 pub mod fitting;
+pub mod fonts;
 pub mod helps;
 pub mod layers;
 pub mod levels;
@@ -43,7 +46,9 @@ pub mod silence_plan;
 pub mod stage;
 pub mod stagecache;
 pub mod state;
+pub mod teach;
 pub mod text;
+pub mod text_tables;
 pub mod timeline;
 pub mod tools;
 pub mod usage;
@@ -85,36 +90,29 @@ pub fn fail(kind: &str, message: impl Into<String>) -> Failure<'_> {
     }
 }
 
-/// A call the parser cannot read: exit 2, the usage and the message on stderr, no JSON (argparse).
+/// A call probe's parser cannot read: exit 2, the usage and the message on stderr, and under
+/// --json the failure document.
 pub fn usage(tool: &str, usage_line: &str, msg: &str) -> ! {
-    eprintln!("{usage_line}");
-    eprintln!("{tool}: error: {msg}");
-    exit(2)
-}
-
-/// The closest of `known` to a misspelt flag, within two edits.
-pub fn did_you_mean<'a>(flag: &str, known: &[&'a str]) -> Option<&'a str> {
-    let dist = |a: &str, b: &str| {
-        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-        let mut row: Vec<usize> = (0..=b.len()).collect();
-        for i in 1..=a.len() {
-            let mut prev = row[0];
-            row[0] = i;
-            for j in 1..=b.len() {
-                let cur = row[j];
-                row[j] = (row[j] + 1)
-                    .min(row[j - 1] + 1)
-                    .min(prev + usize::from(a[i - 1] != b[j - 1]));
-                prev = cur;
-            }
-        }
-        row[b.len()]
+    let argv = args::argv();
+    // a corrected line is offered when it names only options of this tool, each with its value
+    let parses = |words: &[String]| {
+        words
+            .iter()
+            .filter(|w| w.starts_with("--"))
+            .all(|w| helps::options(tool).contains(&w.split('=').next().unwrap_or("")))
     };
-    known
-        .iter()
-        .copied()
-        .min_by_key(|k| dist(flag, k))
-        .filter(|k| dist(flag, k) <= 2)
+    let taught = if msg.ends_with("is not ported to Rust yet") {
+        String::new()
+    } else {
+        teach::teach(tool, &argv, msg, &parses)
+    };
+    if !msg.ends_with("is not ported to Rust yet") {
+        let hint = Some(taught.trim().to_string()).filter(|h| !h.is_empty());
+        state::usage_document(msg, hint);
+    }
+    eprintln!("{usage_line}");
+    eprintln!("{tool}: error: {msg}{taught}");
+    exit(2)
 }
 
 /// Run a child to the end: (succeeded, stdout, stderr), both decoded as UTF-8 with replacement.

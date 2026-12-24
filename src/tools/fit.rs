@@ -19,6 +19,7 @@ use crate::args::{
     Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread, usage_error,
 };
 use crate::color::validate_color;
+use crate::decision::source_rate;
 use crate::decision::{
     X264_PRESETS, aac_args, atempo_chain, cfr_args, default_output, delivered_rate,
     escape_filter_path, exact_rate, fmt_secs, frame_durations, frame_rate, grid_at_or_after,
@@ -34,8 +35,8 @@ use crate::fitting::{
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr, round_int};
 use crate::runner::{
-    absent_word, ffmpeg_base, ffprobe_quiet, refuse_env, refuse_output_is_input, require_tool,
-    run_ffmpeg, run_keeping_subtitles_relabel, run_quiet, with_mapped_chapters,
+    absent_word, ffmpeg_base, refuse_env, refuse_output_is_input, require_tool, run_ffmpeg,
+    run_keeping_subtitles_relabel, run_quiet, with_mapped_chapters,
 };
 use crate::state::{die, info, not_ported, note, refuse, st, warn};
 use crate::{py_float, round_to};
@@ -975,29 +976,6 @@ fn crop_path_commands(points: &[(f64, i64, i64, bool)], interp: &str) -> String 
     lines.join("\n") + "\n"
 }
 
-/// probe(..., advise_deinterlace=True)'s note: the first picture marked interlaced.
-fn advise_deinterlace(path: &str) {
-    let Some(out) = ffprobe_quiet(&[
-        "-v",
-        "error",
-        "-select_streams",
-        "V:0",
-        "-show_entries",
-        "stream=field_order",
-        "-of",
-        "csv=p=0",
-        path,
-    ]) else {
-        return;
-    };
-    let fo = out.stdout.lines().next().unwrap_or("").trim().to_string();
-    if ["tt", "bb", "tb", "bt"].contains(&fo.as_str()) {
-        note(
-            "Input video is marked interlaced. For progressive editing, run ffmpeg-skill deinterlace first.",
-        );
-    }
-}
-
 pub fn main() {
     refuse_env(TOOL);
     let opts = options();
@@ -1198,9 +1176,6 @@ pub fn main() {
     }
 
     let meta = probe(&input, Role::Input);
-    if truthy(&meta["video"]) && !truthy(&meta["dry_run"]) {
-        advise_deinterlace(&input);
-    }
     if !truthy(&meta["video"]) {
         die("input has no video stream");
     }
@@ -1341,15 +1316,13 @@ pub fn main() {
                 if factor < 1.0 && smooth == "interpolate" {
                     let r = fps
                         .as_ref()
-                        .map(|r| r.value)
-                        .filter(|r| *r != 0.0)
-                        .unwrap_or(src_fps);
+                        .filter(|r| r.value != 0.0)
+                        .map_or_else(|| source_rate(&meta, 1).text, |r| r.text.clone());
                     vf.push(format!(
-                        "minterpolate=fps={}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1",
-                        g(r)
+                        "minterpolate=fps={r}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"
                     ));
                 } else if factor < 1.0 && smooth == "blend" {
-                    vf.push(format!("fps={}", g(src_fps)));
+                    vf.push(format!("fps={}", source_rate(&meta, 1).text));
                     vf.push("tblend=all_mode=average".into());
                 } else if fps.is_none() {
                     let fr = frame_rate(&meta);
@@ -1431,14 +1404,23 @@ pub fn main() {
         let ratio = aspect.as_deref().map(|s| parse_aspect(s, TOOL));
         (out_w, out_h) = frame_size(ratio, width, height, sw, sh);
         post.extend(enlarge_args(&meta, Some(out_w), Some(out_h)));
-        if aspect.is_some() && width.is_none() && height.is_none() && out_w * out_h < sw * sh {
-            let usual = if out_w > out_h { 1920 } else { 1080 };
-            if out_w < usual {
-                note(format!(
-                    "the frame is {out_w}x{out_h}: --aspect alone keeps the source's size and never enlarges; --width {usual} gives the usual delivery frame of this shape (enlarged {}x)",
-                    g_prec(usual as f64 / out_w as f64, 2)
-                ));
-            }
+        if aspect.is_some()
+            && width.is_none()
+            && height.is_none()
+            && sw != 0
+            && sh != 0
+            && out_w * out_h < sw * sh
+        {
+            warn(
+                &format!(
+                    "the delivered frame is {out_w}x{out_h}, smaller than the source frame {sw}x{sh}: give --width/--height for a larger frame"
+                ),
+                "frame_smaller_than_source",
+                vec![
+                    ("source", json!(format!("{sw}x{sh}"))),
+                    ("frame", json!(format!("{out_w}x{out_h}"))),
+                ],
+            );
         }
         if let Some(cp_path) = &crop_path {
             let ratio = parse_aspect(aspect.as_deref().unwrap(), TOOL);

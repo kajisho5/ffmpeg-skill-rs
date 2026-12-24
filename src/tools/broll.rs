@@ -435,7 +435,9 @@ pub fn main() {
                 };
                 let lead = c.s0 as f64 / m;
                 let mut delay = silence_filter(Some(MIX_RATE), Some(lead), None);
-                if !delay.contains("S:") {
+                // `adelay=MS|MS` names two channels: in a surround mix every other one, the centre a
+                // voice goes to among them, would be heard at the start of the film
+                if !delay.contains("S:") && layout == "stereo" {
                     let ms = round_int(lead * 1000.0);
                     delay = format!("adelay={ms}|{ms}");
                 }

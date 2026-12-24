@@ -96,6 +96,21 @@ cargo build --release
 python3 tests/compare.py --py ../ffmpeg-skill --rs target/release
 ```
 
+Drawn text has two tests of its own. `tests/text.py` asks both versions how wide a text is, which
+script it is in and where its lines break, for thousands of texts in 24 languages; `tests/compare_words.py`
+runs caption, overlay, graphics, grid and waveform with the same words, mixed scripts and emoji, and
+compares the font picked, the subtitle file, the pictures laid over the emoji and every frame.
+An emoji's place is not compared: 5.0 asks libass where the gap is and 4.x reckons it, so `tests/emoji.py`
+looks at the frames instead (no letter under a picture, the letters beside it near, its middle at theirs).
+What a character is comes from `src/text_tables.rs`, which `tests/gen_text_tables.py` writes from 4.x
+and from Unicode.
+
+```sh
+cargo build --release --example text
+python3 tests/text.py --py ../ffmpeg-skill --program target/release/examples/text
+python3 tests/compare_words.py --py ../ffmpeg-skill --rs target/release --only ja
+```
+
 The build is one program, `ffmpeg-skill`: `ffmpeg-skill cut in.mp4 --start 0 --end 2`. It also answers
 to a tool's own name (a link named `cut` is the `cut` tool), which is how the comparison calls it.
 

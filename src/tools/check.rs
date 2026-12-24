@@ -565,6 +565,7 @@ pub fn main() {
         return;
     }
     let meta = probe(&input, Role::Input);
+    crate::probe::advise_if_interlaced(&input, &meta);
     let v = if truthy(&meta["video"]) {
         meta["video"].clone()
     } else {
@@ -661,7 +662,11 @@ pub fn main() {
                 } else {
                     "WARN"
                 },
-                json!(format!("{w}x{h}")),
+                json!(if shown == (w, h) {
+                    format!("{w}x{h}")
+                } else {
+                    format!("{w}x{h} ({}x{} as displayed)", shown.0, shown.1)
+                }),
                 &format!("short side >= {}", spec.min_height),
                 "upscaling will not add detail; re-export from the master",
                 "",

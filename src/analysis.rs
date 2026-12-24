@@ -128,6 +128,19 @@ const GENERIC: [&str; 9] = [
     "emoji",
 ];
 
+/// A name that is no family but a kind of one: any font answers to it. An empty name is one, too.
+pub fn generic_family(name: &str) -> bool {
+    GENERIC.contains(&family_key(name).as_str())
+}
+
+/// fonts._family_key()
+pub fn family_key(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect()
+}
+
 /// fonts.resolve_font(): (file, its first family) that fc-match (the Fonts folder on Windows)
 /// resolves `name` to, and whether that family is not the one asked for; None when nothing resolved.
 pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
@@ -158,12 +171,7 @@ pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
                 .collect()
         })
         .unwrap_or_default();
-    let key = |n: &str| -> String {
-        n.to_lowercase()
-            .chars()
-            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            .collect()
-    };
+    let key = family_key;
     let wanted = key(name);
     let met = wanted.is_empty()
         || GENERIC.contains(&wanted.as_str())

@@ -191,6 +191,8 @@ WRITE_FIXTURES = [
     ("alpha.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -f lavfi -i sine=d=1 -vf \"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='min(255,X+N*10)'\" "
                   "-c:v qtrle -pix_fmt argb -c:a pcm_s16le -shortest"),
     ("alphavp9.webm", "-i alpha.mov -c:v libvpx-vp9 -pix_fmt yuva420p -deadline realtime -cpu-used 8 -an"),
+    ("ntsc.mp4", "-f lavfi -i testsrc2=s=160x120:r=30000/1001:d=1 -f lavfi -i sine=d=1 -c:v libx264 -preset veryfast "
+                 "-pix_fmt yuv420p -c:a aac -shortest"),
     ("long.mp4", "-f lavfi -i testsrc2=s=64x36:r=5:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                  "-c:a aac -shortest"),
     ("stereo.wav", "-f lavfi -i sine=f=440:d=2 -f lavfi -i sine=f=660:d=2 -filter_complex amerge=inputs=2 -c:a pcm_s16le"),
@@ -3265,7 +3267,7 @@ def _normalise(value, d: Path):
     if isinstance(value, str):
         # by the case's own name too: inside a filter, a repr or a file: URL the path is spelt otherwise
         value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
-        value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
+        value = re.sub(r"ffskill-(vis-|titled-)?\d+", r"ffskill-\1<pid>", value)
         value = re.sub(r"ffskill-join-\d+", "ffskill-join-<pid>", value)
         value = re.sub(r"(ffmpeg-skill-(?:text|vidstab|measure)-)[A-Za-z0-9_]+(?=[/\\])", r"\1<tmp>", value)
         value = re.sub(r"([/\\])chapters-\d+-", r"\1chapters-<pid>-", value)
@@ -3288,14 +3290,19 @@ def write_outcome(rc, stdout, stderr, d: Path):
     except ValueError:
         doc = None
     if rc == 2:
-        # argparse's refusal (or a flag the port refuses): no document in either contract
+        # argparse's refusal (or a flag the port refuses): under --json the failure document, its hint
+        # the answer to a mistyped option
         o["json"] = doc is not None
+        if isinstance(doc, dict):
+            o["doc"] = _normalise(doc, d)
         return o, None
     if isinstance(doc, dict):
         doc = _normalise(doc, d)
         if isinstance(doc.get("commands"), list):
             doc["commands"] = [re.sub(r"^\S*ffmpeg ", "ffmpeg ", c) for c in doc["commands"]]
         o["doc"] = doc
+        if isinstance(doc.get("commands"), int):
+            o["order"] = list(doc)[:6]  # --json-brief opens as the full document does
     else:
         o["stdout"] = _normalise(stdout, d)
     # what the tool says on stderr besides the commands it echoes and ffmpeg's progress
@@ -3723,6 +3730,9 @@ ANALYSIS_FIXTURES = [
     ("short.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=0.3 -f lavfi -i sine=d=0.3 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                   "-c:a aac -shortest"),
     ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=2 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("sarsq.mp4", "-i sar.mp4 -vf scale=320:240,setsar=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                       "-vf setfield=tff -flags +ilme+ildct"),
     ("rotated.mp4", "-display_rotation:v:0 90 -i lb.mp4 -c copy"),
     ("tenbit.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p10le"),
     ("hdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
@@ -4259,6 +4269,8 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         doc = None
     if proc.returncode == 2:
         o["json"] = doc is not None
+        if isinstance(doc, dict):
+            o["doc"] = _normalise(doc, d)
         o["not_ported"] = "not ported to Rust yet" in proc.stderr
     else:
         if isinstance(doc, dict):
@@ -4350,6 +4362,88 @@ ANALYSIS_CASES["check"] += [
 ]
 ANALYSIS_CASES["scenes"] += [
     ("--highlights -1", ["@full.mp4", "--highlights=-1"]),
+]
+
+
+# after 4.40.44: what argparse refuses answers a --json caller with the failure document, its hint
+# the corrected call
+FIT_CASES += [
+    ("a flag no tool has", ["@sdr.mp4", "--nope"]),
+    ("a mistyped flag, corrected", ["@sdr.mp4", "--aspect", "9:16", "--widht", "200"]),
+    ("another tool's flag", ["@sdr.mp4", "--segment", "1:2"]),
+    ("a flag a help mentions", ["@sdr.mp4", "--letterbox"]),
+    ("a flag with no value", ["@sdr.mp4", "--aspect"]),
+    ("a bad choice", ["@sdr.mp4", "--fit", "padd"]),
+    ("a bad choice by another word", ["@sdr.mp4", "--fit", "blurred"]),
+    ("a number with its unit", ["@sdr.mp4", "--width", "200px"]),
+    ("a bad choice, --json-brief", ["@sdr.mp4", "--fit", "cro", "--json-brief"]),
+]
+TOOL_WRITE_CASES["denoise"] += [("a strength by another word", ["@sdr.mp4", "--strength", "strong"])]
+ANALYSIS_CASES["check"] += [("a mistyped --platform", ["@full.mp4", "--platfrom", "youtube"])]
+
+
+# the losses said of a source: its audio tracks' layouts, the first of several outputs compared with
+# it, a subtitle track that is in no output of several sources, and --json-brief's first keys
+FIT_CASES += [("--json-brief opens with status, wrote", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--json-brief"])]
+LOUDNESS_CASES += [
+    ("--versions of two audio tracks and subtitles", ["@twoaudio.mp4", "--versions", "youtube,podcast"]),
+    ("--versions of HDR10", ["NONDET", "@hdr.mp4", "--versions", "youtube"]),
+]
+GRID_CASES += [("subtitles of an input, lost", ["@subs.mp4", "@sdr.mp4", "-o", "OUT.mp4"])]
+MULTICAM_CASES += [("subtitles of a camera, lost", ["@camA.mp4", "@camB.mp4", "WRITE:s.srt=1\n00:00:00,000 --> 00:00:01,000\nhi\n",
+                                                   "-o", "OUT.mp4", "--auto", "1"])]
+SYNC_CASES += [("--trim-second, subtitles", ["@sdr.mp4", "@subs.mp4", "--trim-second", "-o", "OUT.mp4"])]
+
+
+# an odd frame in a -filter_complex and for x265, an interlaced source encoded as it is, the output
+# names now probed, a clamped CRF on the HDR default line, and the source's own rate kept exact
+TOOL_WRITE_CASES["freeze"] += [("an odd frame in a filter graph", ["@odd.mkv", "-o", "OUT.mp4", "--at", "0.4", "--duration", "0.4"])]
+OVERLAY_CASES += [("an odd frame under an image", ["@odd.mkv", "@rgba.png", "--image", "rgba.png", "-o", "OUT.mp4"])]
+LOOP_CASES += [("an odd frame crossfaded", ["@odda.mkv", "-o", "OUT.mp4", "--crossfade", "0.2", "--times", "2"])]
+CUT_CASES += [("an odd frame, several ranges", ["@odda.mkv", "-o", "OUT.mp4", "--segments", "0-0.3,0.5-0.8", "--accurate"])]
+TOOL_WRITE_CASES["denoise"] += [
+    ("an odd frame with --codec hevc", ["@odd.mkv", "-o", "OUT.mp4", "--codec", "hevc", "NONDET"]),
+    ("an odd frame with --codec av1", ["@odd.mkv", "-o", "OUT.mp4", "--codec", "av1", "NONDET"]),
+    ("an interlaced source", ["@interlaced.mp4", "-o", "OUT.mp4"]),
+    ("an interlaced source, a dry run", ["@interlaced.mp4", "-o", "OUT.mp4", "--dry-run"]),
+    ("an HDR source at --quality 50", ["@hdr.mp4", "-o", "OUT.mp4", "--quality", "50", "NONDET"]),
+    ("-o .flv", ["@sdr.mp4", "-o", "OUT.flv"]),
+    ("-o .mpg", ["@sdr.mp4", "-o", "OUT.mpg"]),
+]
+TOOL_WRITE_CASES["speedramp"] += [("a 30000/1001 source", ["@ntsc.mp4", "-o", "OUT.mp4", "--segment", "0-1:0.5"]),
+                                  ("a last segment short of the end", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:2"])]
+TOOL_WRITE_CASES["deinterlace"] += [("--mode field on 30000/1001", ["@ntsc.mp4", "-o", "OUT.mp4", "--mode", "field"])]
+FIT_CASES += [("--smooth blend on 30000/1001", ["@ntsc.mp4", "-o", "OUT.mp4", "--duration", "2", "--smooth", "blend"]),
+              ("--smooth interpolate to 30000/1001", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "3", "--smooth",
+                                                      "interpolate", "--fps", "30000/1001"])]
+MULTICAM_CASES += [("--fps 30000/1001", ["@camA.mp4", "@camB.mp4", "-o", "OUT.mp4", "--auto", "2", "--fps", "30000/1001"])]
+GRAPHICS_CASES += [("a layer on a 30000/1001 source", ["@ntsc.mp4", "-o", "OUT.mp4", "--template", "title", "--text", "Hi"])]
+WAVEFORM_CASES += [
+    ("--fps 30000/1001", ["@tone.wav", "-o", "OUT.mp4", "--fps", "30000/1001", "--width", "320", "--height", "180"]),
+    ("--at with --platform", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--platform", "tiktok"]),
+    ("--at with --style and --on-silent", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--style", "spectrum", "--on-silent", "fail"]),
+    ("--at with --fps and --opacity", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--fps", "30", "--opacity", "0.5"]),
+]
+
+
+# interlaced and non-square deliveries, clips shorter than cropdetect's footage, a report's pack
+# guidance and unknown platform, and what silence says when nothing would be kept
+ANALYSIS_CASES["check"] += [
+    ("an interlaced delivery", ["@interlaced.mp4", "--platform", "youtube"]),
+    ("--compare non-square with its square copy", ["@sar.mp4", "--platform", "youtube", "--compare", "@sarsq.mp4"]),
+]
+ANALYSIS_CASES["cropdetect"] += [("a clip shorter than the footage", ["@short.mp4"]),
+                                 ("a two-second clip", ["@full.mp4"]), ("--motion-centre on a short clip", ["@full.mp4", "--motion-centre"])]
+ANALYSIS_CASES["report"] += [
+    ("--pack a pass with guidance", ["--pack", "p.md", "WRITE:p.md=| platform | file | size | duration | check |\n|---|---|---|---|---|\n"
+                                     "| x | y | z | w | pass (upload-limit guidance: big) |\n| x | y | z | w | passed |\n"]),
+    ("--platform unknown", ["--after", "full.mp4", "@full.mp4", "--platform", "youtub"]),
+    ("--platform nothing near", ["--after", "full.mp4", "@full.mp4", "--platform", "zzz"]),
+]
+SILENCE_CASES += [
+    ("nothing kept, all under --threshold", ["@tone.wav", "-o", "OUT.wav", "--threshold", "-5"]),
+    ("nothing kept, a silent track", ["@silence.wav", "-o", "OUT.wav"]),
+    ("nothing kept, pieces under --min-keep", ["@pauses.wav", "-o", "OUT.wav", "--min-keep", "100"]),
 ]
 
 

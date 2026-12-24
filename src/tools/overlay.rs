@@ -6,9 +6,8 @@
 //! wrapped to the frame. The placement of what was drawn is measured from the run's own graph.
 //! tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, --text with a character outside
-//! printable ASCII (its script's font, advance table and emoji handling are not ported), a pixel
-//! position of more than 15 digits, and the environment variables listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, a pixel position of more than 15
+//! digits, and the environment variables listed in runner::refuse_env.
 //! Multi-line --text on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box at each line break, is
 //! drawn one line per drawtext, each line measured alone by drawtext itself.
 
@@ -17,6 +16,7 @@ use crate::args::{
     Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread, usage_error,
 };
 use crate::brand::{load_brand, py_float_of, py_int};
+use crate::chars::{emoji_clusters, script_in_text};
 use crate::color::{drawn_chain, label_chain, range_chain, rgb_chain_to_bt709, validate_color};
 use crate::decision::{
     X264_PRESETS, cfr_args, cfr_at_input, cfr_filter, default_output, fmt_secs, length_output_t,
@@ -24,6 +24,7 @@ use crate::decision::{
     windowed_overlay_x, with_cfr,
 };
 use crate::emit::emit;
+use crate::fonts::{Asked, language_name, script_font_for_text};
 use crate::layers::{
     alpha_report, decoder_args_for, has_alpha_plane, kept_audio_args, layer_base_chain,
     measure_placement, safe_margins_px, source_alpha, window_expr_checked,
@@ -38,11 +39,13 @@ use crate::runner::{
 use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, st, warn};
 use crate::text::{
     drawtext_draws_newline_glyph, drawtext_fontfile, drawtext_line_metrics, font_choice, is_blank,
-    is_multiline, is_printable_ascii, record_font_choice, require_font_file, width_em, wrap_text,
+    is_multiline, needs_shaping, record_font_choice, require_font_file, shaping_refusal, width_em,
+    wrap_text,
 };
 use serde_json::{Value, json};
 
 const TOOL: &str = "overlay";
+const DEFAULT_FONT: &str = "DejaVu Sans";
 const POS: [(&str, &str, &str); 9] = [
     ("top-left", "{left}", "{top}"),
     ("top", "(W-w)/2", "{top}"),
@@ -139,7 +142,7 @@ fn options() -> Vec<Opt> {
             "font",
             Ty::Str,
             "",
-            Val::Str("DejaVu Sans".into()),
+            Val::Str(DEFAULT_FONT.into()),
         ),
         opt(&["--font-file"], "font_file", Ty::Str, "", Val::None),
         opt(
@@ -648,6 +651,57 @@ fn per_line_drawtext(
     filters.join(",")
 }
 
+/// Text whose marks drawtext cannot put in place is refused, naming the tools that draw it.
+fn refuse_unshaped(text: &str) {
+    if let Some(script) = script_in_text(text, needs_shaping) {
+        die_with(
+            "input",
+            format!(
+                "{} text {}: draw it with ffmpeg-skill caption (--text cues, burned through libass) or ffmpeg-skill graphics (--template with --text-render ass) instead",
+                language_name(script),
+                shaping_refusal(script)
+            ),
+            DieOpts::default(),
+        );
+    }
+}
+
+/// The text with its emoji taken out (--emoji none), or left to the text's font and said so.
+fn with_emoji_left(text: &str, asked: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let clusters = emoji_clusters(&chars);
+    if clusters.is_empty() {
+        return text.to_string();
+    }
+    if ["png", "color"].contains(&asked) {
+        die_with(
+            "input",
+            format!(
+                "--emoji {asked}: ffmpeg-skill overlay draws text with drawtext, which cannot load a colour emoji font and cannot place a PNG inside a line -- use ffmpeg-skill caption (--emoji-assets) for cues or ffmpeg-skill graphics (--template) for a title card"
+            ),
+            DieOpts::default(),
+        );
+    }
+    if asked != "none" {
+        warn(
+            "emoji are left to the text font here: drawtext loads that one font and has no fallback, so a font without the glyph draws an empty box (monochrome at best with one). --emoji none leaves them out; ffmpeg-skill edit --text, caption and graphics draw them in colour",
+            "emoji_monochrome",
+            vec![],
+        );
+        return text.to_string();
+    }
+    let mut left = chars;
+    for (at, cluster) in clusters.iter().rev() {
+        left.drain(*at..at + cluster.len());
+    }
+    warn(
+        "emoji: stripped from the drawn text (--emoji none)",
+        "emoji_stripped",
+        vec![("mode", json!("none"))],
+    );
+    left.into_iter().collect()
+}
+
 pub fn main() {
     refuse_env(TOOL);
     let opts = options();
@@ -697,14 +751,6 @@ pub fn main() {
     reads.push(("chromakey_similarity", ck_given, "with --chromakey"));
     reads.push(("chromakey_blend", ck_given, "with --chromakey"));
     refuse_unread(&a, &opts, &reads);
-    if let Some(t) = a.str("text")
-        && !is_printable_ascii(&t)
-    {
-        not_ported(
-            TOOL,
-            "--text with a character outside printable ASCII (its script's font, advance table and emoji handling)",
-        );
-    }
 
     let brand_path = a.str("brand");
     let brand = load_brand(brand_path.as_deref());
@@ -718,7 +764,8 @@ pub fn main() {
             _ => not_ported(TOOL, "a brand logo that is not a string"),
         }
     }
-    // layer_defaults(): a value equal to its default reads as unset
+    // layer_defaults(): what was typed wins, a default value included
+    let typed = |k: &str| a.given.contains(&k);
     let mut position = a.str("position").unwrap();
     let mut opacity = a.float("opacity").unwrap_or(1.0);
     let mut margin = a.int("margin").unwrap_or(24);
@@ -726,23 +773,23 @@ pub fn main() {
     let scale_percent = a.float("scale_percent");
     let mut layer_scale = scale;
     if logo {
-        if position == "top-right" {
+        if !typed("position") {
             match &brand["logo_position"] {
                 Value::String(p) => position = p.clone(),
                 _ => not_ported(TOOL, "a brand logo_position that is not a string"),
             }
         }
-        if opacity == 1.0 {
+        if !typed("opacity") {
             opacity = py_float_of(&brand["logo_opacity"]);
         }
         if layer_scale.is_none() {
             layer_scale = Some(py_int(&brand["logo_scale"]));
         }
     }
-    if has_brand && margin == 24 {
+    if has_brand && !typed("margin") {
         margin = py_int(&brand["safe_margin"]);
     }
-    let platform_margins = margin == 24;
+    let platform_margins = !typed("margin") && margin == 24;
     if scale_percent.is_none() {
         scale = layer_scale;
     }
@@ -776,7 +823,7 @@ pub fn main() {
     let mut font_file = a.str("font_file").filter(|f| !f.is_empty());
     let mut font_file_from = "--font-file";
     if has_brand {
-        if font == "DejaVu Sans" {
+        if !typed("font") {
             match &brand["font"] {
                 Value::String(f) => font = f.clone(),
                 _ => not_ported(TOOL, "a brand font that is null"),
@@ -789,12 +836,26 @@ pub fn main() {
             font_file_from = "the --brand file's font_file";
         }
     }
+    if let Some(t) = &mut text {
+        refuse_unshaped(t);
+        *t = with_emoji_left(t, &a.str("emoji").unwrap());
+    }
+    text = text.filter(|t| !t.is_empty());
     if text.is_some()
         && let Some(ff) = &font_file
     {
         require_font_file(ff, font_file_from);
     }
-    let font_used = font_choice(&font, font_file.as_deref());
+    let mut script = None;
+    if let Some(t) = text.as_ref().filter(|_| font_file.is_none()) {
+        let asked = Asked {
+            font: Some(&font),
+            explicit: font != DEFAULT_FONT,
+            ..Default::default()
+        };
+        script = script_font_for_text(t, &asked).1;
+    }
+    let font_used = font_choice(&font, font_file.as_deref(), &script);
     let font_file = font_used["file"].as_str().map(str::to_string);
     if text.is_some() {
         record_font_choice(&font_used);

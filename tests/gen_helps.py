@@ -10,6 +10,7 @@ The words are 5.0's (tests/words.py): `ffmpeg-skill cut`, not `cut.py`.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -50,14 +51,42 @@ def generate(py: Path) -> str:
              "#[rustfmt::skip]",
              "pub fn help(tool: &str, option: &str) -> Option<&'static str> {",
              "    Some(match (tool, option) {"]
+    longs = {}
     for tool in tools:
         proc = subprocess.run([sys.executable, "-c", CAPTURE, str(py), tool], capture_output=True, text=True)
         if proc.returncode != 0 or not proc.stdout:
             sys.exit(f"could not read {tool}.py's parser: {proc.stderr[-500:]}")
-        for names, text in json.loads(proc.stdout):
+        read = json.loads(proc.stdout)
+        longs[tool] = [n for names, _ in read for n in names if n.startswith("--")]
+        for names, text in read:
             pattern = " | ".join(rust_str(n) for n in names)
             lines.append(f"        ({rust_str(tool)}, {pattern}) => {rust_str(help_now(text))},")
     lines += ["        _ => return None,", "    })", "}", ""]
+    lines += ["/// Every long option a tool's parser holds, in the parser's order (the answer to a mistyped one is",
+              "/// looked for in them).",
+              "#[rustfmt::skip]",
+              "pub fn options(tool: &str) -> &'static [&'static str] {",
+              "    match tool {"]
+    for tool in tools:
+        lines.append(f"        {rust_str(tool)} => &[{', '.join(rust_str(n) for n in longs[tool])}],")
+    lines += ["        _ => &[],", "    }", "}", ""]
+    # which files of the reference name a flag, as its _teach() greps them
+    for name, folder, doc in (("tools_naming", py / "scripts", "The tools whose file in ffmpeg-skill names this flag."),
+                              ("shared_naming", py / "scripts" / "_common", "Whether one of ffmpeg-skill's shared files names this flag.")):
+        named = {}
+        for path in sorted(folder.glob("*.py")):
+            if name == "tools_naming" and path.name.startswith("_"):
+                continue
+            for flag in dict.fromkeys(re.findall(r'"(--[a-z][a-z0-9-]*)"', path.read_text(encoding="utf-8", errors="replace"))):
+                named.setdefault(flag, []).append(path.stem)
+        lines += [f"/// {doc}", "#[rustfmt::skip]"]
+        if name == "tools_naming":
+            lines += [f"pub fn {name}(flag: &str) -> &'static [&'static str] {{", "    match flag {"]
+            lines += [f"        {rust_str(f)} => &[{', '.join(rust_str(t) for t in named[f])}]," for f in sorted(named)]
+            lines += ["        _ => &[],", "    }", "}", ""]
+        else:
+            lines += [f"pub fn {name}(flag: &str) -> bool {{", "    matches!(",
+                      "        flag,", "        " + "\n        | ".join(rust_str(f) for f in sorted(named)), "    )", "}", ""]
     return "\n".join(lines)
 
 

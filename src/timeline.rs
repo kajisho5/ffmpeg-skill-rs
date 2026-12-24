@@ -1210,11 +1210,11 @@ fn xmeml_overlays(tl: &Timeline) -> Res<(Vec<Layer>, Vec<String>, Vec<String>)> 
         // decision.layer_defaults(): overlay.py's own reading of the brand
         let b = |key: &str| tl.brand.map(|b| &b[key]);
         let logo = kind == "logo";
-        let mut raw_pos = given("position").map_or("top-right".into(), py_text);
-        if logo && raw_pos == "top-right" {
-            raw_pos = b("logo_position").map_or("top-right".into(), py_text);
-        }
-        let raw_opacity = if logo && given_opacity == 1.0 {
+        let own = b("logo_position").filter(|_| logo);
+        let raw_pos = given("position")
+            .or(own)
+            .map_or("top-right".into(), py_text);
+        let raw_opacity = if logo && given("opacity").is_none() {
             b("logo_opacity").map_or(1.0, py_float_of)
         } else {
             given_opacity
@@ -1225,10 +1225,10 @@ fn xmeml_overlays(tl: &Timeline) -> Res<(Vec<Layer>, Vec<String>, Vec<String>)> 
             None => None,
         };
         let margin = match b("safe_margin") {
-            Some(m) if given_margin == 24.0 => py_int(m) as f64,
+            Some(m) if given("margin").is_none() => py_int(m) as f64,
             _ => given_margin,
         };
-        let platform_margins = margin == 24.0;
+        let platform_margins = given("margin").is_none() && margin == 24.0;
         let opacity = number(
             &json!(raw_opacity),
             &format!("overlays[{i}].opacity"),

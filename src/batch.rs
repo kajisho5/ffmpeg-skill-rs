@@ -5,7 +5,9 @@
 use crate::brand::{close_match, type_name};
 use crate::decision::truthy;
 use crate::fitting::json_repr;
-use crate::os::{HERE, SEP, isabs, path_join, path_key, path_parent, path_stem, path_suffix};
+use crate::os::{
+    HERE, SEP, isabs, path_join, path_key, path_name, path_parent, path_stem, path_suffix,
+};
 use crate::probe::MEDIA_EXT;
 use crate::project::{brand_asset_files, input_files, repr60, under};
 use crate::py::repr;
@@ -171,7 +173,14 @@ pub fn final_path(src: &str, recipe: &Value, outdir: &str) -> String {
         {
             intermediate_ext(src)
         }
-        None if ext.to_lowercase() == ".webm" => "mp4".into(),
+        // containers that cannot hold what the steps re-encode to (x264/AAC): named .mp4
+        None if [
+            ".webm", ".mpg", ".mpeg", ".vob", ".flv", ".ogv", ".dv", ".y4m",
+        ]
+        .contains(&ext.to_lowercase().as_str()) =>
+        {
+            "mp4".into()
+        }
         None => match ext.trim_start_matches('.') {
             "" => "mp4".into(),
             e => e.into(),
@@ -357,7 +366,8 @@ fn select(at: &str, parts: &[&str]) -> Vec<String> {
 
 /// The media files of `folder` the recipe's glob matches, stills and what is under `outdir` left
 /// out, in the order of their path's parts.
-pub fn scan(folder: &str, pattern: &str, outdir: &str) -> Vec<String> {
+/// Second: the names of the other files the glob matches, hidden ones aside.
+pub fn scan(folder: &str, pattern: &str, outdir: &str) -> (Vec<String>, Vec<String>) {
     let glob = caseless(pattern);
     let mut parts: Vec<&str> = glob
         .split(|c| HERE.is_sep(c))
@@ -373,20 +383,26 @@ pub fn scan(folder: &str, pattern: &str, outdir: &str) -> Vec<String> {
         py_crash("ValueError: Invalid pattern: '**' can only be an entire path component");
     }
     if !Path::new(folder).is_dir() {
-        return vec![];
+        return (vec![], vec![]);
     }
-    let mut files: Vec<String> = select(folder, &parts)
+    let mut matched: Vec<String> = select(folder, &parts)
         .into_iter()
         .filter(|p| {
-            let e = path_suffix(p).to_lowercase();
             Path::new(p).is_file()
-                && MEDIA_EXT.contains(&e.as_str())
-                && ![".png", ".jpg", ".jpeg", ".webp"].contains(&e.as_str())
                 && !p.starts_with(&format!("{}{SEP}", outdir.trim_end_matches(SEP)))
         })
         .collect();
-    files.sort_by_key(|p| path_key(p));
-    files
+    matched.sort_by_key(|p| path_key(p));
+    let (files, others): (Vec<String>, Vec<String>) = matched.into_iter().partition(|p| {
+        let e = path_suffix(p).to_lowercase();
+        MEDIA_EXT.contains(&e.as_str()) && ![".png", ".jpg", ".jpeg", ".webp"].contains(&e.as_str())
+    });
+    let left = others
+        .iter()
+        .map(|p| path_name(p))
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    (files, left)
 }
 
 // ---- the cache key -----------------------------------------------------------------------------

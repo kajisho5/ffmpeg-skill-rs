@@ -847,7 +847,7 @@ pub fn main() {
     } else if correct {
         if truthy(&v["bt2020_or_hdr"]) && !force {
             die(format!(
-                "{input} is HDR ({}); --correct works on SDR pixels and would tag PQ/HLG data as BT.709 without a tone map (sweep F10). Run --to-sdr first, or --force to grade the raw values anyway",
+                "{input} is HDR ({}); --correct works on SDR pixels and would tag PQ/HLG data as BT.709 without a tone map. Run --to-sdr first, or --force to grade the raw values anyway",
                 py_str(&v["hdr_format"])
             ));
         }
@@ -872,7 +872,7 @@ pub fn main() {
         let lut = lut.unwrap();
         if truthy(&v["bt2020_or_hdr"]) && !force {
             die(format!(
-                "{input} is HDR ({}); a LUT made for SDR applied to PQ/HLG pixels gives a wrong picture tagged BT.709 (sweep F10). Run --to-sdr first (or chain it), or --force if the LUT expects HDR input",
+                "{input} is HDR ({}); a LUT made for SDR applied to PQ/HLG pixels gives a wrong picture tagged BT.709. Run --to-sdr first (or chain it), or --force if the LUT expects HDR input",
                 py_str(&v["hdr_format"])
             ));
         }

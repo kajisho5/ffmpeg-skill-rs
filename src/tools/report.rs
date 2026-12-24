@@ -20,6 +20,7 @@ use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_opts};
 use crate::base64;
 use crate::decision::truthy;
 use crate::emit::emit_none_with;
+use crate::platforms::PLATFORM_CHOICES;
 use crate::probe::{Role, probe};
 use crate::py::{
     html_escape, path_name, path_stem, path_with_name, path_with_suffix, py_divmod, py_str,
@@ -29,7 +30,7 @@ use crate::runner::{
     abspath, child_args, classify_ffmpeg_failure, file_arg, make_temp_dir, remove_temp_dir,
     run_tool,
 };
-use crate::state::{DieOpts, die, die_with, info, record_skip, st, warn};
+use crate::state::{DieOpts, die, die_hint, die_with, info, record_skip, st, warn};
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "report";
@@ -533,7 +534,10 @@ fn pack_report(pack: &str, title: Option<String>, output: Option<String>, as_jso
         let mut cells = String::new();
         for (i, c) in r.iter().enumerate() {
             let cls = if header.get(i).map(String::as_str) == Some("check") {
-                if c.to_lowercase() == "pass" {
+                // "pass (upload-limit guidance: ...)" is a pass too
+                if c.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("pass"))
+                    && !c[4..].starts_with(|n: char| n.is_alphanumeric() || n == '_')
+                {
                     " class='pass'"
                 } else {
                     " class='bad'"
@@ -640,6 +644,22 @@ pub fn main() {
     let Some(after) = s("after") else {
         die("--after is required (or --pack FILE for a social pack table)")
     };
+    if let Some(p) = a.str("platform")
+        && !PLATFORM_CHOICES.contains(&p.as_str())
+    {
+        let near = crate::brand::close_match(&p, &PLATFORM_CHOICES);
+        die_hint(
+            format!(
+                "--platform {} is not a destination ffmpeg-skill check checks{}",
+                crate::py::repr(&p),
+                near.map_or(String::new(), |n| format!(
+                    " (did you mean {}?)",
+                    crate::py::repr(&n)
+                ))
+            ),
+            format!("one of: {}", PLATFORM_CHOICES.join(", ")),
+        );
+    }
     let before = s("before");
     let output = s("output")
         .unwrap_or_else(|| path_with_name(&after, &format!("{}_report.html", path_stem(&after))));

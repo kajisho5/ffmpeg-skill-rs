@@ -4,14 +4,19 @@
 //! times (showwavespic with a marker and a label).
 //! tests/compare.py runs both on the same inputs and compares the results.
 //!
-//! Not ported yet (refused, exit 2): --title, --srt and --text (the graphics.py and caption.py
-//! stages), --brand, --plan, --hw, and the environment variables listed in runner::refuse_env.
+//! A --title and the captions of --srt or --text are drawn on the finished picture by the graphics
+//! and caption tools.
+//!
+//! Not ported yet (refused, exit 2): --plan, --hw, and the environment variables listed in
+//! runner::refuse_env.
 
 use crate::analysis::{
     default_font_file, input_length, measured_peak_dbfs, sound_clock, square_pixels,
     square_pixels_note,
 };
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread};
+use crate::brand::{color_hex, load_brand};
+use crate::captions::splitext_root;
 use crate::color::{draws_chroma, rgb_chain_to_bt709, validate_color};
 use crate::decision::{
     X264_PRESETS, aac_args, boxblur_chroma_radius, default_output, default_output_ext,
@@ -24,9 +29,10 @@ use crate::py::{g, path_stem, path_str, path_suffix, path_with_name, py_str, rou
 use crate::round_to;
 use crate::runner::{
     AUDIO_MEDIA_EXT, absent_word, ext_of, ffmpeg_base, refuse_env, refuse_existing_outputs,
-    refuse_output_is_input, require_filter, run_ffmpeg, still_input_args,
+    refuse_output_is_input, require_filter, run_ffmpeg, sibling_temp, still_input_args,
 };
-use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, refuse, st, warn};
+use crate::stage::{dry_run_first, finish_with, option_args};
+use crate::state::{DieOpts, die, die_hint, die_with, info, note, refuse, st, warn};
 use serde_json::{Value, json};
 
 const TOOL: &str = "waveform";
@@ -358,16 +364,6 @@ pub fn main() {
     let mut a = parse(TOOL, &opts);
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
-    for (dest, flag) in [
-        ("title", "--title (graphics's sticker stage)"),
-        ("srt", "--srt (caption's stage)"),
-        ("text", "--text (caption's stage)"),
-        ("brand", "--brand"),
-    ] {
-        if a.str(dest).is_some() {
-            not_ported(TOOL, flag);
-        }
-    }
     let crf = a.int("crf").unwrap_or(18) as i64;
     let preset = a.str("preset").unwrap();
     let input = a.input.clone();
@@ -376,8 +372,14 @@ pub fn main() {
     let mut width = a.int("width").unwrap() as i64;
     let mut height = a.int("height").unwrap() as i64;
     let mut fps = a.get("fps").num().unwrap();
-    let color = a.str("color").unwrap();
-    let background = a.str("background").unwrap();
+    // the rate as given: 30000/1001 stays that
+    let mut fps_text = a.rate("fps").map_or_else(|| g(fps), |r| r.text);
+    let given = |k: &str| a.str(k).filter(|v| !v.is_empty());
+    let (title, brand) = (given("title"), given("brand"));
+    let (srt, text) = (given("srt"), given("text"));
+    let cues = srt.clone().or(text.clone());
+    let mut color = a.str("color").unwrap();
+    let mut background = a.str("background").unwrap();
     let waveform_mode = a.str("waveform_mode").unwrap();
     let split = a.flag("split_channels");
     let audio_stream = a.int("audio_stream").unwrap();
@@ -401,7 +403,9 @@ pub fn main() {
             ));
         };
         (width, height) = (w, h);
-        fps = platform_fps(pf).unwrap_or(fps);
+        if let Some(f) = platform_fps(pf) {
+            (fps, fps_text) = (f, g(f));
+        }
         info(&format!(
             "--platform {pf}: {width}x{height} @ {}fps",
             g(fps)
@@ -422,6 +426,15 @@ pub fn main() {
             ),
             "drop --waveform-mode, or use --style waveform",
         );
+    }
+    if let Some(path) = &brand {
+        let colors = &load_brand(Some(path))["colors"];
+        if color == "lime" && truthy(&colors["primary"]) {
+            color = color_hex(&colors["primary"]);
+        }
+        if background == "black" && truthy(&colors["background"]) {
+            background = color_hex(&colors["background"]);
+        }
     }
     if let Some(img) = &image {
         if img.contains("://") {
@@ -488,6 +501,16 @@ pub fn main() {
             ("opacity", reads_plate, "with --image"),
         ],
     );
+    if srt.is_some() && text.is_some() {
+        die("--srt and --text exclude each other (both name the cues to burn)");
+    }
+    for (flag, path) in [("--srt", &srt), ("--text", &text)] {
+        if let Some(p) = path
+            && !std::path::Path::new(p).is_file()
+        {
+            die(format!("{flag} file {}: {p}", absent_word(p)));
+        }
+    }
     if width % 2 != 0 || height % 2 != 0 {
         die(format!(
             "--width/--height must be even (4:2:0 chroma), got width={width} height={height}"
@@ -523,7 +546,7 @@ pub fn main() {
                 continue;
             }
             let differs = match (o.dest, a.get(o.dest), &o.default) {
-                ("fps", _, _) => fps != 25.0,
+                ("fps", _, _) => platform.is_none() && fps != 25.0,
                 (_, Val::None, Val::None) => false,
                 (_, Val::Float(x), Val::Float(y)) => x != y,
                 (_, Val::Int(x), Val::Int(y)) => x != y,
@@ -537,20 +560,28 @@ pub fn main() {
         }
         if !video_only.is_empty() {
             die(format!(
-                "--at draws waveform PNGs; {} only applies to the video output",
-                video_only.join(", ")
+                "--at draws waveform PNGs; {} only appl{} to the video output",
+                video_only.join(", "),
+                if video_only.len() == 1 { "ies" } else { "y" }
             ));
         }
-        if style != "waveform"
-            || image.is_some()
-            || platform.is_some()
-            || background != "black"
-            || waveform_mode != "line"
-            || on_silent != "warn"
-        {
-            die(
-                "--at draws waveform PNGs; use the default waveform style and background, without audiogram or silence-check options",
-            );
+        let given: Vec<&str> = [
+            ("--style", style != "waveform"),
+            ("--image", image.is_some()),
+            ("--platform", platform.is_some()),
+            ("--background", background != "black"),
+            ("--waveform-mode", waveform_mode != "line"),
+            ("--on-silent", on_silent != "warn"),
+        ]
+        .into_iter()
+        .filter_map(|(flag, on)| on.then_some(flag))
+        .collect();
+        if !given.is_empty() {
+            die(format!(
+                "--at draws waveform PNGs; {} only appl{} to the video output",
+                given.join(", "),
+                if given.len() == 1 { "ies" } else { "y" }
+            ));
         }
         waveform_stills(Stills {
             input: &input,
@@ -631,14 +662,14 @@ pub fn main() {
     let mut vf = if style == "waveform" {
         format!(
             "showwaves=s={width}x{vis_h}:mode={waveform_mode}:rate={}:split_channels={}:colors={color}",
-            g(fps),
+            fps_text,
             i32::from(split)
         )
     } else {
         format!(
             "showspectrum=s={width}x{vis_h}:mode={}:fps={}",
             if split { "separate" } else { "combined" },
-            g(fps)
+            fps_text
         )
     };
     if let Some(img) = &image {
@@ -682,7 +713,7 @@ pub fn main() {
         ));
         vf = graph;
     } else {
-        let mut bg = format!("color=c={background}:s={width}x{height}:r={}", g(fps));
+        let mut bg = format!("color=c={background}:s={width}x{height}:r={fps_text}");
         let mut vis = vf.clone();
         let mut colours: Vec<&str> = vec![background.as_str()];
         if style == "waveform" {
@@ -702,10 +733,22 @@ pub fn main() {
         vf = format!("{bg}[bg];[0:a:{audio_stream}]{vis}[vis];[bg][vis]overlay=format=auto");
     }
 
+    // the title and the captions are drawn on the picture by the tools that own them
+    let later = title.is_some() || cues.is_some();
+    let render = if later {
+        sibling_temp(&output, "vis")
+    } else {
+        output.clone()
+    };
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), input.clone()]);
     if let Some(img) = &image {
-        cmd.extend(["-framerate".into(), g(fps), "-loop".into(), "1".into()]);
+        cmd.extend([
+            "-framerate".into(),
+            fps_text.clone(),
+            "-loop".into(),
+            "1".into(),
+        ]);
         cmd.extend(still_input_args(img));
         cmd.extend(["-i".into(), img.clone()]);
     }
@@ -722,8 +765,54 @@ pub fn main() {
             length_output_t(d, drawn["sample_rate"].as_i64(), false),
         ]);
     }
-    cmd.extend(["-shortest".into(), output.clone()]);
-    run_ffmpeg(cmd, true);
+    cmd.extend(["-shortest".into(), render.clone()]);
+    let mut stages = vec!["waveform"];
+    if later {
+        dry_run_first(TOOL, "stage's filters and encoders");
+        let titled = sibling_temp(&output, "titled");
+        // graphics writes its ASS beside what it makes
+        let titled_ass = format!("{}_gfx.ass", splitext_root(&titled));
+        if !dry {
+            let mut held = vec![render.clone(), titled.clone()];
+            if !std::path::Path::new(&titled_ass).exists() {
+                held.push(titled_ass);
+            }
+            st().temp_files.extend(held);
+        }
+        run_ffmpeg(cmd, true);
+        let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let mut current = render;
+        if let Some(t) = &title {
+            let to = if cues.is_some() { &titled } else { &output };
+            let mut argv = vec![current.clone()];
+            argv.extend(words(&["--template", "sticker"]));
+            argv.extend(option_args("--text", &json!(t)));
+            argv.extend(words(&["--position", "top-left"]));
+            // a dry run made no picture whose end the title could last to
+            if let Some(d) = meta["duration"].as_f64().filter(|d| dry && *d != 0.0) {
+                argv.extend(["--end".into(), format!("{d:.3}")]);
+            }
+            argv.extend(["-o".into(), to.clone()]);
+            if let Some(b) = &brand {
+                argv.extend(["--brand".into(), b.clone()]);
+            }
+            finish_with(TOOL, "graphics", argv);
+            stages.push("title");
+            current = to.clone();
+        }
+        if let Some(file) = &cues {
+            let flag = if srt.is_some() { "--srt" } else { "--text" };
+            let mut argv = words(&[&current, flag, file]);
+            if let Some(p) = &platform {
+                argv.extend(["--platform".into(), p.clone()]);
+            }
+            argv.extend(["-o".into(), output.clone()]);
+            finish_with(TOOL, "caption", argv);
+            stages.push("captions");
+        }
+    } else {
+        run_ffmpeg(cmd, true);
+    }
 
     let result = probe(&output, Role::Output);
     let v = if truthy(&result["video"]) {
@@ -732,6 +821,27 @@ pub fn main() {
         json!({})
     };
     let mut notes: Vec<Value> = vec![];
+    if let (Some(pf), Some(_), Some(_)) = (&platform, &image, &srt) {
+        let bottom = frame_and_safe(pf).unwrap().1.bottom;
+        let safe = round_int(bottom * height as f64);
+        let overlap = vis_h + safe - height;
+        if ["strip", "bottom"].contains(&position.as_str()) && overlap > 0 {
+            notes.push(json!(format!(
+                "the visualisation band and {pf}'s bottom safe zone overlap by {overlap}px: the captions or the app's own UI will sit over the waveform (lower --vis-height to {:.2})",
+                f64::max(0.05, (height - safe) as f64 / height as f64)
+            )));
+        }
+    }
+    if dry && later {
+        let named: Vec<&str> = [("title", title.is_some()), ("captions", cues.is_some())]
+            .iter()
+            .filter_map(|(n, on)| on.then_some(*n))
+            .collect();
+        notes.push(json!(format!(
+            "the {} stage was planned on the visualisation render this dry run did not write, so the font sizes and offsets in its planned command are placeholders (0); the real run sizes them from the {width}x{height} render",
+            named.join(" and ")
+        )));
+    }
     if let Some(peak) = silent_peak {
         warn(
             &format!(
@@ -794,9 +904,9 @@ pub fn main() {
                 "position": if image.is_some() { json!(position) } else { Value::Null },
                 "vis_height": if image.is_some() { vis_height } else { 1.0 },
                 "platform": platform,
-                "captions": Value::Null,
-                "title": Value::Null,
-                "stages": ["waveform"],
+                "captions": cues,
+                "title": title,
+                "stages": stages,
                 "verified": if dry { false } else { duration_ok && size_ok && fps_ok },
             }),
         ),

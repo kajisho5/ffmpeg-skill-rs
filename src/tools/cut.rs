@@ -1762,9 +1762,16 @@ pub fn main() {
         src_audio.len() as i64 - out_audio_n as i64
     };
     if dropped_audio > 0 {
+        let first_audio = json!(src_audio.iter().take(1).collect::<Vec<_>>());
         let msg = format!(
-            "the source has {} audio tracks; this cut kept {out_audio_n} and left {dropped_audio} out (cut writes one audio track, on a stream copy as on a re-encode)",
-            src_audio.len()
+            "the source has {} audio tracks ({}); this cut kept {out_audio_n} ({}) and left {dropped_audio} out (cut writes one audio track, the first, on a stream copy as on a re-encode)",
+            src_audio.len(),
+            crate::probe::track_layouts(&meta["audio_streams"]),
+            crate::probe::track_layouts(if st().dry_run {
+                &first_audio
+            } else {
+                &result["audio_streams"]
+            })
         );
         warn(
             &msg,

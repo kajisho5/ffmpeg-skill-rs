@@ -5,10 +5,9 @@
 //! size to --max-lines before a cue is split, and with --mode mux adds the cues as soft subtitle
 //! tracks. tests/compare.py runs both on the same inputs.
 //!
-//! Not ported yet (refused, exit 2): --transcribe (a speech engine), --plan, --hw, a burned cue in
-//! anything but printable ASCII (its script's font, shaping, advance table and emoji), a
-//! Vietnamese --language for drawn text (the font picked by script), a cue time past 1e35 s
-//! (Python's integers have no bound), and the environment variables listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): --transcribe (a speech engine), --plan, --hw, a cue time past
+//! 1e35 s (Python's integers have no bound), and the environment variables listed in
+//! runner::refuse_env.
 
 use crate::analysis::{
     display_size, guard_sidecar, own_length, probe_soft, read_text_or_die, run_analysis,
@@ -17,26 +16,34 @@ use crate::analysis::{
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread};
 use crate::brand::{brand_caption_style, color_hex, load_brand};
 use crate::captions::*;
-use crate::color::drawn_chain;
+use crate::chars::{detect_script, emoji_clusters, has_emoji, script_in_text};
+use crate::color::{drawn_chain, rgb_chain_to_bt709};
 use crate::cuetimes::{
     CueTimeErr, cue_time, cue_times_match, digit, drop_frame_clock_at, skip_ws, ws,
 };
 use crate::decision::{
-    X264_PRESETS, cfr_args, default_output, escape_filter_path, file_origin, fmt_secs, truthy,
-    video_args, with_cfr,
+    X264_PRESETS, cfr_args, cfr_at_input, default_output, escape_filter_path, file_origin,
+    fmt_secs, overlay_format, truthy, video_args, with_cfr,
 };
 use crate::emit::emit;
-use crate::layers::{kept_audio_args, measure_placement};
+use crate::emoji::{self, Held, Onto, Pictures, Script};
+use crate::fonts::{Asked, script_font_for_text};
+use crate::layers::{kept_audio_args, layer_base_chain, measure_placement};
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
 use crate::probe::{Role, probe};
 use crate::py::{g, repr, round_int};
+use crate::round_to;
 use crate::runner::{
     absent_word, basename, carried_stream_maps, ffmpeg_base, realpath, refuse_env,
     refuse_output_is_input, require_filter, require_tool, run_ffmpeg, same_file,
     subtitle_codec_for, subtitle_container_holds,
 };
 use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, refuse, st, warn};
-use crate::text::{SAFE_WIDTH_FRACTION, is_printable_ascii, record_font_choice, width_em};
+use crate::text::{
+    BIDI_SCRIPTS, SAFE_WIDTH_FRACTION, libass_font_choice, record_font_choice,
+    resolve_emoji_assets, width_em, width_em_with,
+};
+use crate::text_tables::SHAPING_SCRIPTS;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -85,11 +92,11 @@ fn animate_fade_ms(kind: &str) -> Option<(i64, i64)> {
 }
 const SLIDE_MS: i64 = 250;
 
-const LANG_TITLES: [(&str, &str); 25] = [
+const LANG_TITLES: [(&str, &str); 35] = [
     ("en", "English"),
-    ("es", "Espanol"),
-    ("pt", "Portugues"),
-    ("fr", "Francais"),
+    ("es", "Español"),
+    ("pt", "Português"),
+    ("fr", "Français"),
     ("de", "Deutsch"),
     ("it", "Italiano"),
     ("nl", "Nederlands"),
@@ -108,18 +115,28 @@ const LANG_TITLES: [(&str, &str); 25] = [
     ("he", "\u{05e2}\u{05d1}\u{05e8}\u{05d9}\u{05ea}"),
     ("hi", "\u{0939}\u{093f}\u{0928}\u{094d}\u{0926}\u{0940}"),
     ("th", "\u{0e44}\u{0e17}\u{0e22}"),
-    ("tr", "Turkce"),
+    ("tr", "Türkçe"),
     ("id", "Bahasa Indonesia"),
-    ("vi", "Tieng Viet"),
+    ("vi", "Tiếng Việt"),
     ("sv", "Svenska"),
     ("da", "Dansk"),
     ("no", "Norsk"),
     ("fi", "Suomi"),
-    ("cs", "Cestina"),
+    ("cs", "Čeština"),
     (
         "uk",
         "\u{0423}\u{043a}\u{0440}\u{0430}\u{0457}\u{043d}\u{0441}\u{044c}\u{043a}\u{0430}",
     ),
+    ("el", "Ελληνικά"),
+    ("hu", "Magyar"),
+    ("ro", "Română"),
+    ("bg", "Български"),
+    ("ca", "Català"),
+    ("fa", "فارسی"),
+    ("ta", "தமிழ்"),
+    ("bn", "বাংলা"),
+    ("ms", "Bahasa Melayu"),
+    ("fil", "Filipino"),
 ];
 
 const ISO639_1_TO_2: [(&str, &str); 35] = [
@@ -1432,6 +1449,8 @@ struct Caption {
     upcoming_color: String,
     karaoke_scale: f64,
     karaoke_timing: String,
+    /// How many cues had no word timings of their own.
+    estimated: std::cell::Cell<usize>,
     ass: Option<String>,
     size_explicit: bool,
     fit_floor: i64,
@@ -1775,8 +1794,17 @@ impl Caption {
         (out, changed)
     }
 
-    /// write_ass(cues, path, args, play_w, play_h, video)
-    fn write_ass(&self, cues: &[Cue], path: &str, play_w: i64, play_h: i64, video: Option<&str>) {
+    /// write_ass(cues, path, args, play_w, play_h, video). `gaps`: how much room each cue's emoji
+    /// get.
+    fn write_ass(
+        &self,
+        cues: &[Cue],
+        gaps: &[Option<i64>],
+        path: &str,
+        play_w: i64,
+        play_h: i64,
+        video: Option<&str>,
+    ) -> Written {
         let scale = play_h as f64 / 288.0;
         let size = round_int(self.size as f64 * scale);
         let margin = round_int(self.margin as f64 * scale);
@@ -1802,6 +1830,7 @@ impl Caption {
         );
         let style_bord = format!("{:.2}", self.outline * scale);
         let word_scale = round_int(self.karaoke_scale);
+        let read: Vec<String> = cues.iter().map(|c| strip_markup(&c.2)).collect();
         let header = vec![
             "[Script Info]".to_string(),
             "ScriptType: v4.00+".into(),
@@ -1814,13 +1843,14 @@ impl Caption {
             "[V4+ Styles]".into(),
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding".into(),
             format!(
-                "Style: Default,{},{size},{primary},{secondary},{outline},{back},{},0,0,0,100,100,0,0,{},{:.1},{:.1},{},{margin_l},{margin_r},{margin},1",
+                "Style: Default,{},{size},{primary},{secondary},{outline},{back},{},0,0,0,100,100,0,0,{},{:.1},{:.1},{},{margin_l},{margin_r},{margin},{}",
                 ass_font_name(&self.font),
                 if self.bold { -1 } else { 0 },
                 if self.boxed { 3 } else { 1 },
                 self.outline * scale,
                 self.shadow * scale,
-                align(&self.position)
+                align(&self.position),
+                ass_base_encoding(read.iter().map(String::as_str))
             ),
             String::new(),
             "[Events]".into(),
@@ -1828,8 +1858,11 @@ impl Caption {
         ];
         let rise = (30.0 * scale) as i64;
         let mut lines: Vec<String> = vec![];
+        let mut set: Vec<String> = vec![];
         for (idx, (start, end, text)) in cues.iter().enumerate() {
             let (start, end) = (*start, *end);
+            let gap = emoji_placeholder(gaps[idx].unwrap_or(size) as f64, 0x80, self.boxed);
+            let with_gaps = |body: &str| body.replace(EMOJI_SENTINEL, &gap);
             let anchor = line_anchor(
                 srt_alignment(text).unwrap_or_else(|| align(&self.position)),
                 play_w,
@@ -1863,10 +1896,12 @@ impl Caption {
                     .map(|(i, _)| i)
                     .collect();
                 if real_idx.is_empty() {
+                    set.push(format!("{size_fx}{body}"));
                     lines.push(format!(
-                        "Dialogue: 0,{},{},Default,,0,0,0,,{fx}{body}",
+                        "Dialogue: 0,{},{},Default,,0,0,0,,{fx}{}",
                         ass_time(start),
-                        ass_time(end)
+                        ass_time(end),
+                        with_gaps(&body)
                     ));
                     continue;
                 }
@@ -1882,7 +1917,8 @@ impl Caption {
                     acc += d;
                 }
                 let span_ms = acc * 10;
-                for (ev_cs, ev_len, j) in events {
+                let middle = events.len() / 2;
+                for (n, (ev_cs, ev_len, j)) in events.into_iter().enumerate() {
                     let w_start = start + ev_cs as f64 / 100.0;
                     let w_end = start + (ev_cs + ev_len) as f64 / 100.0;
                     let mut styled = vec![];
@@ -1910,6 +1946,10 @@ impl Caption {
                         styled.push(sl.join(" "));
                     }
                     let out_body = styled.join("\\N");
+                    if n == middle {
+                        set.push(format!("{size_fx}{out_body}"));
+                    }
+                    let out_body = with_gaps(&out_body);
                     let event_fx = animate_fx(
                         &self.animate,
                         ev_cs * 10,
@@ -1957,15 +1997,18 @@ impl Caption {
                     body = format!("{{\\k{lead}}}{body}");
                 }
             }
+            set.push(format!("{size_fx}{body}"));
             lines.push(format!(
-                "Dialogue: 0,{},{},Default,,0,0,0,,{fx}{body}",
+                "Dialogue: 0,{},{},Default,,0,0,0,,{fx}{}",
                 ass_time(start),
-                ass_time(end)
+                ass_time(end),
+                with_gaps(&body)
             ));
         }
-        let mut all = header;
+        let mut all = header.clone();
         all.extend(lines);
         write_sidecar(path, &format!("\u{feff}{}\n", all.join("\n")));
+        Written { head: header, set }
     }
 
     fn karaoke_durations(
@@ -1984,6 +2027,8 @@ impl Caption {
         ) {
             return t;
         }
+        self.estimated
+            .set(self.estimated.get() + usize::from(n_words > 0));
         if self.karaoke_timing == "energy"
             && let Some(v) = video
         {
@@ -1995,6 +2040,13 @@ impl Caption {
         let per = dur_cs.div_euclid(n_words.max(1) as i64).max(1);
         (0, vec![per; n_words])
     }
+}
+
+/// The subtitle file a run wrote: its head, and what each cue is set by, a sentinel at each gap.
+#[derive(Default)]
+struct Written {
+    head: Vec<String>,
+    set: Vec<String>,
 }
 
 /// The claim() of every file this run writes: one artifact per path, none existing unasked.
@@ -2056,15 +2108,250 @@ fn str_of(v: &Value, what: &str) -> Option<String> {
     }
 }
 
-fn refuse_drawn_text(text: &str) {
-    if !text
-        .chars()
-        .all(|c| c == '\n' || is_printable_ascii(&c.to_string()))
-    {
-        not_ported(
-            TOOL,
-            "burned cue text with a character outside printable ASCII (its script's font, shaping, advance table and emoji handling)",
+/// The emoji of the cues, and how they are drawn (plan_emoji).
+struct EmojiPlan {
+    mode: &'static str,
+    count: usize,
+    clusters: Vec<String>,
+    assets: Option<String>,
+    missing: Vec<String>,
+    /// The cues with a gap for a picture, by their number.
+    held: Vec<(usize, Held)>,
+}
+
+impl EmojiPlan {
+    /// What a viewer of the result should know about them.
+    fn notes(&self, asked: &str) -> Vec<String> {
+        let mut out: Vec<String> = match self.mode {
+            "mono" => vec![
+                "emoji rendered monochrome (no colour path on this ffmpeg; --emoji-assets DIR for colour)".into(),
+            ],
+            "none" if asked == "none" => {
+                vec!["emoji stripped from the drawn text (--emoji none)".into()]
+            }
+            "none" => vec![
+                "emoji left out of the drawn text: nothing here draws them (--emoji auto; the emoji_not_drawn warning says why)".into(),
+            ],
+            _ => vec![],
+        };
+        if !self.missing.is_empty() {
+            out.push(format!("no PNG asset for {}", self.missing.join(", ")));
+        }
+        out
+    }
+}
+
+/// What was asked about emoji, and how much of the font size the letters' em is.
+struct EmojiAsked {
+    mode: String,
+    assets: Option<String>,
+    scale: f64,
+    max: i128,
+    em_share: f64,
+}
+
+impl Caption {
+    /// plan_emoji(cues): how this run draws the emoji of the cues, and where each picture goes. The
+    /// cues come back with a gap in place of each emoji that has a picture, or without their emoji
+    /// where none is drawn.
+    fn plan_emoji(&mut self, cues: Vec<Cue>, asked: &EmojiAsked) -> (Vec<Cue>, Option<EmojiPlan>) {
+        let of = |t: &str| emoji_clusters(&t.chars().collect::<Vec<_>>());
+        let mut clusters = vec![];
+        for cue in &cues {
+            let named = of(&cue.2).into_iter();
+            clusters.extend(named.map(|c| emoji::codepoint_name(&c.1)));
+        }
+        let count = clusters.len();
+        if count == 0 {
+            return (cues, None);
+        }
+        clusters.sort();
+        clusters.dedup();
+        let support = emoji::support(asked.assets.as_deref(), self.fonts_dir.as_deref());
+        let boxes = format!(
+            "so {count} emoji would come out as empty boxes -- pass --emoji-assets DIR for colour, or --emoji none to leave them out of the drawn text"
         );
+        let mut mode = emoji::choose(&asked.mode, &support, &boxes);
+        if mode == "mono" && asked.mode == "mono" && support.libass_color == Some(true) {
+            mode = "color";
+            support.say_in_colour();
+        }
+        let mut plan = EmojiPlan {
+            mode,
+            count,
+            clusters,
+            assets: asked.assets.clone(),
+            missing: vec![],
+            held: vec![],
+        };
+        if mode == "none" {
+            let why = (asked.mode == "auto").then(|| support.why_none());
+            support.say_left_out(count, why);
+            let bare = |(s, e, t): Cue| (s, e, emoji::words_only(&t));
+            return (cues.into_iter().map(bare).collect(), Some(plan));
+        }
+        if mode == "mono" {
+            support.say_monochrome();
+        }
+        let (play_w, play_h) = (self.play_w, self.play_h);
+        if mode != "png" || play_w == 0 || play_h == 0 {
+            return (cues, Some(plan));
+        }
+        let place = Place::of(self, asked);
+        let (fade_in, fade_out) = animate_fade_ms(&self.animate).unwrap_or((0, 0));
+        let mut pictures = Pictures::new(asked.assets.as_deref());
+        let mut out = vec![];
+        for (at, (start, end, text)) in cues.into_iter().enumerate() {
+            let lines: Vec<&str> = text.split('\n').collect();
+            let own = self.fit_sizes_out.as_ref().and_then(|s| *s.get(at)?);
+            let place = place.for_cue(&text, lines.len(), own.unwrap_or(self.size));
+            let half = f64::max(0.0, (end - start) / 2.0);
+            let fade = |ms: i64| round_to((ms as f64 / 1000.0).min(half), 3);
+            let mut held = Held {
+                text: String::new(),
+                style: "Default".into(),
+                pictures: vec![],
+                reckoned: vec![],
+                side: place.side,
+                em: place.size * asked.em_share,
+                start,
+                end,
+                fades: (fade(fade_in), fade(fade_out)),
+                slides: None,
+                rises: (self.animate == "slide")
+                    .then(|| (30.0 * play_h as f64 / 288.0, SLIDE_MS as f64 / 1000.0)),
+            };
+            let mut built = vec![];
+            for (i, line) in lines.iter().enumerate() {
+                let chars: Vec<char> = line.chars().collect();
+                let row = place.row(i, line);
+                let (mut kept, mut cursor) = (String::new(), 0);
+                for (at, cluster) in emoji_clusters(&chars) {
+                    let after = at + cluster.len();
+                    let Some(file) = pictures.of(&cluster, place.side) else {
+                        let name = emoji::codepoint_name(&cluster);
+                        if !plan.missing.contains(&name) {
+                            plan.missing.push(name);
+                        }
+                        kept.extend(&chars[cursor..after]);
+                        cursor = after;
+                        continue;
+                    };
+                    held.pictures.push(file);
+                    held.reckoned.push(row.picture(&chars, at, after));
+                    kept.extend(&chars[cursor..at]);
+                    kept.push(EMOJI_SENTINEL);
+                    cursor = after;
+                }
+                kept.extend(&chars[cursor..]);
+                built.push(kept);
+            }
+            if !held.pictures.is_empty() {
+                plan.held.push((at, held));
+            }
+            out.push((start, end, built.join("\n")));
+        }
+        let laid = plan.held.iter().map(|h| h.1.pictures.len()).sum();
+        emoji::refuse_too_many(laid, asked.max);
+        support.say_missing(&plan.missing);
+        (out, Some(plan))
+    }
+}
+
+/// Where the lines of a cue are reckoned to go, in pixels of the frame: a plan has nothing better,
+/// and a run that could not ask libass falls back on it.
+#[derive(Clone, Copy)]
+struct Place {
+    frame: (f64, f64),
+    margins: (f64, f64),
+    margin: f64,
+    /// The font size, and how an emoji is sized beside it.
+    size: f64,
+    scale: f64,
+    em_share: f64,
+    side: i64,
+    align: u32,
+    lines: usize,
+}
+
+impl Place {
+    fn of(c: &Caption, asked: &EmojiAsked) -> Self {
+        let (w, h) = (c.play_w as f64, c.play_h as f64);
+        let (left, right) = c.margins_x(c.play_w);
+        Place {
+            frame: (w, h),
+            margins: (left as f64, right as f64),
+            margin: c.margin as f64 * h / 288.0,
+            size: 0.0,
+            scale: asked.scale,
+            em_share: asked.em_share,
+            side: 0,
+            align: align(&c.position),
+            lines: 1,
+        }
+    }
+
+    /// The same for one cue, which may have its own size and name its own corner ({\anN}).
+    fn for_cue(self, text: &str, lines: usize, size: i64) -> Self {
+        let size = size as f64 * self.frame.1 / 288.0;
+        Place {
+            align: srt_alignment(text).unwrap_or(self.align),
+            lines,
+            size,
+            side: emoji::side(size, self.scale, self.em_share),
+            ..self
+        }
+    }
+
+    fn row(&self, i: usize, line: &str) -> Row<'_> {
+        let (i, n) = (i as f64, self.lines as f64);
+        let (w, h) = self.frame;
+        let high = self.size * 1.2;
+        let words = strip_markup(line);
+        let width = width_em_with(&words, self.scale) * self.size;
+        let (left, right) = self.margins;
+        Row {
+            place: self,
+            top: match self.align {
+                7..=9 => self.margin + i * high,
+                4..=6 => h / 2.0 - (n * high) / 2.0 + i * high,
+                _ => h - self.margin - (n - i) * high,
+            },
+            left: match self.align {
+                1 | 4 | 7 => left,
+                3 | 6 | 9 => w - right - width,
+                _ => left + (w - left - right - width) / 2.0,
+            },
+            width,
+            backwards: BIDI_SCRIPTS.contains(&detect_script(&words, None)),
+        }
+    }
+}
+
+/// One drawn line: where it starts, how long it is, and whether it runs from right to left.
+struct Row<'a> {
+    place: &'a Place,
+    top: f64,
+    left: f64,
+    width: f64,
+    backwards: bool,
+}
+
+impl Row<'_> {
+    /// Where the picture of the emoji at `chars[at..after]` goes. A tag before it takes no room.
+    fn picture(&self, chars: &[char], at: usize, after: usize) -> (f64, f64) {
+        let p = self.place;
+        let wide = |cs: &[char]| width_em_with(&cs.iter().collect::<String>(), p.scale) * p.size;
+        let before: Vec<char> = strip_markup(&chars[..at].iter().collect::<String>())
+            .chars()
+            .collect();
+        let x = if self.backwards {
+            let with = [&before[..], &chars[at..after]].concat();
+            self.left + self.width - wide(&with)
+        } else {
+            self.left + wide(&before)
+        };
+        (x, self.top + (p.size * 1.2 - p.side as f64) / 2.0)
     }
 }
 
@@ -2103,7 +2390,7 @@ pub fn main() {
         || [&stated["caption"], &stated["styles"]["caption"]]
             .iter()
             .any(|b| b.is_object() && truthy(&b["font"]));
-    let _font_explicit = nonempty("font").is_some() || (has_brand && states_font);
+    let font_explicit = nonempty("font").is_some() || (has_brand && states_font);
     let language = nonempty("language").or_else(|| {
         if has_brand {
             str_of(&brand["lang"], "a brand lang that is not a string").filter(|s| !s.is_empty())
@@ -2487,6 +2774,7 @@ pub fn main() {
         upcoming_color,
         karaoke_scale,
         karaoke_timing: a.str("karaoke_timing").unwrap(),
+        estimated: Default::default(),
         ass: ass_arg.clone(),
         size_explicit,
         fit_floor,
@@ -2681,11 +2969,6 @@ pub fn main() {
             video["fps"].as_f64(),
             truthy(&video["variable_frame_rate_suspected"]),
         );
-        if input.is_some() && !mux {
-            for (_, _, t) in &parsed {
-                refuse_drawn_text(t);
-            }
-        }
         let (laid, _) = c.lay_out(&parsed);
         cues = laid;
         if cues.is_empty() {
@@ -2718,7 +3001,14 @@ pub fn main() {
         };
         info(&format!("wrote {path} ({} cues{tc})", cues.len()));
         if input.is_none() {
-            println!("{path}");
+            // the cues were not drawn on anything
+            emit(
+                &path,
+                vec![
+                    ("caption".into(), Value::Object(c.caption_stats.clone())),
+                    ("unverified".into(), json!([])),
+                ],
+            );
             crate::runner::release_locks();
             std::process::exit(0);
         }
@@ -2738,11 +3028,6 @@ pub fn main() {
         && exists(srt_path.as_deref().unwrap_or(""))
     {
         let parsed = parse_srt(srt_path.as_deref().unwrap());
-        if !mux {
-            for (_, _, t) in &parsed {
-                refuse_drawn_text(t);
-            }
-        }
         let (adjusted, changed) = c.lay_out(&parsed);
         let normalised_only = !changed && !srt_timings_shared_grammar(srt_path.as_deref().unwrap());
         if changed || normalised_only {
@@ -3189,35 +3474,23 @@ pub fn main() {
     } else {
         String::new()
     };
-    refuse_drawn_text(&sample);
-    let tag = language
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase()
-        .replace('_', "-");
-    let tag = tag.split('-').next().unwrap_or("");
-    if (tag == "vi" || tag == "vie") && !pystrip(&sample).is_empty() {
-        not_ported(TOOL, "a Vietnamese --language (the font picked by script)");
-    }
+    let (_, script_face) = script_font_for_text(
+        &sample,
+        &Asked {
+            lang: language.as_deref(),
+            font: Some(&c.font),
+            explicit: font_explicit,
+            bold: c.bold,
+            fonts_dir: c.fonts_dir.as_deref(),
+            ..Default::default()
+        },
+    );
     let font_used = if ass_sample_path.is_some() {
-        json!({"asked": null, "file": null, "family": null, "how": "ass_styles", "fonts_dir": c.fonts_dir, "substituted": null})
-    } else if c.fonts_dir.is_none() {
-        let asked = ass_font_name(&c.font);
-        let weight = if c.bold { ":bold" } else { "" };
-        // on Windows libass looks the family up itself, so no file is known here
-        let found = if crate::os::WINDOWS {
-            None
-        } else {
-            crate::analysis::resolve_font(&format!("{asked}{weight}"))
-        };
-        let choice = match found {
-            None => {
-                json!({"asked": asked, "file": null, "family": asked, "how": "by_name", "substituted": null})
-            }
-            Some((file, family, substituted)) => json!({"asked": asked, "file": file,
-                "family": family, "how": "resolved", "substituted": substituted, "via": crate::os::FONT_VIA}),
-        };
+        let dir = script_face.as_ref().map(|f| crate::runner::dirname(&f.0));
+        json!({"asked": null, "file": null, "family": null, "how": "ass_styles",
+            "fonts_dir": c.fonts_dir.clone().or(dir), "substituted": null})
+    } else if script_face.is_some() || c.fonts_dir.is_none() {
+        let choice = libass_font_choice(&ass_font_name(&c.font), None, &script_face, c.bold);
         record_font_choice(&choice);
         choice
     } else {
@@ -3245,7 +3518,14 @@ pub fn main() {
         json!({"asked": asked, "file": face, "family": asked, "how": "fonts_dir", "fonts_dir": fd, "substituted": substituted})
     };
 
-    // emoji: none in printable ASCII text, so the plan is always "nothing to do"
+    if let Some((file, family)) = script_face {
+        c.font = family;
+        c.fonts_dir
+            .get_or_insert_with(|| crate::runner::dirname(&file));
+    }
+
+    // decided once, on the cues the burn will use: libass cannot place a picture, so the text keeps
+    // a gap for it and the picture is laid over
     let src_cues: Vec<Cue> = if ass_sample_path.is_some() {
         vec![]
     } else if text_arg.is_some() {
@@ -3258,15 +3538,48 @@ pub fn main() {
         vec![]
     };
     let braces = ass_sample_path.is_none() && src_cues.iter().any(|c| hidden_braces(&c.2));
-    let mut force_ass = false;
-    if ass_sample_path.is_none() && c.animate == "none" && !c.karaoke && braces {
+    let (mut emoji_cues, mut emoji_plan) = (None, None);
+    if src_cues.iter().any(|c| has_emoji(&c.2)) {
+        let assets = nonempty("emoji_assets");
+        let asked = EmojiAsked {
+            mode: a.str("emoji").unwrap(),
+            assets: resolve_emoji_assets(assets.as_deref(), has_brand.then_some(&brand)),
+            scale: a.float("emoji_scale").unwrap_or(1.0),
+            max: a.int("emoji_max").unwrap_or(60),
+            em_share: emoji::em_share(font_used["file"].as_str()),
+        };
+        let (cues, plan) = c.plan_emoji(src_cues, &asked);
+        (emoji_cues, emoji_plan) = (Some(cues), plan);
+    }
+    // a gap for a picture and a line without its emoji are both another text than the file's
+    let mut force_ass = emoji_plan
+        .as_ref()
+        .is_some_and(|p| !p.held.is_empty() || p.mode == "none");
+    // any letter of such a script, not the text's main one: a Thai word in a Japanese cue
+    let complex = script_in_text(&sample, |s| SHAPING_SCRIPTS.contains(&s)).is_some();
+    if ass_sample_path.is_none()
+        && !force_ass
+        && c.animate == "none"
+        && !c.karaoke
+        && (braces || complex)
+    {
         force_ass = true;
-        side_notes.push("the cues hold text in braces, which a plain SRT burn does not draw ({...} is an override block to libass), so they were drawn through the generated ASS, braces included".into());
+        side_notes.push(
+            if braces {
+                "the cues hold text in braces, which a plain SRT burn does not draw ({...} is an override block to libass), so they were drawn through the generated ASS, braces included"
+            } else {
+                "the cues are in a script libass shapes only with harfbuzz, which subtitles= does not do, so they were drawn through the generated ASS with shaping=complex"
+            }
+            .into(),
+        );
     }
     let mut generated_ass = false;
     let mut cues_for_ass: Vec<Cue> = vec![];
+    let mut written = Written::default();
     if (c.animate != "none" || c.karaoke || force_ass) && ass_sample_path.is_none() {
-        cues_for_ass = if text_arg.is_some() {
+        cues_for_ass = if let Some(with_gaps) = emoji_cues {
+            with_gaps
+        } else if text_arg.is_some() {
             cues.clone()
         } else if let Some(pc) = &planned_cues {
             pc.clone()
@@ -3284,6 +3597,7 @@ pub fn main() {
         let ass_path = write_ass_flag
             .clone()
             .unwrap_or_else(|| format!("{}.ass", splitext_root(&output)));
+        require_filter("ass", "burning captions"); // before the sidecar is written, not after
         claims.claim(
             &[(ass_path.clone(), "ASS")],
             &side_inputs(&text_arg, &c.ass),
@@ -3291,7 +3605,28 @@ pub fn main() {
         let (w, h) = display_size(&meta["video"]);
         if !dry {
             let video = truthy(&meta["audio"]).then_some(inp.as_str());
-            c.write_ass(&cues_for_ass, &ass_path, w, h, video);
+            // each emoji's gap, by its cue
+            let mut gaps = vec![None; cues_for_ass.len()];
+            for (at, h) in emoji_plan.iter().flat_map(|p| &p.held) {
+                gaps[*at] = Some(h.side);
+            }
+            written = c.write_ass(&cues_for_ass, &gaps, &ass_path, w, h, video);
+        }
+        // a dry run lays no word out: with no word timings at all every cue will be an estimate
+        let guessed = match c.estimated.get() {
+            0 if c.word_timings.as_ref().is_none_or(|w| w.is_empty()) => cues_for_ass.len(),
+            n => n,
+        };
+        if c.karaoke && guessed > 0 {
+            note(format!(
+                "karaoke: the highlight timing of {guessed} of {} cues is an estimate ({}): the transcript has no word timings for them",
+                cues_for_ass.len(),
+                if c.karaoke_timing == "energy" && truthy(&meta["audio"]) {
+                    "shared out by the sound's energy"
+                } else {
+                    "an even share of the cue for each word"
+                }
+            ));
         }
         info(&format!(
             "wrote {ass_path} ({} cues, animate={}, karaoke={})",
@@ -3410,7 +3745,9 @@ pub fn main() {
         "burning captions",
     );
     let mut vf = if let Some(ass) = &c.ass {
-        let mut v = format!("ass=filename={}", escape_filter_path(ass));
+        // asked for by name: libass's own choice leaves a build's marks where they fall
+        let shaping = if complex { ":shaping=complex" } else { "" };
+        let mut v = format!("ass=filename={}{shaping}", escape_filter_path(ass));
         if let Some(fd) = &c.fonts_dir {
             v += &format!(":fontsdir={}", escape_filter_path(fd));
         }
@@ -3420,7 +3757,7 @@ pub fn main() {
         if sp.is_empty() || (!exists(&sp) && !planned_only && !(dry && text_arg.is_some())) {
             die(format!("SRT file {}: {sp}", absent_word(&sp)));
         }
-        let style = [
+        let mut style = vec![
             format!("FontName={}", ass_font_name(&c.font)),
             format!("FontSize={}", c.size),
             format!("PrimaryColour={}", ass_color(&c.color, 0)),
@@ -3433,6 +3770,14 @@ pub fn main() {
             format!("Alignment={}", force_style_align(&c.position)),
             format!("MarginV={}", c.margin),
         ];
+        let read: Vec<String> = burn_cues
+            .iter()
+            .flatten()
+            .map(|c| strip_markup(&c.2))
+            .collect();
+        if ass_base_encoding(read.iter().map(String::as_str)) == -1 {
+            style.push("Encoding=-1".into());
+        }
         let force = style.join(",").replace('\\', "\\\\").replace('\'', "\\'");
         let mut v = format!(
             "subtitles=filename={}:force_style='{force}'",
@@ -3459,12 +3804,50 @@ pub fn main() {
     }
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), inp.clone()]);
-    cmd.extend([
-        "-map".into(),
-        "0:v:0".into(),
-        "-vf".into(),
-        with_cfr(&vf, &meta, None),
-    ]);
+    let mut held: Vec<Held> = vec![];
+    if let Some(p) = &mut emoji_plan {
+        for (at, mut h) in p.held.drain(..) {
+            h.text = written.set.get(at).cloned().unwrap_or_default();
+            held.push(h);
+        }
+    }
+    let layers = emoji::laid(
+        &held,
+        &Script {
+            head: &written.head,
+            frame: (c.play_w, c.play_h),
+            fonts_dir: c.fonts_dir.as_deref(),
+            shaping: complex,
+        },
+    );
+    let (laid, pictures) = emoji::filter_chain(
+        &layers,
+        &Onto {
+            base: "vsub",
+            out: "vout",
+            first_input: 1,
+            to_yuv: &rgb_chain_to_bt709(&meta, "yuva420p"),
+            base_chain: &layer_base_chain(&meta),
+            overlay_opts: &overlay_format(&meta),
+        },
+    );
+    if laid.is_empty() {
+        cmd.extend([
+            "-map".into(),
+            "0:v:0".into(),
+            "-vf".into(),
+            with_cfr(&vf, &meta, None),
+        ]);
+    } else {
+        cmd.extend(pictures.into_iter().flatten());
+        let graph = format!("[0:v]{vf}[vsub];{}", laid.join(";"));
+        cmd.extend([
+            "-filter_complex".into(),
+            cfr_at_input(&graph, &meta, None, "[0:v]", None),
+            "-map".into(),
+            "[vout]".into(),
+        ]);
+    }
     let has_audio = truthy(&meta["audio"]);
     if has_audio {
         cmd.extend(["-map".into(), format!("0:a:{audio_stream}")]);
@@ -3478,7 +3861,8 @@ pub fn main() {
     }
     cmd.push(output.clone());
     let unchanged = !c.caption_stats.get("dropped").is_some_and(truthy)
-        && !c.caption_stats.get("split").is_some_and(truthy);
+        && !c.caption_stats.get("split").is_some_and(truthy)
+        && emoji_plan.as_ref().is_none_or(|p| p.mode != "none");
     c.caption_stats
         .insert("text_unchanged".into(), json!(unchanged));
     if unchanged {
@@ -3498,6 +3882,9 @@ pub fn main() {
         "wrote {output} ({})",
         fmt_secs(result["duration"].as_f64())
     ));
+    if let Some(plan) = &emoji_plan {
+        side_notes.extend(plan.notes(&a.str("emoji").unwrap()));
+    }
     let mut extra: Vec<(String, Value)> = vec![];
     if !side_notes.is_empty() {
         extra.push(("notes".into(), json!(side_notes)));
@@ -3509,6 +3896,19 @@ pub fn main() {
         extra.push((
             "placement".into(),
             measure_placement(&cmd, &meta, &result["video"], &times),
+        ));
+    }
+    if let Some(plan) = emoji_plan {
+        extra.push((
+            "emoji".into(),
+            json!({
+                "mode": plan.mode,
+                "count": plan.count,
+                "clusters": plan.clusters,
+                "assets": plan.assets,
+                "missing": plan.missing,
+                "overlays": layers.len(),
+            }),
         ));
     }
     emit(&output, extra);

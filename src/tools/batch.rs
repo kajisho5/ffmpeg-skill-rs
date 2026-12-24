@@ -95,6 +95,7 @@ struct Batch {
     interrupted: bool,
     refused: bool,
     said_empty: bool,
+    said_left: bool,
 }
 
 type Row = Value;
@@ -967,7 +968,18 @@ impl Batch {
             .filter(|g| !g.is_empty())
             .unwrap_or("*")
             .to_string();
-        let files = scan(folder, &glob, &self.outdir);
+        let (files, left) = scan(folder, &glob, &self.outdir);
+        let named = self.recipe["glob"].as_str().is_some_and(|g| !g.is_empty());
+        if named && !files.is_empty() && !left.is_empty() && !self.said_left {
+            self.said_left = true;
+            note(format!(
+                "{} file(s) that the recipe's glob {} matches were left out, not named as video or sound: {}{}",
+                left.len(),
+                repr(&glob),
+                left[..left.len().min(5)].join(", "),
+                if left.len() > 5 { ", ..." } else { "" }
+            ));
+        }
         if files.is_empty() && !self.said_empty {
             self.said_empty = true;
             note(format!(
@@ -1532,6 +1544,7 @@ pub fn main() {
         interrupted: false,
         refused: false,
         said_empty: false,
+        said_left: false,
     };
     let mut results = b.one_pass(&folder);
     if let Some(every) = watch

@@ -14,6 +14,7 @@ use crate::analysis::{
 };
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_many};
 use crate::color::mix_color_chains_line;
+use crate::decision::source_rate;
 use crate::decision::{
     KEEP_TOP_BAND, X264_PRESETS, aac_args, av_trim, conform_output_t, conform_to_length,
     default_output_ext, fmt_secs, time_arg, truthy, video_args_mixed,
@@ -504,6 +505,14 @@ pub fn main() {
             t += step;
             k += 1;
         }
+        // a clip a little longer than a multiple of N ended on a flash of the next camera: a last shot much
+        // shorter than the others stays on the one before it
+        if let [.., before, last] = cuts.as_mut_slice()
+            && last.1 - last.0 < py_min(min_shot, step / 2.0)
+        {
+            before.1 = last.1;
+            cuts.pop();
+        }
         cuts
     } else {
         die("give --switch or --auto (or --offsets-only)");
@@ -560,6 +569,25 @@ pub fn main() {
         .filter(|h| *h != 0)
         .map(|h| h as i64)
         .unwrap_or(display_size(v0).1);
+    let (w, h) = if w % 2 != 0 || h % 2 != 0 {
+        // every camera is fitted to this frame, which 4:2:0 cannot hold at an odd size
+        let (ew, eh) = ((w - w % 2).max(2), (h - h % 2).max(2));
+        record_fallback(
+            &format!("the frame is {w}x{h}, which 4:2:0 cannot hold: {ew}x{eh}"),
+            "odd_dimensions_scaled_even",
+            vec![(
+                "output",
+                json!(
+                    p.str("output")
+                        .filter(|o| !o.is_empty())
+                        .unwrap_or_else(|| default_output_ext(&inputs[0], "multicam", "mp4"))
+                ),
+            )],
+        );
+        (ew, eh)
+    } else {
+        (w, h)
+    };
     let fps_val = p
         .rate("fps")
         .map(|r| r.value)
@@ -569,7 +597,10 @@ pub fn main() {
     let fps_text = if (fps_val - fps_val.round_ties_even()).abs() < 0.02 {
         round_int(fps_val).to_string()
     } else {
-        g(fps_val)
+        p.rate("fps")
+            .filter(|r| r.value != 0.0)
+            .unwrap_or_else(|| source_rate(&metas[0], 1))
+            .text
     };
     let pixfmt = if truthy(&v0["bt2020_or_hdr"]) {
         "yuv420p10le"
@@ -750,6 +781,15 @@ pub fn main() {
                 .collect::<Vec<Value>>()
         ),
     )];
+    extra.push((
+        "picture_from".into(),
+        json!(
+            rendered
+                .iter()
+                .map(|(_, _, c)| &inputs[*c])
+                .collect::<Vec<_>>()
+        ),
+    ));
     extra.extend(report);
     if energy_mode {
         extra.push(("switch_mode".into(), json!("energy")));

@@ -10,6 +10,7 @@
 
 use crate::analysis::{input_length, refuse_still};
 use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse};
+use crate::decision::cfr_args;
 use crate::decision::{
     X264_PRESETS, aac_args, atempo_chain, av_trim, conform_filter, default_output, delivered_rate,
     fmt_secs, frame_durations, frame_rate, grid_at_or_after, grid_fraction, on_frame,
@@ -19,7 +20,7 @@ use crate::emit::{emit, result_video};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_float, py_str, repr, round_int};
 use crate::runner::{ffmpeg_base, refuse_env, run_ffmpeg, with_mapped_chapters};
-use crate::state::{die, info, py_crash};
+use crate::state::{die, info, note, py_crash};
 use serde_json::json;
 
 const TOOL: &str = "speedramp";
@@ -175,6 +176,13 @@ pub fn main() {
         .unwrap_or_else(|| default_output(&a.input, "ramp"));
 
     let last_runs_to_eof = (last.1 - dur).abs() <= 0.05;
+    if dur - last.1 > 0.05 {
+        note(format!(
+            "the last segment ends at {} s: the last {:.3} s of the clip are not in the output (end it at {dur:.3} to keep them)",
+            g(last.1),
+            dur - last.1
+        ));
+    }
     let v0 = stream_starts(&meta).0;
     let rate = frame_rate(&meta);
     let out_rate = delivered_rate(&meta).filter(|r| *r != 0.0).unwrap_or(rate);
@@ -272,11 +280,7 @@ pub fn main() {
     cmd.extend(["-i".into(), a.input.clone(), "-filter_complex".into(), fc]);
     cmd.extend(maps);
     cmd.extend(video_args(&meta, crf, &preset));
-    let fps = meta["video"]["fps"]
-        .as_f64()
-        .filter(|f| *f != 0.0)
-        .unwrap_or(30.0);
-    cmd.extend(["-fps_mode".into(), "cfr".into(), "-r".into(), g(fps)]);
+    cmd.extend(cfr_args(&meta, None));
     if has_audio {
         cmd.extend(aac_args());
     } else {

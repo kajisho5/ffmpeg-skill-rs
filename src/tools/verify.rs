@@ -38,10 +38,11 @@ const TOOL: &str = "verify";
 const PROBE_ENV: &str = "_FFSKILL_VERIFY_PROBE";
 
 /// _common's MEDIA_EXT less the stills, as a folder walk takes them.
-const MEDIA_EXT: [&str; 25] = [
-    ".3gp", ".aac", ".aif", ".aiff", ".avi", ".caf", ".flac", ".gif", ".m2ts", ".m4a", ".m4v",
-    ".mka", ".mkv", ".mov", ".mp3", ".mp4", ".mts", ".mxf", ".ogg", ".opus", ".ts", ".wav",
-    ".webm", ".wma", ".wmv",
+const MEDIA_EXT: [&str; 37] = [
+    ".3g2", ".3gp", ".aac", ".aif", ".aiff", ".asf", ".avi", ".caf", ".dv", ".f4v", ".flac",
+    ".flv", ".gif", ".m2t", ".m2ts", ".m4a", ".m4v", ".mka", ".mkv", ".mov", ".mp3", ".mp4",
+    ".mpeg", ".mpg", ".mts", ".mxf", ".nut", ".ogg", ".ogv", ".opus", ".ts", ".vob", ".wav",
+    ".webm", ".wma", ".wmv", ".y4m",
 ];
 
 /// The sound codecs the cut tool's port copies into MP4 as cut.py does (checked one by one).

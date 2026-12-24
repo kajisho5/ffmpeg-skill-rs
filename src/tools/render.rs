@@ -10,9 +10,8 @@
 //!
 //! The stages are named as the reference names them (`cut.py`) in every message and record.
 //!
-//! Not ported (refused, exit 2): --hw; a stage in a mode its port refuses (beat snapping, a
-//! character outside printable ASCII in drawn text, an audiogram's title or brand, ...), met by
-//! the dry run a render makes of itself first, before anything is written; a plan of a
+//! Not ported (refused, exit 2): --hw; a stage in a mode its port refuses (beat snapping, ...), met
+//! by the dry run a render makes of itself first, before anything is written; a plan of a
 //! sequence bound to its frame list, or of silence with a pacing cut_plan; a project that is not
 //! UTF-8 or holds what the JSON reader here cannot (NaN, Infinity, a whole number past 64 bits, a
 //! lone surrogate); a frame side past nine digits; a timeline time past 128-bit fractions.
@@ -43,8 +42,8 @@ use crate::runner::{
     refuse_unwritten_output, require_tool, run_quiet, run_tool, run_tool_env, same_file,
 };
 use crate::stage::{
-    STAGE_ENV, absorb_stage, check_not_run, failed_rows, guidance_warns, option_args, py_text,
-    refuse_unported_child, run_check, stderr_records,
+    Extra, STAGE_ENV, absorb_stage, chars, check_not_run, doc_of, dry_run_first, failed_rows,
+    guidance_warns, option_args, py_text, refuse_unported_child, run_check, stderr_records,
 };
 use crate::stagecache::{AUDIT_LOG, Cache, STAGE_ORDER, audit, owned_identity};
 use crate::state::{DieOpts, die, die_with, info, not_ported, record_skip, refuse, st, warn};
@@ -62,8 +61,6 @@ const SRT_TRIM_TOLERANCE: f64 = 0.25;
 const X264_STAGES: [&str; 8] = [
     "cut", "fit", "join", "silence", "caption", "graphics", "overlay", "waveform",
 ];
-
-type Extra = Vec<(String, Value)>;
 
 fn options() -> Vec<Opt> {
     let text = |name: &'static str, dest: &'static str| opt(&[name], dest, Ty::Str, "", Val::None);
@@ -93,10 +90,7 @@ fn options() -> Vec<Opt> {
         pick(
             "--stop-after",
             "stop_after",
-            &[
-                "clips", "join", "silence", "fit", "captions", "graphics", "overlays", "audio",
-                "loudness", "export",
-            ],
+            &STAGE_ORDER[..STAGE_ORDER.len() - 1],
         ),
         text("--template", "template"),
         flag("--list-templates", "list_templates"),
@@ -157,15 +151,6 @@ fn guard_side(path: &str, inputs: &[String], siblings: &[&str]) {
     guard_sidecar(path, &inputs, siblings);
 }
 
-fn doc_of(stdout: &str) -> Value {
-    let t = stdout.trim();
-    serde_json::from_str(if t.is_empty() { "{}" } else { t }).unwrap_or(json!({}))
-}
-
-fn chars(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
-}
-
 // ---- running the stages ------------------------------------------------------------------------
 
 /// What one render remembers between its stages.
@@ -181,6 +166,8 @@ struct Run {
     last: Value,
     /// the project's one picture/sound source, and what each stage said of the start timecode
     source: Option<String>,
+    /// every clip with a picture of its own: a mix of them says whose subtitles it lost
+    clips: Vec<String>,
     timecode: Vec<&'static str>,
     work: Option<String>,
     delivery: Option<String>,
@@ -222,7 +209,18 @@ impl Run {
     }
 
     /// emit(), with source_carry measured against the project's one source.
-    fn emit(&self, output: &str, extra: Extra) {
+    fn emit(&self, output: &str, mut extra: Extra) {
+        if self.source.is_none() && !st().dry_run {
+            let read: Vec<&String> = self
+                .clips
+                .iter()
+                .filter(|p| Path::new(p).is_file())
+                .collect();
+            for p in &read {
+                probe(p, Role::Output);
+            }
+            extra.push(("picture_from".into(), json!(read)));
+        }
         if let Some(src) = &self.source
             && !st().dry_run
             && Path::new(src).is_file()
@@ -1362,55 +1360,6 @@ fn preview_width(current: &str, fit: &Value, first: &str) -> i64 {
     2 * (w as f64 * scale / 2.0).round_ties_even() as i64
 }
 
-/// refuse_missing_components_first(): this same command as a dry run, so a filter or an encoder
-/// the build lacks (or a mode a port refuses) is met before anything is encoded.
-fn dry_run_first() {
-    if st().dry_run {
-        return;
-    }
-    info(
-        "checking every stage's filters and encoders against this ffmpeg build first (a dry run of this command)",
-    );
-    let mut argv: Vec<String> = crate::args::argv();
-    let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    argv.splice(at..at, ["--dry-run".to_string(), "--json".into()]);
-    let (code, stdout, stderr) = run_tool(TOOL, &argv);
-    refuse_unported_child(TOOL, TOOL, code, &stderr);
-    if code == 0 {
-        return;
-    }
-    let doc = doc_of(&stdout);
-    let err = &doc["error"];
-    if err["reason"] != "filter_missing" && err["reason"] != "encoder_missing" {
-        info(&format!(
-            "the dry run did not complete ({}); its stages are checked as they run",
-            if err.is_object() {
-                chars(&py_text(&err["message"]), 200)
-            } else {
-                format!("exit {code}, no document")
-            }
-        ));
-        return;
-    }
-    let mut extra: Extra = vec![];
-    for k in ["stage", "encoder"] {
-        if truthy(&doc[k]) {
-            extra.push((k.into(), doc[k].clone()));
-        }
-    }
-    die_with(
-        err["kind"].as_str().unwrap_or("ffmpeg"),
-        py_text(&err["message"]),
-        DieOpts {
-            hint: err["hint"].as_str().map(str::to_string),
-            reason: err["reason"].as_str().map(str::to_string),
-            details: Some(err["details"].clone()).filter(|d| !d.is_null()),
-            code: Some(doc["exit_code"].as_i64().unwrap_or(1) as i32),
-            extra,
-        },
-    );
-}
-
 // ---- --export-timeline -------------------------------------------------------------------------
 
 fn export_timeline(proj: &Value, rel: &dyn Fn(&Value) -> String, dest: &str, project: &str) {
@@ -1939,7 +1888,9 @@ pub fn main() {
     }
     if let Some(path) = init {
         guard_side(&path, &[], &[]);
-        write_sidecar(&path, &(crate::pretty(&starter()) + "\n"));
+        if !st().dry_run {
+            write_sidecar(&path, &(crate::pretty(&starter()) + "\n"));
+        }
         info(&format!(
             "wrote {path}; edit clips/src and run: ffmpeg-skill render {path}"
         ));
@@ -1964,7 +1915,9 @@ pub fn main() {
         );
         inputs.extend(input_files(&proj, &|p| under(&at, p)));
         guard_side(&path, &inputs, &[]);
-        write_sidecar(&path, &(crate::pretty(&proj) + "\n"));
+        if !st().dry_run {
+            write_sidecar(&path, &(crate::pretty(&proj) + "\n"));
+        }
         info(&format!(
             "wrote {path}; edit it and run: ffmpeg-skill render {path}"
         ));
@@ -2225,7 +2178,7 @@ fn render(
             refuse_copied_container(&mid, &output);
         }
     }
-    dry_run_first();
+    dry_run_first(TOOL, "stage's filters and encoders");
     let dry = st().dry_run;
     let (keep, own_work) = (a.flag("keep"), val(a, "work"));
     let mut created = own_work.as_ref().is_some_and(|w| !Path::new(w).exists());
@@ -2308,6 +2261,12 @@ fn render(
     let mut pics = Pictures::default();
 
     run.source = project_source(proj, rel);
+    if !truthy(&proj["audiogram"]) {
+        run.clips = items(&proj["clips"])
+            .iter()
+            .map(|c| rel(&c["src"]))
+            .collect();
+    }
     run.cache.no_hw = a.flag("no_hw");
     if let Some(dir) = val(a, "cache") {
         let d = path_str(&dir);
@@ -2419,6 +2378,10 @@ fn render(
     done.push("clips".into());
     let mut current = parts[0].clone();
 
+    if stop == Some("clips") {
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
+    }
+
     // ---- audiogram
     let ag = &proj["audiogram"];
     if truthy(ag) {
@@ -2457,16 +2420,8 @@ fn render(
         parts = vec![current.clone()];
         done.push("audiogram".into());
     }
-    let stopped = |run: &Run, current: &str, done: &[String], pics: &Pictures| {
-        let mut extra: Extra = vec![
-            ("stages".into(), json!(done)),
-            ("intermediate_preset".into(), run.preset_used()),
-        ];
-        extra.extend(pics.fields());
-        run.emit(current, extra);
-    };
-    if stop == Some("clips") {
-        return stopped(&run, &current, &done, &pics);
+    if stop == Some("audiogram") {
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
     }
 
     // ---- join
@@ -2549,7 +2504,7 @@ fn render(
         done.push("join".into());
     }
     if stop == Some("join") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
     }
 
     // ---- silence
@@ -2571,7 +2526,7 @@ fn render(
         done.push("silence".into());
     }
     if stop == Some("silence") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, unfit_path(), vec![]);
     }
 
     // ---- fit (duration and/or frame): the fit object wins, the frame's value only where it has none
@@ -2727,7 +2682,7 @@ fn render(
         done.push("fit".into());
     }
     if stop == Some("fit") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- captions
@@ -2748,7 +2703,7 @@ fn render(
         done.push("captions".into());
     }
     if stop == Some("captions") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- graphics, overlays
@@ -2771,7 +2726,7 @@ fn render(
             }
         }
         if stop == Some(stage) {
-            return stopped(&run, &current, &done, &pics);
+            return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
         }
     }
 
@@ -2847,7 +2802,7 @@ fn render(
         done.push("audio".into());
     }
     if stop == Some("audio") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- loudness
@@ -2864,7 +2819,7 @@ fn render(
         done.push("loudness".into());
     }
     if stop == Some("loudness") {
-        return stopped(&run, &current, &done, &pics);
+        return run.stopped(&current, &done, &pics, caption_report, render_path, vec![]);
     }
 
     // ---- export
@@ -2944,16 +2899,11 @@ fn render(
     }
     let caption_srt = json!(run.deliver_caption_srt(caption_srt, captioned, &output));
     if stop == Some("export") {
-        let mut extra: Extra = vec![
-            ("stages".into(), json!(done)),
+        let more = vec![
             ("check".into(), Value::Null),
-            ("cache".into(), run.cache.report()),
-            ("intermediate_preset".into(), run.preset_used()),
             ("caption_srt".into(), caption_srt),
         ];
-        extra.extend(render_path);
-        extra.extend(pics.fields());
-        return run.emit(&output, extra);
+        return run.stopped(&output, &done, &pics, caption_report, render_path, more);
     }
 
     // ---- chapters
@@ -3159,7 +3109,38 @@ fn render(
     run.emit(&output, extra);
 }
 
+/// The render_path of a run that stops before the fit stage decides it.
+fn unfit_path() -> Extra {
+    vec![
+        ("render_path".into(), json!("staged")),
+        ("render_path_reason".into(), json!("stop_after")),
+    ]
+}
+
 impl Run {
+    /// --stop-after: the result so far, with what a full run reports of it.
+    fn stopped(
+        &self,
+        current: &str,
+        done: &[String],
+        pics: &Pictures,
+        caption: Value,
+        render_path: Extra,
+        more: Extra,
+    ) {
+        let mut extra: Extra = vec![
+            ("stages".into(), json!(done)),
+            ("snap".into(), Value::Null),
+            ("cache".into(), self.cache.report()),
+            ("caption".into(), caption),
+            ("intermediate_preset".into(), self.preset_used()),
+        ];
+        extra.extend(more);
+        extra.extend(render_path);
+        extra.extend(pics.fields());
+        self.emit(current, extra);
+    }
+
     /// A check that was stopped, not failed: the run ends with its own kind and exit code, and says
     /// the delivery it had written is kept (#415).
     fn check_stopped(&self, err: &Value, doc: &Value, what: &str, output: &str, done: &[String]) {

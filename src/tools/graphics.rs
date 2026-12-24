@@ -5,14 +5,13 @@
 //! its window. The placement of what was drawn is measured from the run's own graph.
 //! tests/compare.py runs both on the same inputs.
 //!
-//! The libass route (--text-render ass, and the second pass an auto run makes for multi-line text
-//! on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box at each line break) writes the same
-//! layout as an ASS file drawn by the ass filter.
+//! The libass route (--text-render ass, a script whose marks need harfbuzz, emoji, and the second
+//! pass an auto run makes for multi-line text on FFmpeg 8.0/8.0.1/8.1.0, whose drawtext draws a box
+//! at each line break) writes the same layout as an ASS file drawn by the ass filter; an emoji with
+//! a picture in --emoji-assets leaves a gap there, and the picture is laid over it.
 //!
-//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, template text with a character
-//! outside printable ASCII (its script's font, advance table and emoji handling are not ported),
-//! a Vietnamese --lang without a font file (the font picked by script), and the environment
-//! variables listed in runner::refuse_env.
+//! Not ported yet (refused, exit 2): --plan, --hw, --keep-alpha, and the environment variables
+//! listed in runner::refuse_env.
 
 use crate::analysis::{
     display_size, guard_sidecar, input_length, square_pixels, square_pixels_note,
@@ -21,13 +20,20 @@ use crate::args::{
     Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_opts, refuse_unread,
 };
 use crate::brand::{brand_caption_style, color_hex, load_brand, py_int};
-use crate::captions::{ass_color, ass_escape, splitext_root};
+use crate::captions::{
+    EMOJI_SENTINEL, ass_base_encoding, ass_color, ass_escape, emoji_placeholder, splitext_root,
+};
+use crate::chars::{char_script, detect_script, emoji_clusters, script_in_text};
 use crate::color::{drawn_chain_full, draws_chroma, rgb_chain_to_bt709};
+use crate::cuetimes::ws;
+use crate::decision::source_rate;
 use crate::decision::{
     X264_PRESETS, cfr_args, cfr_at_input, default_output, escape_filter_path, fmt_secs,
     overlay_format, time_arg, truthy, video_args, windowed_overlay_x, with_cfr,
 };
 use crate::emit::emit;
+use crate::emoji::{self, Held, Onto, Pictures, Script, Support};
+use crate::fonts::{Asked, language_name, script_font_for_text};
 use crate::layers::{
     alpha_report, kept_audio_args, layer_base_chain, measure_placement, safe_margins_px,
     source_alpha, window_expr_checked,
@@ -41,10 +47,10 @@ use crate::runner::{
 };
 use crate::state::{DieOpts, die, die_hint, die_with, info, not_ported, note, warn};
 use crate::text::{
-    SAFE_WIDTH_FRACTION, drawtext_draws_newline_glyph, drawtext_fontfile, font_choice, is_blank,
-    is_printable_ascii, lang_is_vietnamese, libass_font_choice, pending_multiline,
-    record_font_choice, refuse_bad_lang, require_font_file, resolve_emoji_assets, width_em,
-    wrap_text,
+    BIDI_SCRIPTS, EMOJI_ASSET_HINT, SAFE_WIDTH_FRACTION, drawtext_draws_newline_glyph,
+    drawtext_fontfile, font_choice, is_blank, libass_font_choice, needs_shaping, pending_multiline,
+    record_font_choice, refuse_bad_lang, require_font_file, resolve_emoji_assets, shaping_refusal,
+    width_em, width_em_with, wrap_text,
 };
 use serde_json::{Value, json};
 
@@ -248,6 +254,10 @@ struct El {
     boxed: bool,
     box_color: Option<String>,
     box_alpha: u32,
+    /// How large an emoji's picture is, and with it the gap its text keeps.
+    box_px: i64,
+    /// Where the line is at each moment, for one that slides.
+    x_expr: Option<String>,
 }
 
 /// The ASS numpad alignment of a corner chip: 7/9 at the top, 1/3 at the bottom.
@@ -278,9 +288,9 @@ fn ass_field(name: &str) -> String {
     if out.is_empty() { "Sans".into() } else { out }
 }
 
-/// _ass_overlay.text_overlay_ass(elements, play_w, play_h, path): the ASS document (written
-/// UTF-8 with a BOM by the caller).
-fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> String {
+/// _ass_overlay.text_overlay_ass(elements, play_w, play_h, path): the ASS document, its head and
+/// its events (written UTF-8 with a BOM by the caller).
+fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> (Vec<String>, Vec<String>) {
     let mut header: Vec<String> = [
         "[Script Info]".to_string(),
         "ScriptType: v4.00+".into(),
@@ -304,15 +314,21 @@ fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> String {
             el.box_alpha,
         );
         header.push(format!(
-            "Style: {name},{},{},{colour},{colour},{outline_colour},{back},{},0,0,0,100,100,0,0,{},{:.1},{:.1},{},0,0,0,1",
+            "Style: {name},{},{},{colour},{colour},{outline_colour},{back},{},0,0,0,100,100,0,0,{},{:.1},{:.1},{},0,0,0,{}",
             ass_field(el.font.as_deref().filter(|f| !f.is_empty()).unwrap_or("Sans")),
             el.size.round_ties_even() as i64,
             if el.bold { -1 } else { 0 },
             if el.boxed { 3 } else { 1 },
             el.outline,
             0.0,
-            el.align
+            el.align,
+            ass_base_encoding([el.text.as_str()])
         ));
+        let gap = if el.box_px != 0 {
+            el.box_px as f64
+        } else {
+            el.size
+        };
         let mut tags = format!("\\an{}", el.align);
         match el.move_ {
             Some([x1, y1, x2, y2, t1, t2]) => tags.push_str(&format!(
@@ -332,17 +348,18 @@ fn text_overlay_ass(elements: &[El], play_w: i64, play_h: i64) -> String {
             "Dialogue: 0,{},{},{name},,0,0,0,,{{{tags}}}{}",
             ass_time(el.start),
             ass_time(el.end),
-            ass_escape(&el.text)
+            ass_escape(&el.text).replace(
+                EMOJI_SENTINEL,
+                &emoji_placeholder(gap, el.box_alpha, el.boxed)
+            )
         ));
     }
-    let mut lines = header;
-    lines.extend([
+    header.extend([
         String::new(),
         "[Events]".into(),
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text".into(),
     ]);
-    lines.extend(events);
-    lines.join("\n") + "\n"
+    (header, events)
 }
 
 /// fonts.font_family_of_file(path): the family name fc-scan reads from the file, else its stem.
@@ -384,6 +401,183 @@ pub fn main() {
 /// main(force_route): `force_ass` is the second pass of an auto run whose drawtext labels came
 /// out multi-line on a build that draws a box at every line break (see the check after the
 /// templates): everything is laid out again, for libass.
+/// The emoji of one run: how they are drawn, and what became of them.
+struct Emoji {
+    mode: Option<&'static str>,
+    support: Option<Support>,
+    count: usize,
+    all: Vec<String>,
+    seen: Vec<String>,
+    missing: Vec<String>,
+    /// Why they were left out, where nobody asked for that.
+    left_out: Option<&'static str>,
+}
+
+impl Emoji {
+    fn new(clusters: &[Vec<char>]) -> Self {
+        let mut all: Vec<String> = clusters.iter().map(|c| emoji::codepoint_name(c)).collect();
+        all.sort();
+        all.dedup();
+        Emoji {
+            mode: None,
+            support: None,
+            count: clusters.len(),
+            all,
+            seen: vec![],
+            missing: vec![],
+            left_out: None,
+        }
+    }
+
+    /// The way asked for, refused where this machine cannot do it.
+    fn ask(&mut self, asked: &str, support: Support) {
+        self.mode = Some(emoji::choose(
+            asked,
+            &support,
+            "so they would come out as empty boxes -- pass --emoji-assets DIR for colour, or --emoji none",
+        ));
+        self.support = Some(support);
+    }
+
+    /// drawtext loads one font and has no other to fall back on, so a run that may choose draws the
+    /// emoji through libass; one that may not leaves them out. True: libass draws the text.
+    fn settle(&mut self, asked: &str, ass: bool, free: bool) -> bool {
+        let support = self.support.clone().expect("asked before");
+        let mut ass = ass;
+        let in_colour = asked == "mono" && support.libass_color == Some(true);
+        if in_colour {
+            self.mode = Some("color");
+        }
+        if matches!(self.mode, Some("mono" | "color")) && !ass {
+            if free {
+                ass = true;
+            } else {
+                self.mode = Some("none");
+                self.left_out = Some(
+                    "--text-render drawtext has no font fallback chain, so each would be an empty box (--text-render auto draws them through libass)",
+                );
+            }
+        } else if self.mode == Some("none") && asked == "auto" {
+            self.left_out = Some(support.why_none());
+        }
+        if in_colour && self.mode == Some("color") {
+            support.say_in_colour();
+        }
+        if self.mode == Some("mono") {
+            support.say_monochrome();
+        }
+        ass
+    }
+
+    /// The emoji the result names: the ones laid over, or all there are.
+    fn names(&self, ass: bool) -> Vec<String> {
+        let mut names = if ass && !self.seen.is_empty() {
+            self.seen.clone()
+        } else {
+            self.all.clone()
+        };
+        names.sort();
+        names
+    }
+}
+
+/// Take the emoji that have a picture out of a text, a gap in place of each. `name`: the text's
+/// style. None where it has none.
+fn hold_emoji(
+    el: &mut El,
+    name: String,
+    drawn: &mut Emoji,
+    pictures: &mut Pictures,
+    asked: (f64, f64),
+    window: (f64, f64),
+) -> Option<Held> {
+    let (scale_em, em_share) = asked;
+    let lines: Vec<String> = el.text.split('\n').map(String::from).collect();
+    let line_h = el.size * 1.2;
+    let block = lines.len() as f64 * line_h;
+    let top = match el.align {
+        7..=9 => el.y,
+        4..=6 => el.y - block / 2.0,
+        _ => el.y - block,
+    };
+    let sliding = el.x_expr.as_ref();
+    let (start, end) = if sliding.is_some() {
+        window
+    } else {
+        (el.start, el.end)
+    };
+    let (fade_in, fade_out) = el.fade.unwrap_or((0, 0));
+    let mut held = Held {
+        text: String::new(),
+        style: name,
+        pictures: vec![],
+        reckoned: vec![],
+        side: el.box_px,
+        em: el.size * em_share,
+        start,
+        end,
+        fades: (fade_in as f64 / 1000.0, fade_out as f64 / 1000.0),
+        slides: sliding.map(|x| (x.clone(), el.x)),
+        rises: None,
+    };
+    let mut rebuilt: Vec<String> = vec![];
+    for (k, line) in lines.iter().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let line_w = width_em_with(line, scale_em) * el.size;
+        let left = match el.align {
+            1 | 4 | 7 => el.x,
+            2 | 5 | 8 => el.x - line_w / 2.0,
+            _ => el.x - line_w,
+        };
+        let y = top + k as f64 * line_h + (line_h - el.box_px as f64) / 2.0;
+        let backwards = BIDI_SCRIPTS.contains(&detect_script(line, None));
+        let (mut built, mut cursor) = (String::new(), 0);
+        for (at, cluster) in emoji_clusters(&chars) {
+            let after = at + cluster.len();
+            let name = emoji::codepoint_name(&cluster);
+            if !drawn.seen.contains(&name) {
+                drawn.seen.push(name.clone());
+            }
+            let Some(file) = pictures.of(&cluster, el.box_px) else {
+                if !drawn.missing.contains(&name) {
+                    drawn.missing.push(name);
+                }
+                built.extend(&chars[cursor..after]);
+                cursor = after;
+                continue;
+            };
+            let upto = |n: usize| {
+                width_em_with(&chars[..n].iter().collect::<String>(), scale_em) * el.size
+            };
+            let before = if backwards {
+                line_w - upto(after)
+            } else {
+                upto(at)
+            };
+            held.pictures.push(file);
+            held.reckoned.push((left + before, y));
+            built.extend(&chars[cursor..at]);
+            built.push(EMOJI_SENTINEL);
+            cursor = after;
+        }
+        built.extend(&chars[cursor..]);
+        rebuilt.push(built);
+    }
+    if held.pictures.is_empty() {
+        return None;
+    }
+    el.text = rebuilt.join("\n");
+    // where the line comes to rest
+    held.text = format!(
+        "{{\\an{}\\pos({:.0},{:.0})}}{}",
+        el.align,
+        el.x,
+        el.y,
+        ass_escape(&el.text)
+    );
+    Some(held)
+}
+
 fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     let crf = a.int("crf").unwrap_or(18) as i64;
     let preset = a.str("preset").unwrap();
@@ -437,17 +631,6 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     let mut text_arg = field("text");
     let mut top = field("top");
     let mut bottom = field("bottom");
-    for t in [&name, &title, &subtitle, &text_arg, &top, &bottom]
-        .into_iter()
-        .flatten()
-    {
-        if !is_printable_ascii(t) {
-            not_ported(
-                TOOL,
-                "template text with a character outside printable ASCII (its script's font, advance table and emoji handling)",
-            );
-        }
-    }
 
     let mut platform = resolve(a.str("platform").as_deref());
     if let Some(p) = platform.clone()
@@ -534,9 +717,17 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             .join(" ")
     };
     let joined = all_text(&name, &title, &subtitle, &text_arg, &top, &bottom);
-    if lang_is_vietnamese(lang.as_deref()) && !is_blank(&joined) && font_file.is_none() {
-        not_ported(TOOL, "a Vietnamese --lang (the font picked by script)");
-    }
+    // a font that covers the text, before drawtext draws boxes instead of glyphs
+    let (script, script_face) = script_font_for_text(
+        &joined,
+        &Asked {
+            lang: lang.as_deref(),
+            font: font.as_deref(),
+            explicit: font.is_some(),
+            file: font_file.as_deref(),
+            ..Default::default()
+        },
+    );
     // font_opts(): the caller's file, the asked family resolved to a file, or the family by name
     let asked = match &font {
         Some(f) => f.clone(),
@@ -545,7 +736,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             _ => not_ported(TOOL, "a brand font that is null"),
         },
     };
-    let font_used = font_choice(&asked, font_file.as_deref());
+    let font_used = font_choice(&asked, font_file.as_deref(), &script_face);
     let fo = match font_used["file"].as_str() {
         Some(f) => drawtext_fontfile(f),
         None => format!("font='{}'", escape_drawtext(&asked)),
@@ -596,7 +787,6 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         ));
     }
     let _ = margin;
-    let fps = v["fps"].as_f64().filter(|f| *f != 0.0);
     let fps_arg = v["fps"].as_f64();
     let start_s = a.str("start").filter(|s| !s.is_empty());
     let end_s = a.str("end").filter(|s| !s.is_empty());
@@ -634,7 +824,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         window_expr_checked(Some(s), Some(e), &meta, false)
     );
     let base = w.min(h) as f64 * scale;
-    let rate = g(fps.unwrap_or(30.0));
+    let rate = source_rate(&meta, 1).text;
     let mut filters: Vec<String> = vec![];
     let mut boxes: Vec<Boxed> = vec![];
     let mut layers: Vec<(String, String)> = vec![];
@@ -688,21 +878,73 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         (fade_s * 1000.0).round_ties_even() as i64,
     );
 
-    // which renderer draws the text: libass when asked for, or for the second pass of an auto
-    // run whose drawtext labels came out multi-line on FFmpeg 8.0-8.0.1/8.1.0 (printable ASCII
-    // needs no shaping and has no emoji, the other two reasons)
+    // which renderer draws the text: libass when asked for, for a script whose marks drawtext
+    // cannot put in place, for emoji, and for the second pass of an auto run whose drawtext labels
+    // came out multi-line on FFmpeg 8.0-8.0.1/8.1.0
+    let shaping = script_in_text(&joined, needs_shaping);
     let emoji_assets_flag = a.str("emoji_assets");
-    let _emoji_assets = resolve_emoji_assets(
+    let emoji_assets = resolve_emoji_assets(
         emoji_assets_flag.as_deref().filter(|f| !f.is_empty()),
         if has_brand { Some(&brand) } else { None },
     );
-    let route = if text_render == "ass" || force_ass {
-        "ass"
-    } else {
-        "drawtext"
-    };
-    let ass = route == "ass";
     let explicit_font = font_file_arg.clone().or(brand_font_file.clone());
+    let dir_of = |f: &str| crate::runner::dirname(&crate::runner::abspath(f));
+    let letters: Vec<char> = joined.chars().collect();
+    let clusters: Vec<Vec<char>> = emoji_clusters(&letters).into_iter().map(|c| c.1).collect();
+    let mut drawn = Emoji::new(&clusters);
+    let asked_emoji = a.str("emoji").unwrap();
+    if !clusters.is_empty() {
+        let fonts = explicit_font.as_deref().map(dir_of);
+        let support = emoji::support(emoji_assets.as_deref(), fonts.as_deref());
+        drawn.ask(&asked_emoji, support);
+    }
+    if text_render == "drawtext"
+        && let Some(script) = shaping
+    {
+        die_with(
+            "input",
+            format!(
+                "{} text {}: drop --text-render drawtext to render it through libass, or draw it with ffmpeg-skill caption",
+                language_name(script),
+                shaping_refusal(script)
+            ),
+            DieOpts::default(),
+        );
+    }
+    let through_libass = shaping.is_some() || drawn.mode == Some("png");
+    let mut ass = text_render == "ass" || force_ass || (text_render == "auto" && through_libass);
+    if !clusters.is_empty() {
+        ass = drawn.settle(&asked_emoji, ass, text_render == "auto");
+        if drawn.mode == Some("none") {
+            let words = letters.iter().filter(|c| char_script(**c) != "emoji");
+            if words.collect::<String>().chars().all(ws) {
+                die_with(
+                    "input",
+                    format!(
+                        "the template's text is nothing but emoji and this machine can draw none of them (no glyph, no --emoji-assets DIR): that frame would be blank, which is not a delivery -- {EMOJI_ASSET_HINT}"
+                    ),
+                    DieOpts::default(),
+                );
+            }
+            for t in [
+                &mut name,
+                &mut title,
+                &mut subtitle,
+                &mut text_arg,
+                &mut top,
+                &mut bottom,
+            ] {
+                *t = t
+                    .take()
+                    .map(|t| emoji::words_only(&t))
+                    .filter(|t| !t.is_empty());
+            }
+            if let Some(support) = &drawn.support {
+                support.say_left_out(drawn.count, drawn.left_out);
+            }
+        }
+    }
+    let route = if ass { "ass" } else { "drawtext" };
     // ass_font_family(): what libass is asked for by name
     let ass_font: Option<String> = if !ass {
         None
@@ -710,6 +952,8 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         font_family_of_file(ex)
             .or(font.clone())
             .or(brand["font"].as_str().map(str::to_string))
+    } else if let Some((_, family)) = &script_face {
+        Some(family.clone())
     } else {
         Some(asked.clone())
     };
@@ -875,6 +1119,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
                         y: ty as f64,
                         outline: 1.0f64.max(fs as f64 / 16.0),
                         outline_color: "000000".into(),
+                        x_expr: Some(tx.clone()),
                         ..Default::default()
                     };
                     let (xr, xo, tyf) = (x_rest as f64, x_off as f64, ty as f64);
@@ -1346,19 +1591,35 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
     refuse_output_is_input(&output, &guarded, "the result would replace the source");
     let ass_fonts_dir = explicit_font
         .as_deref()
-        .map(|f| crate::runner::dirname(&crate::runner::abspath(f)));
+        .or(script_face.as_ref().map(|f| f.0.as_str()))
+        .map(dir_of);
     let mut ass_path: Option<String> = None;
+    let mut held: Vec<Held> = vec![];
+    let mut head: Vec<String> = vec![];
     if ass {
-        // no emoji in printable ASCII: no overlay is built, which a negative --emoji-max refuses
-        let max = a.int("emoji_max").unwrap_or(60);
-        if 0 > max {
-            die_with(
-                "input",
-                format!(
-                    "0 emoji overlays would be built for this job (limit {max}, --emoji-max raises it); ffmpeg's filter graph and the per-frame cost both grow linearly -- split the job, or use --emoji none"
-                ),
-                DieOpts::default(),
-            );
+        let scale_em = a.float("emoji_scale").unwrap_or(1.0);
+        let share = emoji::em_share(font_used["file"].as_str());
+        let mut pictures = Pictures::new(emoji_assets.as_deref());
+        for (i, el) in elements.iter_mut().enumerate() {
+            el.box_px = emoji::side(el.size, scale_em, share);
+            if drawn.mode == Some("png") {
+                let found = hold_emoji(
+                    el,
+                    format!("E{i}"),
+                    &mut drawn,
+                    &mut pictures,
+                    (scale_em, share),
+                    (s, e),
+                );
+                // a line that slides is three elements on one path, and its pictures are laid once
+                let again = |h: &Held| h.slides.is_some() && held.iter().any(|o| o.text == h.text);
+                held.extend(found.filter(|h| !again(h)));
+            }
+        }
+        let count = held.iter().map(|h| h.pictures.len()).sum();
+        emoji::refuse_too_many(count, a.int("emoji_max").unwrap_or(60));
+        if let Some(support) = &drawn.support {
+            support.say_missing(&drawn.missing);
         }
         let path = a
             .str("write_ass")
@@ -1381,8 +1642,10 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
                 elements.len()
             ));
         } else {
-            let body = text_overlay_ass(&elements, w, h);
-            crate::analysis::write_sidecar(&path, &format!("\u{feff}{body}"));
+            let (top, events) = text_overlay_ass(&elements, w, h);
+            let body = [&top[..], &events].concat().join("\n");
+            crate::analysis::write_sidecar(&path, &format!("\u{feff}{body}\n"));
+            head = top;
             info(&format!(
                 "wrote {path} ({} text elements, rendered through libass)",
                 elements.len()
@@ -1489,8 +1752,18 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             .collect();
     }
 
+    let layers = emoji::laid(
+        &held,
+        &Script {
+            head: &head,
+            frame: (w, h),
+            fonts_dir: ass_fonts_dir.as_deref(),
+            shaping: false,
+        },
+    );
     let mut cmd = ffmpeg_base();
     cmd.extend(["-i".into(), input.clone()]);
+    let mut last = "vtxt";
     if let Some(path) = &ass_path {
         let mut chains: Vec<String> = if fc.is_empty() {
             vec![format!(
@@ -1526,11 +1799,27 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
             !base_label.is_empty(),
         );
         chains.push(format!("[vout]{vf}[vtxt]"));
+        let (laid, inputs) = emoji::filter_chain(
+            &layers,
+            &Onto {
+                base: "vtxt",
+                out: "vfinal",
+                first_input: 1,
+                to_yuv: &rgb_chain_to_bt709(&meta, "yuva420p"),
+                base_chain: &layer_base_chain(&meta),
+                overlay_opts: &of,
+            },
+        );
+        cmd.extend(inputs.into_iter().flatten());
+        if !laid.is_empty() {
+            chains.extend(laid);
+            last = "vfinal";
+        }
         cmd.extend([
             "-filter_complex".into(),
             cfr_at_input(&chains.join(";"), &meta, None, "[0:v]", None),
             "-map".into(),
-            "[vtxt]".into(),
+            format!("[{last}]"),
             "-map".into(),
             format!("0:a:{audio_stream}?"),
         ]);
@@ -1572,7 +1861,7 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         fmt_secs(r["duration"].as_f64())
     ));
     let font_used = if ass {
-        libass_font_choice(&asked, font_file.as_deref())
+        libass_font_choice(&asked, font_file.as_deref(), &script_face, false)
     } else {
         font_used
     };
@@ -1581,11 +1870,24 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         ("template".into(), json!(template)),
         ("dropped_non_av_streams".into(), json!(dropped)),
         ("text_renderer".into(), json!(route)),
-        ("script".into(), json!("latin")),
+        ("script".into(), json!(script)),
         ("font_used".into(), font_used),
     ];
     if let Some(p) = &ass_path {
         extra.push(("ass".into(), json!(p)));
+    }
+    if let Some(mode) = drawn.mode {
+        extra.push((
+            "emoji".into(),
+            json!({
+                "mode": mode,
+                "count": clusters.len(),
+                "clusters": drawn.names(ass),
+                "assets": emoji_assets,
+                "missing": drawn.missing,
+                "overlays": layers.len(),
+            }),
+        ));
     }
     if !sliced.is_empty() {
         extra.push(("broken_inside_word".into(), json!(sliced.len())));

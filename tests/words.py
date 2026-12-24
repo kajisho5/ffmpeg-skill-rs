@@ -9,11 +9,15 @@ TOOLS = ("audio background batch broll caption check color crop cropdetect cut d
 _TOOL = "(?:" + "|".join(sorted(TOOLS, key=len, reverse=True)) + ")"
 _RULES = [(re.compile(a), b) for a, b in (
     (r"(?:python3 )?scripts/_contract\.py doctor", "ffmpeg-skill doctor"),
+    # the corrected line a usage error offers (`try:`) starts with the program, not a path to a script
+    (rf"\bpython3 \S*scripts/({_TOOL})\.py\b", r"ffmpeg-skill \1"),
     (rf"^({_TOOL})\.py$", r"\1"),
     (r'\["script\.py", args', '["tool", args'),
     (r"names a script that isn't one of this skill's own tools: (.*) \(must be a bare filename like 'silence\.py', found in scripts/\)",
      r"names no tool of ffmpeg-skill: \1 (a tool's name, like 'silence')"),
     (rf"(step \d+ \({_TOOL})\.py\)", r"\1)"),
+    # 5.0 draws emoji in colour without a folder of pictures
+    (r"\bcaption\.py/graphics\.py composite colour PNGs with --emoji-assets", "ffmpeg-skill edit --text, caption and graphics draw them in colour"),
     # two tools at once
     (rf"\b({_TOOL})\.py/({_TOOL})\.py\b", r"ffmpeg-skill \1 or \2"),
     (rf"→ ({_TOOL})\.py\b", r"→ \1"),

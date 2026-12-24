@@ -245,29 +245,6 @@ pub fn drawtext_clean(text: &str) -> String {
     }
 }
 
-/// wrap.text_width_em(text) for printable ASCII (DejaVu Sans's advances, LATIN_EM); None for any
-/// other character (the per-script and emoji tables are not ported).
-pub fn text_width_em_ascii(text: &str) -> Option<f64> {
-    const LATIN_EM: [f64; 95] = [
-        0.32, 0.41, 0.46, 0.84, 0.64, 0.96, 0.78, 0.28, 0.4, 0.4, 0.5, 0.84, 0.32, 0.37, 0.32,
-        0.34, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.34, 0.34, 0.84, 0.84,
-        0.84, 0.54, 1.0, 0.69, 0.69, 0.7, 0.78, 0.64, 0.58, 0.78, 0.76, 0.3, 0.3, 0.66, 0.56, 0.87,
-        0.75, 0.79, 0.61, 0.79, 0.7, 0.64, 0.62, 0.74, 0.69, 0.99, 0.69, 0.62, 0.69, 0.4, 0.34,
-        0.4, 0.84, 0.5, 0.5, 0.62, 0.64, 0.55, 0.64, 0.62, 0.36, 0.64, 0.64, 0.28, 0.28, 0.58,
-        0.28, 0.98, 0.64, 0.62, 0.64, 0.64, 0.42, 0.53, 0.4, 0.64, 0.6, 0.82, 0.6, 0.6, 0.53, 0.64,
-        0.34, 0.64, 0.84,
-    ];
-    let mut total = 0.0;
-    for c in text.chars() {
-        let u = c as u32;
-        if !(0x20..0x7f).contains(&u) {
-            return None;
-        }
-        total += LATIN_EM[(u - 0x20) as usize];
-    }
-    Some(total)
-}
-
 /// divmod(x, y) of two floats as Python computes it: the remainder takes the divisor's sign.
 pub fn py_divmod(x: f64, y: f64) -> (f64, f64) {
     let mut m = x % y;
