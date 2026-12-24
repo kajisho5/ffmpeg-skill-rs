@@ -126,6 +126,12 @@ of a second. Past five minutes only key pictures are read: ten minutes of 1920x1
 how close to it a pixel has to be are read from the picture's edges; white and grey always stay. A file without such a
 screen is refused. `--text-color` colours the captions too; before, it said nothing and left them white.
 
+## Two people, and faces that are none
+
+- With two people of whom only one fits into the frame, `make short` and `edit` say so; `make short --who left` (or
+  `edit --focus left`) chooses.
+- One sighting of a face in a whole shot, a lamp or a wet road, no longer decides where the frame stands.
+
 ## What was reported, tried again
 
 `tests/issues.py` makes the situation of every open issue and pull request of ffmpeg-skill again and tries it with 5.0: 16

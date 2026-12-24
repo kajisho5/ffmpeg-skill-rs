@@ -94,6 +94,14 @@ fn options() -> Vec<Opt> {
             "part",
             "with --sentences: only a part of the list, 2/4 is the second of four. The numbers stay the same, so several agents can read a long talk at the same time and name the best of their part",
         ),
+        Opt {
+            choices: Some(vec!["left", "right"]),
+            ..text(
+                "--who",
+                "who",
+                "of several people, the one the frame stays on: the one furthest left or right",
+            )
+        },
         flag("--keep-pauses", "keep_pauses", "leave the pauses in"),
         flag(
             "--keep-ums",
@@ -481,6 +489,14 @@ pub fn main() {
         );
     }
     let seen = seen.unwrap_or_else(|| facts::seen(&src, &kept, &cache));
+    if let Some(side) = text("who") {
+        // whoever is furthest to that side, in every shot
+        let x = if side == "left" { 0.0 } else { 1.0 };
+        e.follow = std::iter::once(0.0)
+            .chain(seen.cuts.iter().copied())
+            .map(|t| (t, x))
+            .collect();
+    }
     let mut letters = Letters::new(&h.language, &[]);
     let plan = plan::plan(&src, &h, &seen, &e, &mut letters).unwrap_or_else(|x| die(x));
     clock.lap("plan");
@@ -704,6 +720,16 @@ fn not_done(
     }
     if src.sound && made.level.is_none() {
         say("loudness", "the sound is too quiet to measure", None);
+    }
+    // where somebody was chosen by hand, that is known
+    if let Some(side) = plan.window.path.left_out().filter(|_| e.follow.is_empty()) {
+        say(
+            "second person",
+            &format!("whoever is on the {side} is not in the frame"),
+            Some(&format!(
+                "--who {side}, or ffmpeg-skill edit with --bars for both"
+            )),
+        );
     }
     if plan.window.path.with_face == 0 && plan.window.part < 0.9999 {
         say(

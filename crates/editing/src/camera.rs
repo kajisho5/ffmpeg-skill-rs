@@ -34,6 +34,21 @@ pub struct Path {
     pub looked: usize,
     pub with_face: usize,
     pub in_frame: usize,
+    /// In how many somebody else, about as near to the camera, is left of the frame and right of it.
+    pub beside: (usize, usize),
+}
+
+impl Path {
+    /// The side on which somebody else is most of the time, whom nobody sees.
+    pub fn left_out(&self) -> Option<&'static str> {
+        let (left, right) = self.beside;
+        let often = left.max(right);
+        (often >= 5 && 2 * often > self.with_face).then_some(if left > right {
+            "left"
+        } else {
+            "right"
+        })
+    }
 }
 
 /// The face the video is about in each look: the one that takes up most of the picture for most of
@@ -70,6 +85,11 @@ fn followed(shots: &[Shot]) -> Vec<Vec<(u64, Option<Face>)>> {
                         }
                     }
                 }
+            }
+            // a lamp or a wet road is taken for a face now and then, but not twice at the same place
+            let looks = shot.seen.len();
+            if shot.who.is_none() && looks >= 5 {
+                tracks.retain(|t| t.len() >= (looks / 10).max(2));
             }
             let weight = |t: &Vec<(usize, Face)>| -> f32 {
                 t.iter().map(|(_, f)| f.w * f.h * f.score).sum()
@@ -184,6 +204,15 @@ pub fn plan(shots: &[Shot], wide: f64, rate: f64) -> Path {
             let x = at(&path.moves, *n);
             if f.x as f64 >= x - 0.002 && (f.x + f.w) as f64 <= x + wide + 0.002 {
                 path.in_frame += 1;
+            }
+            let there = shot.seen.iter().find(|s| s.0 == *n);
+            let others = there.iter().flat_map(|s| &s.1);
+            for o in others.filter(|o| o.w > 0.55 * f.w && (o.cx() - f.cx()).abs() > f.w) {
+                if (o.cx() as f64) < x {
+                    path.beside.0 += 1;
+                } else if o.cx() as f64 > x + wide {
+                    path.beside.1 += 1;
+                }
             }
         }
     }
@@ -381,11 +410,21 @@ mod tests {
         let big = plan(&[two.clone()], WIDE, 30.0).moves[0].x0 + WIDE / 2.0;
         two.who = Some(0.2);
         let asked = plan(&[two.clone()], WIDE, 30.0).moves[0].x0 + WIDE / 2.0;
+        assert_eq!(plan(&[two.clone()], WIDE, 30.0).left_out(), Some("right"));
         two.held = Some(0.5);
         let put = plan(&[two], WIDE, 30.0).moves[0].x0 + WIDE / 2.0;
         assert!(
             (big - 0.75).abs() < 0.01 && (asked - 0.25).abs() < 0.01 && (put - 0.5).abs() < 1e-9
         );
+    }
+
+    #[test]
+    fn a_face_seen_once_is_none() {
+        let p = plan(&[shot(0, 180, |n| (n == 60).then_some(0.9))], WIDE, 30.0);
+        assert!((p.moves[0].x0 - (1.0 - WIDE) / 2.0).abs() < 1e-9);
+        // in a moment as short as that it may be all there is to see
+        let p = plan(&[shot(0, 12, |n| (n == 6).then_some(0.9))], WIDE, 30.0);
+        assert!(p.moves[0].x0 > 0.6);
     }
 
     #[test]

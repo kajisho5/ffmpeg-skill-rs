@@ -185,7 +185,7 @@ def rendered(o, new, tool="render"):
 
 
 # what a batch is asked for that 4.x met with a traceback, or that means something else now: tests/changed.py has it
-OWN_BATCHES = re.compile(r"a work directory that is a file|an output_dir that is a file|glob \"\.\"|--timeout that runs out|"
+OWN_BATCHES = re.compile(r"nested: three deep, inside|a work directory that is a file|an output_dir that is a file|glob \"\.\"|--timeout that runs out|"
                          r"a project whose clips? (is|are) |a step that names no \{out\}, text|roots: a project outside|a step that is no number")
 
 
@@ -449,7 +449,7 @@ def _both(tool, d, new):
         d["unmeasured"] = "<why>"
     if tool in ("export", "render", "batch") and isinstance(d.get("verification"), list):  # what a place takes is said, not verified
         d["verification"] = [s for s in d["verification"]
-                             if not (isinstance(s, dict) and s.get("step") == "duration" and "max" in (s.get("expected") or {}))]
+                             if not (isinstance(s, dict) and s.get("step") == "duration" and isinstance(s.get("expected"), dict) and "max" in s["expected"])]
     if new and (tool in ("join", "broll") or tool == "export" and str(d.get("output")).endswith(".gif")):
         d.pop("source_carry", None)  # 4.x did not say what a GIF, several clips in a row or one with a cutaway lose
     carry = d.get("source_carry")

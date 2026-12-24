@@ -38,7 +38,7 @@ Example: `ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:
 
 `--for` is shorts (YouTube), reels (Instagram), tiktok, x or linkedin. It takes the pauses and the ums out, keeps the face in the frame, lights up the words as they are said, sets the loudness.
 Too long for the place: it ends with code 3 and lists the sentences by number; choose the best and call again with
-`--keep 2,5-7`. Also `--only 1:00-3:00`, `--take-out "you know"`, `--fix HEARD=RIGHT`, `--max-seconds 45`, `--page` (one HTML file in which a
+`--keep 2,5-7`. Also `--only 1:00-3:00`, `--take-out "you know"`, `--fix HEARD=RIGHT`, `--max-seconds 45`, `--who left` (of two people), `--page` (one HTML file in which a
 person can change the clip and gets a line to paste back to you).
 
 ## What needs a tool of its own

@@ -3363,7 +3363,7 @@ LATER_CASES = {
                  ["--dir", "@frames", "--pattern", "**/*.png", "-o", "OUT.mp4"]],
     "broll": [["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--plan", "OUT.json"],
               ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--hw"]],
-    "loop": [["@sdr.mp4", "-o", "OUT.mp4", "--times", "1000000"], ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1e7"],
+    "loop": [["@sdr.mp4", "-o", "OUT.mp4", "--times", "1000000", "--timeout", "5"], ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1e7", "--timeout", "5"],
              ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--hw"]],
     "metadata": [["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--plan", "OUT.json"],
                  ["@tone.wav", "-o", "OUT.wma", "--title", "x"]],
@@ -3553,6 +3553,8 @@ def _normalise(value, d: Path):
         value = re.sub(r"\b[A-Z0-9_]{1,6}~\d+", "<8.3>", value)  # a folder's short name on Windows
         value = re.sub(r"\b(I=-?\d+|TP=-?\d+|LRA=\d+)\.0(?=:)", r"\1", value)  # loudnorm's targets, -16 or -16.0
         value = now(value)  # 4.x names a file, cut.py; 5.0 a command
+        # what is said of an unknown option: 5.0 names the call that lists the options
+        value = re.sub(r"(?:hint: )?(?:--?[\w-]+ is not an option of this tool|ffmpeg-skill [a-z]+ --help lists what it takes)", "<its options>", value)
         if "invalid choice" in value and len(value) > 250:  # cut off at so many characters, "check.py" and all
             value = value[:200]
         return _ADDR.sub("@ ADDR]", value)

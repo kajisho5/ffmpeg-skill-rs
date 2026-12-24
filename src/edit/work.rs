@@ -824,8 +824,12 @@ fn say(w: &Wish, work: &mut Work) {
             Shown::Window(Some(_)) if w.focus.is_some() => ", cropped where --focus says".into(),
             Shown::Window(Some(win)) if win.path.with_face > 0 => {
                 format!(
-                    ", the face in it in {} of {} looks",
-                    win.path.in_frame, win.path.with_face
+                    ", the face in it in {} of {} looks{}",
+                    win.path.in_frame,
+                    win.path.with_face,
+                    win.path.left_out().map_or(String::new(), |side| format!(
+                        "; somebody on the {side} is not in it: --focus {side}, or --bars for both"
+                    ))
                 )
             }
             Shown::Window(Some(win)) if win.part > 0.9999 => String::new(),
