@@ -116,6 +116,20 @@ fn access(p: &str, mode: i32) -> bool {
     std::ffi::CString::new(p).is_ok_and(|c| unsafe { access(c.as_ptr(), mode) } == 0)
 }
 
+/// Whether this runs as root.
+pub fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        // SAFETY: it takes nothing and cannot fail
+        unsafe { geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 // Windows's os.access() reads the attributes alone: what exists can be read, and written unless it
 // is a read-only file.
 #[cfg(windows)]

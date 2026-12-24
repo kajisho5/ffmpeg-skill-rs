@@ -501,6 +501,11 @@ fn container_language(code: &str, output: &str) -> String {
     if ![".mp4", ".m4v", ".mov"].contains(&ext.as_str()) {
         return code.to_string();
     }
+    iso639_2(code)
+}
+
+/// `ja` as MP4 writes it: `jpn`.
+pub fn iso639_2(code: &str) -> String {
     let primary = code.split('-').next().unwrap_or("").to_lowercase();
     ISO639_1_TO_2
         .iter()

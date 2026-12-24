@@ -37,6 +37,25 @@ Kept as they are: `crop`, every second spelling (`--size`, `--language`, `--seco
 and projects (relative to the frame, so one file serves every size), the words `--filler` removes in
 Japanese, `cut --no-keep-hevc`, `overlay --emoji`.
 
+Every tool now reads a value below zero whatever its unit is (`--gain -3dB`, `--sound-delay -500ms`); 4.x took
+a bare number only. `multicam --switch 4` changes the camera every four seconds (`--auto 4` still does).
+
+## One call in place of several
+
+The single tools stay. What 4.x needed several of them for, one after the other, is one call of `edit`, one encode and
+one check of the result:
+
+| 4.x | 5.0 |
+|---|---|
+| `silence`, `fit`, `caption` with a hand-shifted SRT, `loudness` | `edit talk.mp4 -o out.mp4 --for reels --no-pauses --captions talk.srt` |
+| `cut --segments`, then `caption --shift` for each cut | `edit in.mp4 -o out.mp4 --cut 5-8,15-19 --captions in.srt --captions-to out.srt` |
+| `join --transition`, `audio --music`, `fit` | `edit a.mp4 b.mp4 -o out.mp4 --size 1920x1080 --crossfade 1 --music m.wav --fade-out 1` |
+| `audio --clean`, `loudness`, `metadata --chapters FILE --title` | `edit in.wav -o out.mp3 --trim --clean --lufs -16 --title T --chapters "0:00 Intro, 0:20 Talk"` |
+| `overlay --logo`, `overlay --text`, `loudness`, `export --max-mb` | `edit in.mp4 -o out.mp4 --logo l.png --text "ANNA@1-4" --lufs -14 --max-mb 3` |
+
+Captions, chapters and tags move with whatever is cut out or played faster. A sound of one channel stays one, as loud as
+it was.
+
 ## Projects, plans and brand files
 
 | 4.x | 5.0 |
@@ -79,6 +98,26 @@ Everything in the last column of the first table, and: reasons for the commonest
 (`input_missing`, `no_video_stream`, `no_audio_stream`, `asr_engine_missing`), `status` in `probe`,
 `side_files` in `caption`, `look`'s document over MCP, `--lang` on `overlay`, `platform` in a
 project, the version in a saved plan, and a list of ranges read from a file by `cut --segments`.
+
+## Setting it up
+
+| 4.x | 5.0 |
+|---|---|
+| Python 3.10 or newer, and FFmpeg | FFmpeg |
+| `npx ffmpeg-skill` copies the scripts into each agent's folder of skills | `npx ffmpeg-skill setup` puts one program in a place of its own and onto PATH, and a single page of text into each agent's folder. `npx ffmpeg-skill` alone, and the options of 4.x's installer (`--cursor`, `--codex`, `--all`, `--project`, `--dir`, `--uninstall`), still work |
+| on a Mac: `brew install ffmpeg-full`, and an `export PATH` line in the shell profile | `brew install ffmpeg`: `edit`, `make` and `review` draw their letters themselves. `caption`, `graphics` and `overlay --text` still need the fuller build |
+| `--uninstall` removes the skill | it removes the program and the speech model too, unless an agent is named |
+| `doctor` lists what FFmpeg can do | says in a few lines: ready or not, what is missing and what to run, and which agents have the skill, of this version or another |
+
+A folder of that name that holds something else is left alone, and `setup` says so.
+
+## While a file is written
+
+- An output on a drive that knows no links (exFAT, FAT, some network shares) is written like any other.
+- What a killed run left beside an output is taken over by the next run, as in 4.x; it stands in the result's
+  `diagnostics.fallbacks`, and there is no log file for it any more.
+- A git or vendor build of FFmpeg, or one newer than the tests know, works. The single tools warn on each run as 4.x
+  did; `edit`, `make` and `review`, which measure what they made, leave it to `doctor` and to the result document.
 
 ## The MCP server
 

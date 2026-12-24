@@ -75,7 +75,7 @@ pub fn render(
             })
             .collect();
         let cut = sound::cut(src, &spans);
-        (made.level, finished) = sound::deliver(&cut, lufs, -1.0, &work, &at("sound.m4a"));
+        (made.level, finished) = sound::deliver(&cut, lufs, -1.0, &work, &at("sound.m4a"), false);
     }
     let sound_file = src.sound.then(|| at("sound.m4a"));
     let cmd = encode(src, plan, &films, sound_file, how, output);

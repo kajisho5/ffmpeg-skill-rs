@@ -4,7 +4,8 @@
 
 use editing::edit::{ranges, time};
 use editing::places::{FRAMES, Place, place};
-use ffskill::args::{Opt, Parsed, Ty, Val, common_plain, opt, parse_many};
+use editing::style::Ink;
+use ffskill::args::{Opt, Parsed, Ty, Val, common_of, opt, parse_many};
 use ffskill::decision::Rate;
 use ffskill::state::{DieOpts, die_with};
 
@@ -26,6 +27,50 @@ pub enum Size {
     Short(u32),
     Width(u32),
     Height(u32),
+    Part(f64),
+}
+
+/// Where letters stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    /// At a side of the frame's free space or between two: 0 is left and the top, 1 right and the bottom.
+    Side(f64, f64),
+    /// Their middle at a point, in parts of the frame.
+    Point(f64, f64),
+    /// Their upper left corner, in pixels.
+    Corner(f64, f64),
+}
+
+/// What is to stay in view when the picture's shape changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Focus {
+    /// In parts of the picture, across and down, where they are said.
+    Part(Option<f64>, Option<f64>),
+    /// A point of the picture in its pixels.
+    Point(f64, f64),
+}
+
+/// Where the captions go. Nothing said is the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum To {
+    Picture,
+    /// A track of the file that whoever watches turns on.
+    Track,
+    File(String),
+}
+
+/// Letters somebody wants on the picture, from and to on the clock of what is made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Letters {
+    pub text: String,
+    pub from: f64,
+    pub to: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LetterSize {
+    Pixels(f64),
+    /// Of the picture's height.
     Part(f64),
 }
 
@@ -53,18 +98,32 @@ pub struct Wish {
     pub last: Option<f64>,
     pub cut: Vec<(f64, f64)>,
     pub no_pauses: bool,
+    /// The silence at both ends goes.
+    pub trim: bool,
+    /// Seconds in which one piece melts into the next.
+    pub crossfade: f64,
     pub speed: f64,
     pub size: Option<Size>,
     pub shape: Option<(u32, u32)>,
     pub fit: Option<Fit>,
     pub centre: bool,
+    pub focus: Option<Focus>,
     /// Clockwise, in degrees: 0, 90, 180 or 270.
     pub turn: u32,
     pub mirror: (bool, bool),
     pub fps: Option<Rate>,
     pub gray: bool,
+    /// Added to the brightness (0 is as it was), and times the contrast and the colour (1 is).
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
     pub captions: Option<String>,
+    pub captions_to: Vec<To>,
     pub title: Option<String>,
+    pub letters: Vec<Letters>,
+    pub letters_at: Option<At>,
+    pub letters_ink: Ink,
+    pub letters_size: Option<LetterSize>,
     pub logo: Option<String>,
     pub logo_at: String,
     pub fade: (f64, f64),
@@ -73,6 +132,14 @@ pub struct Wish {
     pub lufs: Option<f64>,
     pub audio: Option<String>,
     pub music: Option<String>,
+    /// Hum and steady noise go.
+    pub clean: bool,
+    /// Seconds the sound comes later; earlier below 0.
+    pub delay: f64,
+    /// Where each begins, on the clock of what is made, and its name.
+    pub chapters: Vec<(f64, String)>,
+    pub tags: Vec<(String, String)>,
+    pub no_tags: bool,
     pub place: Option<&'static Place>,
     pub most_bytes: Option<f64>,
     pub at: Option<f64>,
@@ -84,7 +151,32 @@ pub struct Wish {
     pub ext: Option<String>,
 }
 
+impl Wish {
+    /// The captions are drawn into the picture.
+    pub fn burned(&self) -> bool {
+        self.captions.is_some()
+            && (self.captions_to.is_empty() || self.captions_to.contains(&To::Picture))
+    }
+    /// The captions are a track of the file.
+    pub fn tracked(&self) -> bool {
+        self.captions.is_some() && self.captions_to.contains(&To::Track)
+    }
+    /// The colours change, all of them alike.
+    pub fn lit(&self) -> bool {
+        (self.brightness, self.contrast, self.saturation) != (0.0, 1.0, 1.0)
+    }
+}
+
 pub const TOOL: &str = "edit";
+
+/// What follows a wish's name: nothing, a value, or one each time it is said.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Takes {
+    No,
+    One,
+    Many,
+}
+use Takes::{Many, No, One};
 
 const CORNERS: [&str; 5] = [
     "top-left",
@@ -96,63 +188,87 @@ const CORNERS: [&str; 5] = [
 
 /// Every wish: its names, the key it is kept under, whether a value follows, and what `--help` says.
 #[rustfmt::skip]
-pub const WISHES: &[(&[&str], &str, bool, &str)] = &[
-    (&["-o", "--output", "--out"], "output", true, "the file to write; its extension says what it is: mp4, mov, mkv, webm, gif, jpg, png, mp3, m4a, wav"),
-    (&["--from", "--start", "--ss", "-ss", "--begin"], "from", true, "where to begin: 12.5, 1:30"),
-    (&["--to", "--end", "-to"], "to", true, "where to end"),
-    (&["--duration", "--seconds", "--length", "-t"], "long", true, "how long it may be, from the beginning"),
-    (&["--first"], "first", true, "only the first seconds"),
-    (&["--last"], "last", true, "only the last seconds"),
-    (&["--only", "--keep"], "only", true, "only these stretches, one after the other: 1:00-1:20,2:30-2:45"),
-    (&["--cut", "--remove"], "cut", true, "without these stretches: 12-15,40-41.5"),
-    (&["--no-pauses", "--cut-pauses", "--remove-pauses", "--no-silence", "--remove-silence", "--cut-silence"], "no_pauses", false, "take the pauses in the talking out"),
-    (&["--speed", "--tempo"], "speed", true, "2 plays twice as fast, 0.5 half as fast; voices keep their pitch"),
-    (&["--size", "--scale", "--resize", "--resolution", "-s"], "size", true, "1280x720, 720p, 50%"),
-    (&["--width"], "width", true, "this wide, as high as its shape makes it"),
-    (&["--height"], "height", true, "this high, as wide as its shape makes it"),
-    (&["--frame", "--aspect", "--ratio", "--shape", "--crop"], "frame", true, "another shape: 9:16, 1:1, 4:5, 16:9, vertical, square. The frame follows a face where there is one"),
-    (&["--fit"], "fit", true, "what happens to a picture of another shape: crop, bars, blur, stretch"),
-    (&["--bars", "--letterbox", "--pad"], "bars", false, "show all of it, with black bars"),
-    (&["--center", "--centre", "--centred", "--centered"], "centre", false, "crop the middle, whoever is where"),
-    (&["--rotate", "--turn"], "turn", true, "90 (clockwise), 180, 270, left, right"),
-    (&["--flip", "--mirror"], "flip", true, "h: left and right change places; v: upside down"),
-    (&["--fps", "--rate", "--framerate", "-r"], "fps", true, "frames per second: 24, 29.97, 30000/1001"),
-    (&["--grayscale", "--greyscale", "--gray", "--grey", "--bw", "--black-and-white"], "gray", false, "black and white"),
-    (&["--captions", "--subtitles", "--subs", "--srt", "--burn-subtitles"], "captions", true, "write the words of this .srt or .vtt on the picture; auto: listen and write what is said"),
-    (&["--title"], "title", true, "a line over the first seconds"),
-    (&["--logo", "--watermark", "--overlay"], "logo", true, "a picture laid into a corner"),
-    (&["--logo-at", "--position", "--corner"], "logo_at", true, "top-left, top-right (default), bottom-left, bottom-right, center"),
-    (&["--fade"], "fade", true, "seconds of fading in from black and out to black, sound too"),
-    (&["--fade-in"], "fade_in", true, "only at the beginning"),
-    (&["--fade-out"], "fade_out", true, "only at the end"),
-    (&["--mute", "--no-audio", "--no-sound", "--remove-audio", "--remove-sound", "--silent", "-an"], "mute", false, "without sound"),
-    (&["--gain", "--louder"], "gain", true, "louder by so many dB (quieter with -): 6, -3dB"),
-    (&["--volume"], "volume", true, "times as loud: 2, 50%, or in dB: 6dB"),
-    (&["--lufs", "--loudness"], "lufs", true, "the loudness to deliver: -14 for the apps, -16 for a podcast, -23 for TV"),
-    (&["--normalize", "--normalise"], "normalize", false, "the loudness the apps play at (-14 LUFS)"),
-    (&["--audio", "--replace-audio", "--sound"], "audio", true, "this file's sound instead of its own"),
-    (&["--music", "--background-music", "--add-audio"], "music", true, "this music under it, quieter while somebody speaks"),
-    (&["--for", "--platform"], "place", true, "where it goes: reels, shorts, tiktok, x, linkedin, youtube. Sets frame, loudness and the longest it may be"),
-    (&["--max-mb", "--max-size", "--under", "--target-size", "--size-limit"], "most_mb", true, "no bigger than this: 10, 900KB"),
-    (&["--smaller", "--compress"], "smaller", false, "a smaller file that still looks good, about a third of the usual size"),
-    (&["--as", "--format"], "ext", true, "what to make when there is no -o: mp4, webm, gif, jpg, mp3, ..."),
-    (&["--at", "--time"], "at", true, "for a picture: the moment to take"),
-    (&["--crf", "--quality"], "crf", true, "0 to 51, lower is better and bigger (default 18)"),
-    (&["--preset"], "preset", true, "the encoder's own: ultrafast to veryslow (default veryfast)"),
+pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
+    (&["-o", "--output", "--out"], "output", One, "the file to write; its extension says what it is: mp4, mov, mkv, webm, gif, jpg, png, mp3, m4a, wav"),
+    (&["--from", "--start", "--ss", "-ss", "--begin"], "from", One, "where to begin: 12.5, 1:30"),
+    (&["--to", "--end", "-to"], "to", One, "where to end"),
+    (&["--duration", "--seconds", "--length", "-t"], "long", One, "how long it may be, from the beginning"),
+    (&["--first"], "first", One, "only the first seconds"),
+    (&["--last"], "last", One, "only the last seconds"),
+    (&["--only", "--keep"], "only", One, "only these stretches, one after the other: 1:00-1:20,2:30-2:45"),
+    (&["--cut", "--remove"], "cut", One, "without these stretches: 12-15,40-41.5"),
+    (&["--no-pauses", "--cut-pauses", "--remove-pauses", "--no-silence", "--remove-silence", "--cut-silence"], "no_pauses", No, "take the pauses in the talking out"),
+    (&["--trim", "--trim-silence", "--trim-ends"], "trim", No, "take the silence at the beginning and at the end off"),
+    (&["--crossfade", "--cross-fade", "--xfade", "--dissolve"], "crossfade", One, "each piece melts into the next for so many seconds, its sound too"),
+    (&["--speed", "--tempo"], "speed", One, "2 plays twice as fast, 0.5 half as fast; voices keep their pitch"),
+    (&["--size", "--scale", "--resize", "--resolution", "-s"], "size", One, "1280x720, 720p, 50%"),
+    (&["--width"], "width", One, "this wide, as high as its shape makes it"),
+    (&["--height"], "height", One, "this high, as wide as its shape makes it"),
+    (&["--frame", "--aspect", "--ratio", "--shape", "--crop"], "frame", One, "another shape: 9:16, 1:1, 4:5, 16:9, vertical, square. The frame follows a face where there is one"),
+    (&["--fit"], "fit", One, "what happens to a picture of another shape: crop, bars, blur, stretch"),
+    (&["--bars", "--letterbox", "--pad"], "bars", No, "show all of it, with black bars"),
+    (&["--center", "--centre", "--centred", "--centered"], "centre", No, "crop the middle, whoever is where"),
+    (&["--focus", "--look-at", "--crop-at", "--gravity", "--anchor"], "focus", One, "what stays in view when the shape changes: left, right, top, bottom, 30%, or a point of the picture: 350,360"),
+    (&["--rotate", "--turn"], "turn", One, "90 (clockwise), 180, 270, left, right"),
+    (&["--flip", "--mirror"], "flip", One, "h: left and right change places; v: upside down"),
+    (&["--fps", "--rate", "--framerate", "-r"], "fps", One, "frames per second: 24, 29.97, 30000/1001"),
+    (&["--grayscale", "--greyscale", "--gray", "--grey", "--bw", "--black-and-white"], "gray", No, "black and white"),
+    (&["--brightness"], "brightness", One, "+10% is a little brighter, -10% darker"),
+    (&["--contrast"], "contrast", One, "+10% is a little stronger, -10% weaker"),
+    (&["--saturation"], "saturation", One, "+20% is more colour, -20% less"),
+    (&["--captions", "--subtitles", "--subs", "--srt", "--burn-subtitles"], "captions", One, "write the words of this .srt or .vtt on the picture; auto: listen and write what is said"),
+    (&["--captions-to", "--subtitles-to", "--subs-to"], "captions_to", One, "where they go instead: a file (talk.srt, talk.vtt), or track: whoever watches can turn them on"),
+    (&["--title"], "title", One, "a line over the first seconds"),
+    (&["--text", "--add-text"], "letters", Many, "letters on the picture: \"ANNA\", or for a while: \"ANNA@1-4\". As often as you like"),
+    (&["--text-at", "--text-position"], "letters_at", One, "top, bottom, left, right, center, bottom-left ..., or 50%,80%; unsaid: at the bottom, off faces and captions"),
+    (&["--text-color", "--text-colour"], "letters_ink", One, "white (default), yellow, red, #FFD60A"),
+    (&["--text-size", "--font-size"], "letters_size", One, "48 (pixels) or 6% (of the height)"),
+    (&["--logo", "--watermark", "--overlay"], "logo", One, "a picture laid into a corner"),
+    (&["--logo-at", "--position", "--corner"], "logo_at", One, "top-left, top-right (default), bottom-left, bottom-right, center"),
+    (&["--fade"], "fade", One, "seconds of fading in from black and out to black, sound too"),
+    (&["--fade-in"], "fade_in", One, "only at the beginning"),
+    (&["--fade-out"], "fade_out", One, "only at the end"),
+    (&["--mute", "--no-audio", "--no-sound", "--remove-audio", "--remove-sound", "--silent", "-an"], "mute", No, "without sound"),
+    (&["--gain", "--louder"], "gain", One, "louder by so many dB (quieter with -): 6, -3dB"),
+    (&["--volume"], "volume", One, "times as loud: 2, 50%, or in dB: 6dB"),
+    (&["--lufs", "--loudness"], "lufs", One, "the loudness to deliver: -14 for the apps, -16 for a podcast, -23 for TV"),
+    (&["--normalize", "--normalise"], "normalize", No, "the loudness the apps play at (-14 LUFS)"),
+    (&["--audio", "--replace-audio", "--sound"], "audio", One, "this file's sound instead of its own"),
+    (&["--music", "--background-music", "--add-audio"], "music", One, "this music under it, quieter while somebody speaks"),
+    (&["--clean", "--clean-audio", "--clean-sound", "--clean-voice", "--remove-noise", "--remove-hum", "--denoise-audio"], "clean", No, "take hum and steady noise out of the sound"),
+    (&["--sound-delay", "--audio-delay", "--audio-offset"], "delay", One, "the sound so many seconds later, or earlier: 0.2, -0.2"),
+    (&["--for", "--platform"], "place", One, "where it goes: reels, shorts, tiktok, x, linkedin, youtube. Sets frame, loudness and the longest it may be"),
+    (&["--max-mb", "--max-size", "--under", "--target-size", "--size-limit"], "most_mb", One, "no bigger than this: 10, 900KB"),
+    (&["--smaller", "--compress"], "smaller", No, "a smaller file that still looks good, about a third of the usual size"),
+    (&["--as", "--format"], "ext", One, "what to make when there is no -o: mp4, webm, gif, jpg, mp3, ..."),
+    (&["--at", "--time"], "at", One, "for a picture: the moment to take"),
+    (&["--chapters"], "chapters", One, "\"0:00 Intro, 0:20 Talk\", or a file with one on each line"),
+    (&["--tag", "--metadata", "-metadata"], "tags", Many, "what the file says about itself: \"artist=Anna\". As often as you like"),
+    (&["--no-tags", "--no-metadata", "--strip-metadata", "--remove-metadata"], "no_tags", No, "without all of that: title, place, camera, chapters"),
+    (&["--crf", "--quality"], "crf", One, "0 to 51, lower is better and bigger (default 18)"),
+    (&["--preset"], "preset", One, "the encoder's own: ultrafast to veryslow (default veryfast)"),
+];
+
+/// What every tool takes and an edit has a use for.
+const SHARED: [&str; 6] = [
+    "overwrite",
+    "dry_run",
+    "json",
+    "json_brief",
+    "timeout",
+    "progress",
 ];
 
 fn options() -> Vec<Opt> {
     let mut o: Vec<Opt> = WISHES
         .iter()
-        .map(|(names, dest, value, help)| {
-            if *value {
-                opt(names, dest, Ty::Str, help, Val::None)
-            } else {
-                opt(names, dest, Ty::Flag, help, Val::Bool(false))
-            }
+        .map(|(names, dest, takes, help)| match takes {
+            No => opt(names, dest, Ty::Flag, help, Val::Bool(false)),
+            One => opt(names, dest, Ty::Str, help, Val::None),
+            Many => opt(names, dest, Ty::Append, help, Val::None),
         })
         .collect();
-    o.extend(common_plain());
+    o.extend(common_of(&SHARED, 18));
     o
 }
 
@@ -163,8 +279,8 @@ pub fn help() -> String {
          Any number of wishes, done in one encode. Several inputs are joined in their order; INPUT@5-12 is\n\
          a stretch of one. What nothing is said about stays as it is.\n\n",
     );
-    for (names, _, value, help) in WISHES {
-        let first = format!("{}{}", names[0], if *value { " X" } else { "" });
+    for (names, _, takes, help) in WISHES {
+        let first = format!("{}{}", names[0], if *takes == No { "" } else { " X" });
         t.push_str(&format!("  {first:18} {help}\n"));
     }
     t.push_str("  --overwrite        replace a file that is there\n  --dry-run          say what would be done\n  --json             the answer as JSON\n");
@@ -258,6 +374,184 @@ fn turn(text: &str) -> Option<u32> {
             (n % 90.0 == 0.0).then(|| n.rem_euclid(360.0) as u32)
         }
     }
+}
+
+/// Two values written `a,b` or `axb`, each with its unit.
+fn pair(text: &str) -> Option<[(f64, String); 2]> {
+    let (a, b) = text.split_once([',', 'x', ' '])?;
+    Some([measured(a)?, measured(b)?])
+}
+
+/// Sides by name, as parts: `left`, `bottom`, `top-right`.
+fn sides(text: &str) -> Option<(Option<f64>, Option<f64>)> {
+    let (mut across, mut down) = (None, None);
+    for w in text.split(['-', '_', ' ']).filter(|w| !w.is_empty()) {
+        match w {
+            "left" => across = Some(0.0),
+            "right" => across = Some(1.0),
+            "top" | "upper" => down = Some(0.0),
+            "bottom" | "lower" => down = Some(1.0),
+            "center" | "centre" | "middle" => {}
+            _ => return None,
+        }
+    }
+    Some((across, down))
+}
+
+fn focus(text: &str) -> Option<Focus> {
+    let t = text.trim().to_lowercase();
+    if let Some((x, y)) = sides(&t) {
+        // the middle is a place as well
+        return Some(match (x, y) {
+            (None, None) => Focus::Part(Some(0.5), Some(0.5)),
+            _ => Focus::Part(x, y),
+        });
+    }
+    let part = |v: f64| (0.0..=1.0).contains(&v).then_some(Some(v));
+    match pair(&t) {
+        Some([(x, a), (y, b)]) if a == "%" && b == "%" => {
+            Some(Focus::Part(part(x / 100.0)?, part(y / 100.0)?))
+        }
+        Some([(x, a), (y, b)]) if a == "%" || b == "%" || x < 0.0 || y < 0.0 => None,
+        Some([(x, _), (y, _)]) if x <= 1.0 && y <= 1.0 => Some(Focus::Part(Some(x), Some(y))),
+        Some([(x, _), (y, _)]) => Some(Focus::Point(x, y)),
+        None => match measured(&t)? {
+            (v, u) if u == "%" => Some(Focus::Part(part(v / 100.0)?, part(v / 100.0)?)),
+            (v, _) if v < 0.0 => None,
+            (v, _) if v <= 1.0 => Some(Focus::Part(Some(v), Some(v))),
+            (v, _) => Some(Focus::Point(v, v)),
+        },
+    }
+}
+
+fn letters_at(text: &str) -> Option<At> {
+    let t = text.trim().to_lowercase();
+    if t == "lower-third" || t == "lower third" {
+        return Some(At::Side(0.0, 1.0));
+    }
+    if let Some((x, y)) = sides(&t) {
+        return Some(At::Side(x.unwrap_or(0.5), y.unwrap_or(0.5)));
+    }
+    match pair(&t)? {
+        [(x, a), (y, b)] if a == "%" && b == "%" => Some(At::Point(x / 100.0, y / 100.0)),
+        [(x, a), (y, b)] if a == "%" || b == "%" || x < 0.0 || y < 0.0 => None,
+        [(x, _), (y, _)] if x <= 1.0 && y <= 1.0 => Some(At::Point(x, y)),
+        [(x, _), (y, _)] => Some(At::Corner(x, y)),
+    }
+}
+
+/// `ANNA`, `ANNA@1-4`, `ANNA@3` (from there on). An @ that no time follows is a letter like the others.
+fn letters(text: &str) -> Letters {
+    if let Some((said, when)) = text.rsplit_once('@')
+        && !said.trim().is_empty()
+    {
+        let from = time(when.trim_end_matches('-')).map(|t| (t, None));
+        let span = ranges(when)
+            .ok()
+            .filter(|r| r.len() == 1)
+            .map(|r| (r[0].0, Some(r[0].1)));
+        if let Some((from, to)) = span.or(from) {
+            return Letters {
+                text: said.trim().into(),
+                from,
+                to,
+            };
+        }
+    }
+    Letters {
+        text: text.trim().into(),
+        from: 0.0,
+        to: None,
+    }
+}
+
+const INKS: &[(&str, &str)] = &[
+    ("white", "ffffff"),
+    ("black", "0a0a0c"),
+    ("yellow", "ffd60a"),
+    ("red", "ff453a"),
+    ("green", "30d158"),
+    ("blue", "2f8cff"),
+    ("orange", "ff9f0a"),
+    ("pink", "ff5c8a"),
+    ("purple", "bf5af2"),
+    ("gray", "a8a8b3"),
+    ("grey", "a8a8b3"),
+];
+
+fn ink(text: &str) -> Option<Ink> {
+    let t = text.trim().to_lowercase();
+    let named = INKS.iter().find(|i| i.0 == t).map(|i| i.1);
+    Ink::hex(named.unwrap_or(t.trim_start_matches("0x")))
+}
+
+/// How much more (0.1 is a tenth) somebody wants of what is 1 as it is: `+10%`, `110%`, `1.1`, `-10%`.
+fn more(text: &str) -> Option<f64> {
+    let (n, unit) = measured(text)?;
+    let signed = text.trim().starts_with(['+', '-']);
+    let v = match unit.as_str() {
+        "%" => n / 100.0,
+        "" | "x" => n,
+        _ => return None,
+    };
+    // 10% without a sign is a tenth more; 90% and 0.9 are what is left
+    let less = if unit == "%" { 0.5 } else { 0.0 };
+    let more = if signed || v < less { v } else { v - 1.0 };
+    (-1.0..=2.0).contains(&more).then_some(more)
+}
+
+/// `0:00 Intro, 0:20 Talk`: a time before a name or after it, parted by commas or lines. A piece
+/// without a time belongs to the name before it.
+fn chapters(text: &str) -> Option<Vec<(f64, String)>> {
+    let colons = text.contains(':');
+    let mark = |w: &str| {
+        let w = w.trim_matches(|c: char| "[]()".contains(c)).trim_end_matches(':');
+        if colons && !w.contains(':') {
+            return None;
+        }
+        time(w)
+    };
+    let mut out: Vec<(f64, String)> = vec![];
+    // where lines or semicolons part them, a comma is part of a name
+    let parted = ['\n', ';'].into_iter().find(|c| text.contains(*c));
+    let pieces = text.split(parted.unwrap_or(',')).map(str::trim);
+    for p in pieces.filter(|p| !p.is_empty()) {
+        let front = p.split_once([' ', '=', '\t']).unwrap_or((p, ""));
+        let back = p.rsplit_once([' ', '=', '@']).unwrap_or(("", p));
+        let (at, name) = match (mark(front.0), mark(back.1)) {
+            (Some(t), _) => (t, front.1),
+            (None, Some(t)) => (t, back.0),
+            (None, None) => {
+                let last = &mut out.last_mut()?.1;
+                last.push_str(", ");
+                last.push_str(p);
+                continue;
+            }
+        };
+        let name = name.trim().trim_start_matches(['-', '–', '—', ':', '=', '|']);
+        let n = out.len() + 1;
+        out.push((
+            at,
+            match name.trim() {
+                "" => format!("Chapter {n}"),
+                name => name.into(),
+            },
+        ));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// `artist=Anna`, with the names people use for the ones files have.
+fn tag(text: &str) -> Option<(String, String)> {
+    let (k, v) = text.split_once('=')?;
+    let k = k.trim().to_lowercase().replace([' ', '-'], "_");
+    let k = match k.as_str() {
+        "author" | "by" => "artist",
+        "year" => "date",
+        k => k,
+    };
+    let named = !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    named.then(|| (k.to_string(), v.trim().to_string()))
 }
 
 /// A call that is written wrong: nothing was tried, and the exit code says so.
@@ -416,6 +710,34 @@ pub fn read() -> Wish {
         _ => wrong("flip", &v, "h or v"),
     });
     let fades = positive("fade", "1");
+    let by = |k: &str| text(k).map(|v| more(&v).unwrap_or_else(|| wrong(k, &v, "+10% or -10%")));
+    let captions_to: Vec<To> = text("captions_to").map_or(vec![], |v| {
+        v.split(',')
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(|p| match p.to_lowercase().as_str() {
+                "picture" | "burn" | "burned" | "video" => To::Picture,
+                "track" | "soft" | "stream" | "file" => To::Track,
+                _ if matches!(super::out::ext(p).as_str(), "srt" | "vtt" | "txt") => {
+                    To::File(p.into())
+                }
+                _ => wrong("captions_to", p, "talk.srt, talk.vtt or track"),
+            })
+            .collect()
+    });
+    let chapters = text("chapters").map_or(vec![], |v| {
+        let said = if std::path::Path::new(&v).is_file() {
+            ffskill::analysis::read_text_or_die(&v, "--chapters")
+        } else {
+            v.clone()
+        };
+        chapters(&said).unwrap_or_else(|| wrong("chapters", &v, "\"0:00 Intro, 0:20 Talk\""))
+    });
+    // a file of words is what is said, and so is one that only the captions go to
+    let words_only = output
+        .as_deref()
+        .and_then(super::out::kind)
+        .is_some_and(|k| k == super::out::Kind::Words);
     let logo_at = text("logo_at").map_or("top-right".to_string(), |v| {
         let v = v
             .to_lowercase()
@@ -436,6 +758,8 @@ pub fn read() -> Wish {
         last: moment("last"),
         cut: spans("cut"),
         no_pauses: a.flag("no_pauses"),
+        trim: a.flag("trim"),
+        crossfade: positive("crossfade", "1").unwrap_or(0.0),
         speed: text("speed").map_or(1.0, |v| match measured(&v) {
             Some((n, u)) if (0.05..=100.0).contains(&n) && (u.is_empty() || u == "x") => n,
             Some((n, u)) if (5.0..=10000.0).contains(&n) && u == "%" => n / 100.0,
@@ -446,6 +770,9 @@ pub fn read() -> Wish {
             .map(|v| shape(&v).unwrap_or_else(|| wrong("frame", &v, "9:16, 1:1 or 16:9"))),
         fit,
         centre: a.flag("centre"),
+        focus: text("focus")
+            .filter(|v| !["face", "speaker", "auto"].contains(&v.to_lowercase().as_str()))
+            .map(|v| focus(&v).unwrap_or_else(|| wrong("focus", &v, "left, 30% or 350,360"))),
         turn: text("turn").map_or(0, |v| {
             turn(&v).unwrap_or_else(|| wrong("turn", &v, "90, 180 or 270"))
         }),
@@ -455,8 +782,32 @@ pub fn read() -> Wish {
                 .unwrap_or_else(|_| wrong("fps", &v, "24, 29.97 or 30000/1001"))
         }),
         gray: a.flag("gray"),
-        captions: text("captions"),
+        brightness: by("brightness").unwrap_or(0.0),
+        contrast: 1.0 + by("contrast").unwrap_or(0.0),
+        saturation: 1.0 + by("saturation").unwrap_or(0.0),
+        captions: text("captions")
+            .or_else(|| (words_only || !captions_to.is_empty()).then(|| "auto".into())),
+        captions_to,
         title: text("title"),
+        letters: a
+            .list("letters")
+            .iter()
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| letters(t))
+            .collect(),
+        letters_at: text("letters_at").map(|v| {
+            letters_at(&v).unwrap_or_else(|| wrong("letters_at", &v, "bottom-left or 50%,80%"))
+        }),
+        letters_ink: text("letters_ink").map_or(Ink::WHITE, |v| {
+            ink(&v).unwrap_or_else(|| wrong("letters_ink", &v, "yellow or #FFD60A"))
+        }),
+        letters_size: text("letters_size").map(|v| match measured(&v) {
+            Some((n, u)) if u == "%" && (1.0..=60.0).contains(&n) => LetterSize::Part(n / 100.0),
+            Some((n, u)) if ["", "px", "pt"].contains(&u.as_str()) && (6.0..=2000.0).contains(&n) => {
+                LetterSize::Pixels(n)
+            }
+            _ => wrong("letters_size", &v, "48 or 6%"),
+        }),
         logo: text("logo"),
         logo_at,
         fade: (
@@ -475,6 +826,19 @@ pub fn read() -> Wish {
             .or_else(|| a.flag("normalize").then_some(-14.0)),
         audio: text("audio"),
         music: text("music"),
+        clean: a.flag("clean"),
+        delay: text("delay").map_or(0.0, |v| match measured(&v) {
+            Some((n, u)) if u.is_empty() || u == "s" => n,
+            Some((n, u)) if u == "ms" => n / 1000.0,
+            _ => wrong("delay", &v, "0.2 or -0.2"),
+        }),
+        chapters,
+        tags: a
+            .list("tags")
+            .iter()
+            .map(|t| tag(t).unwrap_or_else(|| wrong("tags", t, "artist=Anna")))
+            .collect(),
+        no_tags: a.flag("no_tags"),
         place,
         most_bytes: text("most_mb").map(|v| match measured(&v) {
             Some((n, u)) if n > 0.0 => {
@@ -534,10 +898,23 @@ fn check(w: &Wish, a: &Parsed) {
     {
         misread(format!("--to {t} is not after --from {f}"), "");
     }
-    if w.mute && (w.audio.is_some() || w.music.is_some() || w.lufs.is_some() || w.gain != 0.0) {
+    let heard = w.audio.is_some() || w.music.is_some() || w.lufs.is_some() || w.gain != 0.0;
+    if w.mute && (heard || w.clean || w.delay != 0.0) {
         misread(
             "--mute takes the sound away: it does not go with a wish about the sound",
             "",
+        );
+    }
+    if w.centre && w.focus.is_some() {
+        misread("--center and --focus both say where to look", "");
+    }
+    if let Some(l) = w.letters.iter().find(|l| l.to.is_some_and(|t| t <= l.from)) {
+        misread(format!("--text {:?} ends before it begins", l.text), "--text \"ANNA@1-4\"");
+    }
+    if let Some(p) = w.chapters.windows(2).find(|p| p[1].0 <= p[0].0) {
+        misread(
+            format!("--chapters: {:?} does not begin after {:?}", p[1].1, p[0].1),
+            "--chapters \"0:00 Intro, 0:20 Talk\"",
         );
     }
     if let Some(f) = &w.fps
@@ -575,13 +952,55 @@ mod tests {
         assert_eq!(turn("right"), Some(90));
         assert_eq!(turn("45"), None);
         assert_eq!(measured("+6 dB"), Some((6.0, "db".into())));
+        assert_eq!(focus("left"), Some(Focus::Part(Some(0.0), None)));
+        assert_eq!(focus("top-right"), Some(Focus::Part(Some(1.0), Some(0.0))));
+        assert_eq!(focus("30%"), Some(Focus::Part(Some(0.3), Some(0.3))));
+        assert_eq!(focus("350,360"), Some(Focus::Point(350.0, 360.0)));
+        assert_eq!(focus("anna"), None);
+        assert_eq!(letters_at("bottom"), Some(At::Side(0.5, 1.0)));
+        assert_eq!(letters_at("50%, 80%"), Some(At::Point(0.5, 0.8)));
+        assert_eq!(letters_at("100,200"), Some(At::Corner(100.0, 200.0)));
+        assert_eq!(ink("Yellow"), Ink::hex("ffd60a"));
+        assert_eq!(ink("plaid"), None);
+        for (text, by) in [("+10%", 0.1), ("10%", 0.1), ("110%", 0.1), ("1.1", 0.1), ("-10%", -0.1), ("0.9", -0.1), ("90%", -0.1), ("50%", -0.5)] {
+            assert!((more(text).unwrap() - by).abs() < 1e-9, "{text}");
+        }
+        assert_eq!(more("loud"), None);
+        assert_eq!(tag("Author = Anna=B"), Some(("artist".into(), "Anna=B".into())));
+        assert_eq!(tag("Anna"), None);
+    }
+
+    #[test]
+    fn letters_say_when_they_are_there() {
+        let l = |t: &str| {
+            let l = letters(t);
+            (l.text, l.from, l.to)
+        };
+        assert_eq!(l("ANNA@1-4"), ("ANNA".into(), 1.0, Some(4.0)));
+        assert_eq!(l("ANNA@0:03"), ("ANNA".into(), 3.0, None));
+        assert_eq!(l("mail@anna.jp"), ("mail@anna.jp".into(), 0.0, None));
+    }
+
+    #[test]
+    fn chapters_are_read_as_people_write_them() {
+        let names = |t: &str| {
+            let c = chapters(t).unwrap();
+            c.iter().map(|c| format!("{} {}", c.0, c.1)).collect::<Vec<_>>()
+        };
+        let want = ["0 Intro", "20 Talk, with Anna", "3661 End"];
+        assert_eq!(names("0:00 Intro, 0:20 Talk, with Anna, 1:01:01 End"), want);
+        assert_eq!(names("00:00 - Intro\n[0:20] Talk, with Anna\n1:01:01=End"), want);
+        assert_eq!(names("Intro 0:00; Talk, with Anna (0:20); End@1:01:01"), want);
+        assert_eq!(names("0 Intro, 20 Talk"), ["0 Intro", "20 Talk"]);
+        assert_eq!(names("0:00, 0:20 3 things"), ["0 Chapter 1", "20 3 things"]);
+        assert_eq!(chapters("Intro, Talk"), None);
         assert_eq!(measured("900KB"), Some((900.0, "kb".into())));
     }
 
     #[test]
     fn no_name_belongs_to_two_wishes() {
         let mut all: Vec<&str> = WISHES.iter().flat_map(|w| w.0.iter().copied()).collect();
-        all.extend(common_plain().iter().flat_map(|o| o.names.clone()));
+        all.extend(common_of(&SHARED, 18).iter().flat_map(|o| o.names.clone()));
         let n = all.len();
         all.sort_unstable();
         all.dedup();

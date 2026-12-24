@@ -86,14 +86,16 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | したいこと | 書くこと |
 |---|---|
 | 一部だけにする、一部を抜く | `--from 0:10 --to 0:40` · `--last 5` · `--only 0:05-0:09,1:00-1:04` · `--cut 12-15` |
-| 何本かをつなぐ | `edit a.mp4 b.mp4@5-12 -o out.mp4` |
-| 形を変える（話している人を追う） | `--frame 9:16` · `1:1` · `4:5`。全体を残すなら `--bars` か `--fit blur` |
+| 何本かをつなぐ | `edit a.mp4 b.mp4@5-12 -o out.mp4`。`--crossfade 1` で溶けるようにつながる |
+| 形を変える（話している人を追う） | `--frame 9:16` · `1:1` · `4:5`。全体を残すなら `--bars` か `--fit blur`。顔ではなくここを、なら `--focus left` · `350,360` |
 | 出す場所に合わせる | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
-| 文字を載せる | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--logo logo.png` |
-| 音を変える | `--lufs -14` · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--mute` |
-| 間を詰める、速さ、フェード | `--no-pauses` · `--speed 2` · `--fade 1` |
+| 文字を載せる | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--text "アンナ@1-4"` · `--logo logo.png` |
+| 音を変える | `--lufs -14` · `--clean`（うなりと雑音を取る） · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--sound-delay 0.2` · `--mute` |
+| 間を詰める、速さ、フェード | `--no-pauses` · `--trim`（前後の無音だけ） · `--speed 2` · `--fade 1` |
+| 明るさや色 | `--brightness +10%` · `--contrast +10%` · `--saturation -20%` · `--grayscale` |
+| 章とタグ | `--chapters "0:00 はじめに, 0:20 本題"` · `--tag artist=Anna` · `--no-tags` |
 | 小さくする | `--max-mb 10` · `--smaller` · `--size 720p` |
-| 動画以外にする | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` |
+| 動画以外にする | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` · `-o talk.srt`（話した言葉） |
 
 全部の一覧は `ffmpeg-skill edit --help` にあります。
 

@@ -28,6 +28,7 @@ pub struct Plan {
 }
 
 /// The part of the source's picture that is shown.
+#[derive(Clone, Debug)]
 pub struct Window {
     /// It moves from side to side; else up and down.
     pub across: bool,
@@ -294,7 +295,7 @@ pub fn free(
     tall: f64,
     faces: &[(u64, Face)],
     span: (u64, u64),
-    taken: Option<(f64, f64)>,
+    taken: &[(f64, f64)],
 ) -> f64 {
     let near: Vec<&Face> = faces
         .iter()
@@ -313,7 +314,7 @@ pub fn free(
             })
             .filter(|o| *o > 0.0)
             .collect();
-        if taken.is_some_and(|(p, q)| b > p && a < q) {
+        if taken.iter().any(|(p, q)| b > *p && a < *q) {
             f64::INFINITY
         } else if 10 * over.len() > near.len() {
             over.iter().sum()
@@ -452,7 +453,7 @@ pub fn plan(
             [low, low - 0.03, low - 0.06]
         };
         let from = if upright { 0.55 } else { low - 0.06 };
-        free(&places, (from, low), tall, &faces, (0, frames), None)
+        free(&places, (from, low), tall, &faces, (0, frames), &[])
     });
     let title = e
         .title
@@ -462,8 +463,8 @@ pub fn plan(
             let mut title =
                 captions::Title::laid_out(t.trim(), &h.language, &frame, room(&safe), letters);
             title.frames = frame.at(3.0).min(frames);
-            let taken =
-                (!pages.is_empty()).then_some((captions_at - tall / 2.0, captions_at + tall / 2.0));
+            let captions = [(captions_at - tall / 2.0, captions_at + tall / 2.0)];
+            let taken = &captions[..usize::from(!pages.is_empty())];
             let tall = title.height() as f64 / hh as f64;
             let top = safe.top + tall / 2.0 + 0.01;
             title.at = e.title_at.unwrap_or_else(|| {

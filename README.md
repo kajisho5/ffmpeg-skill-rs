@@ -90,14 +90,16 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | You want | You add |
 |---|---|
 | a part of it, or without a part | `--from 0:10 --to 0:40` · `--last 5` · `--only 0:05-0:09,1:00-1:04` · `--cut 12-15` |
-| several clips in one | `edit a.mp4 b.mp4@5-12 -o out.mp4` |
-| another shape, following whoever speaks | `--frame 9:16` · `1:1` · `4:5`, or all of it with `--bars` or `--fit blur` |
+| several clips in one | `edit a.mp4 b.mp4@5-12 -o out.mp4`, each melting into the next with `--crossfade 1` |
+| another shape, following whoever speaks | `--frame 9:16` · `1:1` · `4:5`, or all of it with `--bars` or `--fit blur`; not a face but this: `--focus left` · `350,360` |
 | it ready for a place | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
-| words on it | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--logo logo.png` |
-| other sound | `--lufs -14` · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--mute` |
-| no pauses, another speed, fades | `--no-pauses` · `--speed 2` · `--fade 1` |
+| words on it | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--text "ANNA@1-4"` · `--logo logo.png` |
+| other sound | `--lufs -14` · `--clean` (hum and noise out) · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--sound-delay 0.2` · `--mute` |
+| no pauses, another speed, fades | `--no-pauses` · `--trim` (silence at the ends) · `--speed 2` · `--fade 1` |
+| other light | `--brightness +10%` · `--contrast +10%` · `--saturation -20%` · `--grayscale` |
+| chapters and tags | `--chapters "0:00 Intro, 0:20 Talk"` · `--tag artist=Anna` · `--no-tags` |
 | a small file | `--max-mb 10` · `--smaller` · `--size 720p` |
-| something that is not a video | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` |
+| something that is not a video | `-o clip.gif` · `-o sound.mp3` · `-o frame.jpg --at 4` · `-o talk.srt` (what is said) |
 
 `ffmpeg-skill edit --help` has all of them.
 

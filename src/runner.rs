@@ -18,7 +18,8 @@ pub use crate::os::{
 };
 use crate::py::{cmdline, g, repr, round_int};
 use crate::state::{
-    DieOpts, PROBE_TIMEOUT, die, die_with, info, not_ported, note, record_fallback, refuse, st,
+    DieOpts, PROBE_TIMEOUT, die, die_with, info, not_ported, note, record_fallback, record_quietly,
+    refuse, st, warn,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -129,13 +130,65 @@ pub fn require_tool(name: &str) -> String {
             },
         );
     }
-    if v == (0, 0) || !release || !(6..=9).contains(&v.0) {
-        not_ported(
-            "ffmpeg-skill",
-            "the untested-build warning (an FFmpeg outside 6.x-9.x or a git build)",
-        );
+    if let Some((build, why)) = untested(v, release) {
+        note_untested(v, build, &why);
     }
     path
+}
+
+/// The FFmpeg majors the tests run on.
+const TESTED: (i64, i64) = (6, 9);
+
+/// What kind of build this is and why the tests do not cover it; None when they do.
+pub fn untested(v: (i64, i64), release: bool) -> Option<(&'static str, String)> {
+    let (lo, hi) = TESTED;
+    if v == (0, 0) {
+        Some(("unknown", "its version could not be read".into()))
+    } else if !release {
+        Some((
+            "git",
+            format!(
+                "a git or vendor build (FFmpeg {} from libavutil), so its release cannot be matched to the tested {lo}.x-{hi}.x",
+                v.0
+            ),
+        ))
+    } else if (lo..=hi).contains(&v.0) {
+        None
+    } else {
+        Some((
+            "release",
+            format!("the test suite runs FFmpeg {lo}.x-{hi}.x"),
+        ))
+    }
+}
+
+/// Said once a run. `edit`, `make` and `review` measure what they made, so there it stands in the result
+/// document only, and `doctor` says it.
+fn note_untested(v: (i64, i64), build: &str, why: &str) {
+    const CODE: &str = "ffmpeg_version_untested";
+    if st().warnings.iter().any(|w| w["code"] == CODE) {
+        return;
+    }
+    let version = match build {
+        "unknown" => None,
+        "release" => Some(format!("{}.{}", v.0, v.1)),
+        _ => Some(v.0.to_string()),
+    };
+    let text = format!(
+        "FFmpeg {} on PATH: {why}; the results are not covered by the test suite on this build",
+        version.as_deref().unwrap_or("(version unknown)")
+    );
+    let tested = format!("{}.x-{}.x", TESTED.0, TESTED.1);
+    let more = vec![
+        ("version", json!(version)),
+        ("build", json!(build)),
+        ("tested", json!(tested)),
+    ];
+    if crate::tools::find(&crate::args::tool()).is_some() {
+        warn(&text, CODE, more);
+    } else {
+        record_quietly(&text, CODE, more);
+    }
 }
 
 fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
@@ -2192,110 +2245,7 @@ fn pin_aac_coder(cmd: Vec<String>) -> Vec<String> {
     out
 }
 
-/// The lock beside an output while it is written: a second run writing the same file is refused.
-pub struct Lock(Option<String>);
-
-/// A held lock: (message, hint, details).
-type Held = (String, String, Value);
-
-impl Lock {
-    pub fn take(output: &str) -> Lock {
-        Lock::acquire(output).unwrap_or_else(|(msg, hint, details)| {
-            refuse("input", "output_locked", msg, Some(hint), details)
-        })
-    }
-
-    pub fn acquire(output: &str) -> Result<Lock, Held> {
-        if output == "-" || output.starts_with("pipe:") || output.starts_with('-') {
-            return Ok(Lock(None));
-        }
-        let abs = abspath(output);
-        let path = path_join(&dirname(&abs), &format!(".{}.ffskill-lock", basename(&abs)));
-        // written and dated under a name of its own, then linked: never read empty
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let tmp = format!(
-            "{path}.{}-{}.new",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        use std::io::Write;
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .and_then(|mut f| {
-                write!(f, "{}", std::process::id())?;
-                // the mtime says when the lock is past its holder's own time limit, less an hour
-                let limit = child_limit().unwrap_or(LOCK_UNLIMITED);
-                let until = std::time::SystemTime::now() + Duration::from_secs_f64(limit);
-                let _ = f.set_modified(until - Duration::from_secs(LOCK_HOUR));
-                drop(f); // closed before the link: Windows links and removes only a closed file
-                std::fs::hard_link(&tmp, &path)?;
-                // kept open while it is held: on Windows no other run can remove it then
-                os::held(std::fs::OpenOptions::new().write(true)).open(&path)
-            });
-        let _ = std::fs::remove_file(&tmp);
-        match made {
-            Ok(f) => {
-                st().locks.push((path.clone(), f));
-                Ok(Lock(Some(path)))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(held_lock(&path, &abs)),
-            Err(_) => not_ported("ffmpeg-skill", "running without an output lock"),
-        }
-    }
-}
-
-const LOCK_HOUR: u64 = 3600;
-const LOCK_UNLIMITED: f64 = 10.0 * 365.0 * 86400.0;
-
-/// The refusal of a lock another run holds. A stale one (its process gone, or past its time limit)
-/// is taken over by the reference, which this port does not do.
-fn held_lock(path: &str, output: &str) -> Held {
-    let stale = || -> ! { not_ported("ffmpeg-skill", "taking over a stale output lock") };
-    let pid: i32 = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| t.trim().parse().ok())
-        .filter(|p| *p > 0)
-        .unwrap_or_else(|| stale());
-    let deadline = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map(|t| t + Duration::from_secs(LOCK_HOUR))
-        .unwrap_or_else(|_| stale());
-    if !crate::signals::alive(pid) || std::time::SystemTime::now() > deadline {
-        stale();
-    }
-    let name = basename(output);
-    (
-        format!(
-            "another run is writing {} right now (lock {path}, pid {pid}); wait for it or choose a different --output/-o path",
-            repr(&name)
-        ),
-        format!(
-            "wait for that run, or choose another -o path; if pid {pid} is not an ffmpeg-skill run, delete {path}"
-        ),
-        json!({"lock": path, "output": output, "pid": pid, "pid_alive": true,
-            "deadline": crate::stagecache::utc_text(deadline), "why": "held"}),
-    )
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            st().locks.retain(|(x, _)| x != p); // closed first: Windows keeps an open file's name
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-/// Remove the output locks this run holds (before an exit that skips Drop).
-pub fn release_locks() {
-    let locks = std::mem::take(&mut st().locks);
-    for (p, held) in locks {
-        drop(held);
-        let _ = std::fs::remove_file(p);
-    }
-}
+pub use crate::lock::{Held, Lock, release_locks};
 
 pub fn reserve_sibling(output: &str) -> String {
     let (d, base) = (dirname(output), basename(output));

@@ -171,6 +171,13 @@ pub fn common(crf_default: i128) -> Vec<Opt> {
     ]
 }
 
+/// Those of the shared options a command does something with, so it has no others.
+pub fn common_of(dests: &[&str], crf_default: i128) -> Vec<Opt> {
+    let mut all = common(crf_default);
+    all.retain(|o| dests.contains(&o.dest));
+    all
+}
+
 /// The options add_common() gives a tool that does not encode (no --codec, --quality, --hw).
 pub fn common_plain() -> Vec<Opt> {
     common(0)
@@ -228,22 +235,14 @@ impl Parsed {
     }
 }
 
+/// A value below zero, whatever its unit: `-3`, `-.5`, `-3dB`, `-10%`, `-500ms`. No option begins
+/// with a digit.
 fn negative_number(s: &str) -> bool {
-    // ^-\d+$|^-\d*\.\d+$
     let Some(r) = s.strip_prefix('-') else {
         return false;
     };
-    if !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    match r.split_once('.') {
-        Some((a, b)) => {
-            a.chars().all(|c| c.is_ascii_digit())
-                && !b.is_empty()
-                && b.chars().all(|c| c.is_ascii_digit())
-        }
-        None => false,
-    }
+    let digits = r.strip_prefix('.').unwrap_or(r);
+    digits.starts_with(|c: char| c.is_ascii_digit())
 }
 
 fn looks_optional(s: &str) -> bool {

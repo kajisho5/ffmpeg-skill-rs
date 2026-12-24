@@ -10,6 +10,8 @@ pub enum Kind {
     /// One picture.
     Still,
     Sound,
+    /// What is said, written down.
+    Words,
 }
 
 const EXTENSIONS: &[(&str, Kind)] = &[
@@ -30,6 +32,9 @@ const EXTENSIONS: &[(&str, Kind)] = &[
     ("flac", Kind::Sound),
     ("ogg", Kind::Sound),
     ("opus", Kind::Sound),
+    ("srt", Kind::Words),
+    ("vtt", Kind::Words),
+    ("txt", Kind::Words),
 ];
 
 pub fn ext(path: &str) -> String {

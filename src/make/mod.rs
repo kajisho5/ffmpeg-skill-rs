@@ -4,6 +4,7 @@
 pub(crate) mod cache;
 pub(crate) mod captions;
 pub(crate) mod checks;
+pub(crate) mod clean;
 pub(crate) mod facts;
 pub(crate) mod graph;
 pub(crate) mod level;

@@ -25,6 +25,7 @@ pub mod fitting;
 pub mod helps;
 pub mod layers;
 pub mod levels;
+pub mod lock;
 pub mod longfilter;
 pub mod mixing;
 pub mod os;

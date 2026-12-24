@@ -13,7 +13,7 @@ use editing::edit::{self, Edit};
 use editing::facts::Heard;
 use editing::places::{FRAMES, PLACES};
 use editing::{camera, pace, plan, sentences};
-use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse};
+use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common_of, opt, parse};
 use ffskill::emit::emit;
 use ffskill::probe::{Role, probe};
 use ffskill::runner::refuse_env;
@@ -150,7 +150,17 @@ fn options() -> Vec<Opt> {
             "veryfast",
         ),
     ];
-    o.extend(common(18));
+    o.extend(common_of(
+        &[
+            "overwrite",
+            "dry_run",
+            "json",
+            "json_brief",
+            "timeout",
+            "progress",
+        ],
+        18,
+    ));
     o
 }
 

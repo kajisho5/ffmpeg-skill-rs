@@ -7,6 +7,7 @@ use ffskill::probe::{Role, probe};
 use ffskill::state::die;
 use serde_json::Value;
 
+#[derive(Clone)]
 pub struct Source {
     pub path: String,
     pub meta: Value,
@@ -83,6 +84,11 @@ impl Source {
             still: is_still_input(&meta),
             meta,
         }
+    }
+
+    /// How many channels its first sound track has.
+    pub fn channels(&self) -> i64 {
+        self.meta["audio"]["channels"].as_i64().unwrap_or(0)
     }
 
     /// [`open_at`] for a command whose only file this is.

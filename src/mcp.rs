@@ -40,15 +40,18 @@ fn tools() -> Value {
                 "type": "object",
                 "properties": {
                     "inputs": {"type": "array", "items": {"type": "string"}},
-                    "output": text("its extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav"),
+                    "output": text("its extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav srt vtt txt"),
                     "wishes": {
                         "type": "object",
                         "description": "from, to (\"0:10\"), first, last (seconds), only (\"0:05-0:09,1:00-1:04\"), cut \
-    (\"12-15\"); frame (\"9:16\" 1:1 4:5 16:9: fills it, follows a face; bars: true shows all of it), size (\"720p\"), width, \
-    max_mb, smaller: true; for (tiktok reels shorts x linkedin youtube: that place's frame and loudness); rotate (90), \
-    flip (\"h\"), fps, grayscale: true; captions (a file, or \"auto\" from the speech), title, logo; fade, fade_in, \
-    fade_out (seconds); speed (2), no_pauses: true; mute: true, lufs (-14), gain (dB), audio (instead of its own), music \
-    (under it); at (the moment, for one picture); overwrite: true"
+    (\"12-15\"); crossfade (seconds, between pieces); frame (\"9:16\" 1:1 4:5 16:9: fills it, follows a face; focus: \
+    \"left\" or \"350,360\" is kept in view instead; bars: true shows all of it), size (\"720p\"), width, max_mb, smaller: \
+    true; for (tiktok reels shorts x linkedin youtube: that place's frame and loudness); rotate (90), flip (\"h\"), fps, \
+    grayscale: true, brightness (\"+10%\"), contrast, saturation; captions (a file, or \"auto\" from the speech), \
+    captions_to (\"out.srt\" or \"track\", not on the picture), title, text ([\"ANNA@1-4\"], text_at \"bottom-left\"), logo; \
+    fade, fade_in, fade_out (seconds); speed (2), no_pauses: true, trim: true (silence at both ends); mute: true, lufs \
+    (-14), clean: true (hum and noise out), gain (dB), audio (instead of its own), music (under it); chapters (\"0:00 \
+    Intro, 0:20 Talk\"), tag ([\"artist=Anna\"]); at (the moment, for one picture); overwrite: true"
                     }
                 },
                 "required": ["inputs", "output"]
@@ -209,7 +212,7 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
             if inputs.is_empty() {
                 return Err("edit needs inputs".into());
             }
-            let more = options(&a["wishes"], &[])?;
+            let more = options(&a["wishes"], &["--text", "--tag"])?;
             [
                 vec!["edit".into()],
                 inputs,
