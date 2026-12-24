@@ -7,6 +7,7 @@ pub mod breaks;
 pub mod camera;
 pub mod captions;
 pub mod clock;
+pub mod colours;
 pub mod edit;
 pub mod facts;
 pub mod near;

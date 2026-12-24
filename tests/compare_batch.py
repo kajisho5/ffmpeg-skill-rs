@@ -18,6 +18,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import changes
 from words import help_now as now
 
 _AV = "-map 0:v -map 1:a -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 5 -c:a aac -shortest"
@@ -202,8 +203,8 @@ PROJECT_CASES = [
     ("a project whose output is there", PJ(_P), _IN + ["in/out/a_out.mp4=a.mp4"], _RUN),
     ("a project, then edited", PJ({**_P, "captions": {"text": "cues.txt", "size": 14}}), _IN + ["cues.txt"],
      [_RUN, _RUN, ["WRITE:cues.txt=0-0.9 New\n"] + _RUN + ["--overwrite"]]),
-    ("a project, stored by the reference", PJ({**_P, "brand": "brand.json"}), _IN + ["brand.json={\"logo\": \"logo.png\"}", "logo.png"],
-     [["PY"] + _RUN, _RUN, ["WRITE:brand.json={\"logo\": null}"] + _RUN + ["--overwrite"]]),
+    ("a project with a brand, then without its logo", PJ({**_P, "brand": "brand.json"}), _IN + ["brand.json={\"logo\": \"logo.png\"}", "logo.png"],
+     [_RUN, _RUN, ["WRITE:brand.json={\"logo\": null}"] + _RUN + ["--overwrite"]]),
 ]
 
 _CAP = ["caption.py", "{in}", "--srt", "<d>/subs.srt", "-o", "{out}"]
@@ -212,8 +213,7 @@ CACHE_CASES = [
     ("served from the cache, text", R(_PROXY), _TWO, [_RUN, _RUN + ["NOJSON"]]),
     ("served from the cache, a dry run", R(_CUT), _TWO, [_RUN, _DRY]),
     ("one served, one planned", R(_COPY), _IN, [_RUN, ["WRITE:in/b.mov"] + _DRY]),
-    ("served from the reference's cache", R(_CUT, _PROXY), _TWO, [["PY"] + _RUN, _RUN]),
-    ("served to the reference", R(_CUT, _PROXY), _TWO, [_RUN, ["PY"] + _RUN]),
+    ("two steps served from the cache", R(_CUT, _PROXY), _TWO, [_RUN, _RUN]),
     ("--force", R(_PROXY), _IN, [_RUN, _RUN + ["--force"], _RUN + ["--force", "--overwrite"]]),
     ("the output changed", R(_PROXY), _TWO, [_RUN, ["DAMAGE:in/out/a_out.mp4"] + _RUN, _RUN + ["--overwrite"], _RUN]),
     ("the output gone", R(_PROXY), _TWO, [_RUN, ["RM:in/out/a_out.mp4"] + _RUN, _RUN]),
@@ -223,14 +223,14 @@ CACHE_CASES = [
     ("an edited source", R(_PROXY), _IN, [_RUN, ["WRITE:in/a.mp4=b.mov"] + _RUN + ["--overwrite"]]),
     ("an edited side input", R(_CAP), _IN + ["subs.srt"],
      [_RUN, _RUN, ["WRITE:subs.srt=1\n00:00:00,000 --> 00:00:00,500\nNew\n\n"] + _RUN + ["--overwrite"]]),
-    ("a side input with a language", R([*_CAP[:3], "<d>/subs.srt:en", *_CAP[4:]]), _IN + ["subs.srt"], [["PY"] + _RUN, _RUN]),
+    ("a side input with a language", R([*_CAP[:3], "<d>/subs.srt:en", *_CAP[4:]]), _IN + ["subs.srt"], [_RUN, _RUN]),
     ("a side input named through {in}", R(["overlay.py", "{in}", "--image", "{in}.png", "-o", "{out}"]), _IN + ["in/a.mp4.png=logo.png"],
-     [["PY"] + _RUN, _RUN, ["RM:in/a.mp4.png"] + _RUN + ["--overwrite"]]),
+     [_RUN, _RUN, ["RM:in/a.mp4.png"] + _RUN + ["--overwrite"]]),
     ("a side input of a later step", R(_PROXY, ["probe.py", "{in}.x"]), _IN, [_RUN, _RUN]),
     ("a brand's logo", R(["caption.py", "{in}", "--text", "<d>/cues.txt", "--brand", "<d>/brand.json", "-o", "{out}"]),
-     _IN + ["brand.json={\"logo\": \"logo.png\"}", "logo.png", "cues.txt"], [["PY"] + _RUN, _RUN, ["RM:logo.png"] + _RUN + ["--overwrite"]]),
-    ("a non-ASCII recipe", R(_PROXY, suffix="_é\u3042\U0001f600\x7f"), _IN, [["PY"] + _RUN, _RUN]),
-    ("checks from the cache", R(_CHECK), _TWO, [["PY"] + _RUN, _RUN]),
+     _IN + ["brand.json={\"logo\": \"logo.png\"}", "logo.png", "cues.txt"], [_RUN, _RUN, ["RM:logo.png"] + _RUN + ["--overwrite"]]),
+    ("a non-ASCII recipe", R(_PROXY, suffix="_é\u3042\U0001f600\x7f"), _IN, [_RUN, _RUN]),
+    ("checks from the cache", R(_CHECK), _TWO, [_RUN, _RUN]),
     ("a check last from the cache", R(_PROXY, _PROBE), _IN, [_RUN, _RUN]),
     ("cuts from the cache", R(_COPY, _CUT), _TWO, [_RUN, _RUN]),
     ("--jobs 2 from the cache", R(_PROXY), _TWO, [_RUN + ["--jobs", "2"], _RUN + ["--jobs", "2"]]),
@@ -307,7 +307,7 @@ _OUTSIDE_TREE = _IN + ["outside/keep.mp4=a.mp4", "in/away->../outside", "in/away
 _OV = _RUN + ["--overwrite"]
 _VERIFY = "outside: a verification's folder"
 # Left outside by the reference, and by the port with it: verify.py makes its --out folder without the check. On a file it
-# can read it also writes its cue file there; the port refuses those runs (REFUSED).
+# can read it also writes its cue file there.
 KNOWN_OUTSIDE = {_VERIFY}
 OUTSIDE_CASES = [
     *[(f"outside: {n}", {**r, **_OUTSIDE_FILES}, _OUTSIDE_TREE, _RUN) for n, r in _WRITERS],
@@ -452,8 +452,8 @@ WATCH_CASES = [
      {"argv": _RUN + ["--jobs", "2"], "do": [("FILE:in/out/long_out.mp4", ""), ("FILE:in/out/m_out.mp4", "WAIT:0.5"), ("", "INT")]}),
 ]
 
-# ---- a plan of batch (the reference writes it), run by render
-_PLAN = ["PY"] + _RUN + ["--plan", "plan.json"]
+# ---- a plan of batch, run by render
+_PLAN = _RUN + ["--plan", "plan.json"]
 _DO = ["TOOL:render", "plan.json"]
 PLAN_CASES = [
     ("a plan", R(_CUT, _PROXY), _TWO, [_PLAN, _DO]),
@@ -468,21 +468,20 @@ PLAN_CASES = [
     ("a plan of a batch that writes outside", R(["proxy.py", "{in}", "-o", "outside/x.mp4"]), _IN + ["outside/keep.mp4=a.mp4"], [_PLAN, _DO]),
 ]
 
-REFUSED = [
-    (R(_PROXY), _IN, _RUN + ["--hw"]),
-    (R(_PROXY), _IN, _RUN + ["--plan", "plan.json"]),
-    (R(["cut.py", "{in}", "--start", "0", "--end", "0.5", "--snap", "beats", "-o", "{out}"]), _IN, _RUN),
-    (R(_PROXY, ["proxy.py", "{in}", "--hw", "-o", "{out}"]), _TWO, _RUN),
-    (R(_PROXY, ["proxy.py", "{in}", "--hw", "-o", "{out}"]), _TWO, _RUN + ["--jobs", "2"]),
-    (PJ({**_P, "overlays": [{"text": "\u3053"}]}), _IN, _RUN),
-    (N({"steps": [["proxy.py", "{in}", "--hw", "-o", "{out}"]]}), _SUB, _RUN),
-    (_side("verify.py", "--out", f"{_OUT}/v", "--keep"), _IN, _RUN),
-    (V('{"steps": [["proxy.py", NaN]]}'), _IN, _RUN),
-    (PJ({"clips": "abc"}), _IN, _RUN),
+LATER_CASES = [  # what the port refused for a while
+    ("--hw", R(_PROXY), _IN, _RUN + ["--hw"]),
+    ("--plan", R(_PROXY), _IN, _RUN + ["--plan", "plan.json"]),
+    ("a cut snapped to beats", R(["cut.py", "{in}", "--start", "0", "--end", "0.5", "--snap", "beats", "-o", "{out}"]), _IN, _RUN),
+    ("a step with --hw", R(_PROXY, ["proxy.py", "{in}", "--hw", "-o", "{out}"]), _TWO, _RUN),
+    ("a step with --hw, --jobs 2", R(_PROXY, ["proxy.py", "{in}", "--hw", "-o", "{out}"]), _TWO, _RUN + ["--jobs", "2"]),
+    ("a project with a Japanese text", PJ({**_P, "overlays": [{"text": "\u3053"}]}), _IN, _RUN),
+    ("a nested batch with --hw", N({"steps": [["proxy.py", "{in}", "--hw", "-o", "{out}"]]}), _SUB, _RUN),
+    ("a step that is no number", V('{"steps": [["proxy.py", NaN]]}'), _IN, _RUN),
+    ("a project whose clips are a word", PJ({"clips": "abc"}), _IN, _RUN),
 ]
 
 GROUPS = {"VALIDATION": VALIDATION_CASES, "GLOB": GLOB_CASES, "RUN": RUN_CASES, "PROJECT": PROJECT_CASES, "CACHE": CACHE_CASES,
-          "OUTSIDE": OUTSIDE_CASES, "NESTED": NESTED_CASES, "ROOTS": ROOTS_CASES, "WATCH": WATCH_CASES, "PLAN": PLAN_CASES, "EVERY": EVERY_CASES}
+          "OUTSIDE": OUTSIDE_CASES, "NESTED": NESTED_CASES, "ROOTS": ROOTS_CASES, "WATCH": WATCH_CASES, "PLAN": PLAN_CASES, "EVERY": EVERY_CASES, "LATER": LATER_CASES}
 CASES = sum(GROUPS.values(), [])
 
 _TMP = r"[A-Za-z0-9_]{8}"
@@ -497,7 +496,7 @@ _MASKS = [(re.compile(p), r) for p, r in (
     (rf"/tmp{_TMP}\.txt", "/tmp<tmp>.txt"),
     (r"chapters-\d+-", "chapters-<pid>-"),
     (r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]"),
-    (r"(^|\s)\S*/ffmpeg(?= )", r"\1ffmpeg"),
+    (r'(^|[\s"])[^\s"]*/ffmpeg(?= )', r"\1ffmpeg"),
     (r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", "<now>"),
     (r'"(seconds|pid|mtime_ns|ino|dev|elapsed_seconds)": [0-9.]+', r'"\1": 0'),
     # a file that holds the case's own folder: a plan, a recipe
@@ -650,7 +649,8 @@ def _run(cmd, cwd, env, script, d: Path, fx: Path):
     return p.returncode, "".join(out), "".join(err)
 
 
-def run_case(base, py_base, files, tree, argv, d: Path, fx: Path):
+def run_case(base, new, files, tree, argv, d: Path, fx: Path):
+    """`new`: this side is 5.0; None: both are 4.x, and nothing is brought to another form."""
     d.mkdir()
     (d / "tmp").mkdir()
     (d / "in").mkdir()
@@ -671,9 +671,7 @@ def run_case(base, py_base, files, tree, argv, d: Path, fx: Path):
         cmd, cwd, as_json = list(base), d, "NOJSON" not in run
         for a in run:
             a = a.replace("<d>", str(d))
-            if a == "PY":
-                cmd[:len(base)] = py_base
-            elif a.startswith("ENV:"):
+            if a.startswith("ENV:"):
                 k, _, v = a[4:].partition("=")
                 env[k] = v
                 if k == "FFMPEG_SKILL_ROOTS" and "in/r.json" in run:
@@ -689,8 +687,8 @@ def run_case(base, py_base, files, tree, argv, d: Path, fx: Path):
             cmd.append("--json")
         code, stdout, stderr = _run(cmd, cwd, env, script, d, fx)
         o = {"exit": code}
-        if code == 2:  # argparse's refusal, or one of the port's own: no document in either contract
-            o["stdout"], o["not_ported"] = _refused(stdout, d), "not ported to Rust yet" in stderr
+        if code == 2:  # a call that was not understood: no document in either contract
+            o["stdout"] = _refused(stdout, d)
         else:
             try:
                 o["doc"] = _mask(json.loads(stdout), d)
@@ -702,11 +700,11 @@ def run_case(base, py_base, files, tree, argv, d: Path, fx: Path):
                 o["said"][:n] = sorted(o["said"][:n])
         o["files"] = _files(d)
         o["outside"] = sorted(n for n in o["files"] if n.startswith("outside/") and n not in had)
-        seen.append(o)
+        seen.append(o if new is None else changes.batched(o, new))
     return seen
 
 
-def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", cases=None, refused=None):
+def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", cases=None):
     fx = work / "batch_fixtures"
     fx.mkdir()
     for name, spec in FIXTURES:
@@ -720,7 +718,7 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
         def side(who):
             d = work / f"batch_{i:03d}_{who[0]}"
             try:
-                return run_case(who[1], py_base, files, tree, argv, d, fx)
+                return run_case(who[1], None if py_twice else who[0] == "rs", files, tree, argv, d, fx)
             finally:
                 shutil.rmtree(d, ignore_errors=True)
         with ThreadPoolExecutor(2) as pool:
@@ -736,16 +734,4 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
             b = json.dumps(got["rs"], indent=1, sort_keys=True, ensure_ascii=False).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:400])
-    bad = 0
-    if not py_twice and not only and refused is None:
-        for j, (files, tree, argv) in enumerate(REFUSED):
-            d = work / f"batch_refused_{j:02d}"
-            run_case(["true"], py_base, files, tree, argv, d, fx)
-            before = set(_files(d))
-            shutil.rmtree(d)
-            o = run_case(rs_base, py_base, files, tree, argv, d, fx)[0]
-            made = sorted(set(o["files"]) - before)
-            ok = o["exit"] == 2 and o["not_ported"] and not o["stdout"] and not made
-            bad += not ok
-            print(f"{'refused' if ok else 'NOT REFUSED'}  batch {json.dumps(files, ensure_ascii=False)[:150]} {' '.join(argv)} {made or ''}")
-    return len(cases), failures + bad
+    return len(cases), failures

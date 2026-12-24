@@ -10,8 +10,8 @@ use crate::decision::{
     X264_PRESETS, aac_args, cfr_args, default_output, fmt_secs, video_args, with_cfr,
 };
 use crate::emit::emit;
-use crate::probe::{Role, probe};
-use crate::py::{g, py_str};
+use crate::probe::{Role, probe, size_said};
+use crate::py::g;
 use crate::runner::{ffmpeg_base, run_keeping_subtitles};
 use crate::state::{die, die_hint, info, note};
 use serde_json::json;
@@ -232,10 +232,9 @@ pub fn main() {
     let result = probe(&output, Role::Output);
     let v = &result["video"];
     info(&format!(
-        "wrote {output} ({}, {}x{}, yaw={} pitch={})",
+        "wrote {output} ({}, {}, yaw={} pitch={})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(v),
         g(yaw),
         g(pitch)
     ));

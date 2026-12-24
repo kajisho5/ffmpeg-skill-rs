@@ -146,6 +146,8 @@ fn filled(text: &str, o: &Opt) -> String {
     text.replace("%(default)s", &d)
         .replace("%(default)g", &d)
         .replace("%%", "%")
+        // every rate there is; it is read here, and tells a caller nothing
+        .replace(" (0.0005..1000000)", "")
 }
 
 /// The whole of a command's `--help`. `files` is what it takes besides options: "INPUT", "INPUT...".

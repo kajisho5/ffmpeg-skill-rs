@@ -8,7 +8,7 @@
 use crate::args::{Opt, Ty, Val, apply_common, common, opt, parse};
 use crate::decision::{cfr_args, default_output, even, fmt_secs, video_args, with_cfr};
 use crate::emit::emit;
-use crate::probe::{Role, fraction, probe};
+use crate::probe::{Role, fraction, probe, size_said};
 use crate::py::{py_float, py_str};
 use crate::runner::{ffmpeg_base, run_keeping_subtitles};
 use crate::state::{die, info, note};
@@ -189,10 +189,9 @@ pub fn main() {
     let result = probe(&output, Role::Output);
     let rv = &result["video"];
     info(&format!(
-        "wrote {output} ({}, {}x{}, {}, crf {crf})",
+        "wrote {output} ({}, {}, {}, crf {crf})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&rv["width"]),
-        py_str(&rv["height"]),
+        size_said(rv),
         py_str(&rv["codec"])
     ));
     emit(

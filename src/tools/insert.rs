@@ -12,8 +12,8 @@ use crate::decision::{
     video_args_for_source,
 };
 use crate::emit::{emit, result_video};
-use crate::probe::{Role, probe};
-use crate::py::{g, py_float, py_str, round_int};
+use crate::probe::{Role, probe, size_said};
+use crate::py::{g, py_float, round_int};
 use crate::runner::{ffmpeg_base, run_ffmpeg, still_input_args};
 use crate::state::{die, info, note};
 
@@ -209,10 +209,9 @@ pub fn main() {
     let v = result_video(&output, &result);
     let out_fps = v["fps"].as_f64().map_or_else(|| "?".into(), g);
     info(&format!(
-        "wrote {output} ({}, {}x{}, {}fps)",
+        "wrote {output} ({}, {}, {}fps)",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(v),
         out_fps
     ));
     emit(&output, vec![]);

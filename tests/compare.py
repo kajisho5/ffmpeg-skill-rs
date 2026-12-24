@@ -108,10 +108,11 @@ def compare_probe(py_tool, rs_tool, work):
     failures = 0
     for argv in PROBE_CASES:
         got = []
-        for base in ([sys.executable, str(py_tool)], [str(rs_tool)]):
+        for new, base in enumerate(([sys.executable, str(py_tool)], [str(rs_tool)])):
             proc = subprocess.run(base + argv, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
             # ffmpeg's log prefixes carry the address of a context, which differs on every run
-            got.append((proc.returncode, "\n".join(now(ln) for ln in re.sub(r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]", proc.stdout).split("\n"))))
+            text = "\n".join(now(ln) for ln in re.sub(r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]", proc.stdout).split("\n"))
+            got.append((proc.returncode, json.dumps(changes.probed(text, bool(new)), indent=1, sort_keys=True, ensure_ascii=False)))
         same = got[0] == got[1]
         failures += not same
         print(f"{'same' if same else 'DIFF'}  probe {' '.join(argv)}")
@@ -4029,7 +4030,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
     failures = 0
     own = 0
     for i, (name, argv) in enumerate(cases):
-        asked = changes.call(tool, argv)
+        asked = changes.call(tool, argv, name)
         if asked is None and not py_twice:
             own += 1
             continue  # tests/changed.py has it
@@ -4866,7 +4867,7 @@ def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice
     cases = sample([c for c in common + ANALYSIS_CASES[tool] + later if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):
-        asked = changes.call(tool, argv)
+        asked = changes.call(tool, argv, name)
         if asked is None:
             continue
         results = {}

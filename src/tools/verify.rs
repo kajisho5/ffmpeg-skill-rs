@@ -4,9 +4,8 @@
 //! with its reason where it does not apply or --quick drops it), every name the run would write
 //! checked against every input, the steps run as the tools themselves with --json, and a
 //! pass/fail table printed (and written as Markdown with --report); a failed step fails the run as
-//! kind verification. tests/compare.py runs both on the same inputs.
-//!
-//! Not ported yet (refused, exit 2): --profile, --protect-ranges and --source (the pacing gate).
+//! kind verification. --profile, --protect-ranges and --source hold a finished cut against a pacing
+//! profile instead. tests/compare.py runs both on the same inputs.
 
 use crate::analysis::guard_sidecar;
 use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse_many};

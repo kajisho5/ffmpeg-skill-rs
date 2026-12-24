@@ -260,21 +260,17 @@ pub fn load_brand(path: Option<&str>) -> Value {
     Value::Object(brand)
 }
 
-/// color_hex(value): six hex digits, upper case.
+/// The colour of letters and boxes, by name or by digits, as RRGGBB.
 pub fn color_hex(value: &Value) -> String {
     let raw = py_str(value);
-    let v = raw.trim().trim_start_matches('#');
-    let v = if v.len() >= 2 && v[..2].eq_ignore_ascii_case("0x") {
-        &v[2..]
-    } else {
-        v
-    };
-    if v.len() != 6 || !v.chars().all(|c| c.is_ascii_hexdigit()) {
-        die(format!(
-            "colour must be six hex digits RRGGBB (e.g. FFD200 or #ffd200), got '{raw}'; colour names are not accepted here"
-        ));
+    if let Some(c) = editing::colours::read(&raw) {
+        return format!("{c:06X}");
     }
-    v.to_uppercase()
+    let near = crate::color::near_colour(&raw);
+    let meant = near.map_or(String::new(), |n| format!(" (did you mean {n}?)"));
+    die(format!(
+        "'{raw}' is no colour{meant}: give a name (yellow, navy) or six hex digits (FFD200, #ffd200)"
+    ))
 }
 
 /// brand_caption_style(brand): `caption` updated with `styles.caption`, `colour` read as `color`.

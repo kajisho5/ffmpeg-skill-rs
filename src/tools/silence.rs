@@ -10,10 +10,9 @@
 //! --filler takes the filler words out as well, and the sentence flags treat a pause after the end of
 //! a sentence differently, both from measured words: a whisper JSON (--words), or what the speech
 //! model of this machine hears (--transcribe, heard.rs; 4.x called a program somebody had installed).
+//! --profile holds the edit to a pacing profile, --protect-ranges keeps what may not be cut, and
+//! --extract-profile measures a profile from --references.
 //! tests/compare.py runs both on the same inputs and compares the results.
-//!
-//! Not ported yet (refused, exit 2): the pacing profiles (--profile, --protect-ranges,
-//! --extract-profile, --references).
 
 use crate::analysis::{
     PROBED_AUDIO, display_size, guard_sidecar, input_length, probe_soft, run_analysis, sound_clock,

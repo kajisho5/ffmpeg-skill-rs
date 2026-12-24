@@ -13,8 +13,8 @@ use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, r
 use crate::color::{draws_chroma, rgb_chain_to_bt709, validate_color};
 use crate::decision::{X264_PRESETS, fmt_secs, rate_text, time_arg, video_args};
 use crate::emit::emit;
-use crate::probe::{Role, probe};
-use crate::py::{g, py_str};
+use crate::probe::{Role, probe, size_said};
+use crate::py::g;
 use crate::runner::{ffmpeg_base, run_ffmpeg};
 use crate::state::{die, info};
 use serde_json::Value;
@@ -207,10 +207,9 @@ pub fn main() {
     let result = probe(&output, Role::Output);
     let v = &result["video"];
     info(&format!(
-        "wrote {output} ({}, {}x{}, {}fps)",
+        "wrote {output} ({}, {}, {}fps)",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(v),
         g(v["fps"].as_f64().unwrap_or(0.0))
     ));
     let mut extra = vec![];

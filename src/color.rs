@@ -9,6 +9,8 @@ use crate::decision::{is_rgb, rgb_to_bt709_filter, truthy};
 use crate::py::repr;
 use crate::runner::ffmpeg_version;
 use crate::state::{die, st};
+use editing::colours;
+use editing::near::close_match;
 use serde_json::Value;
 
 fn video(meta: &Value) -> &Value {
@@ -74,21 +76,6 @@ pub fn is_neutral_color(value: &str) -> bool {
     false
 }
 
-const FFMPEG_COLOR_NAMES: &str = "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown \
-burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan \
-darkgoldenrod darkgray darkgreen darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred \
-darksalmon darkseagreen darkslateblue darkslategray darkturquoise darkviolet deeppink deepskyblue dimgray \
-dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green \
-greenyellow honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon \
-lightblue lightcoral lightcyan lightgoldenrodyellow lightgreen lightgrey lightpink lightsalmon \
-lightseagreen lightskyblue lightslategray lightsteelblue lightyellow lime limegreen linen magenta maroon \
-mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen \
-mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive \
-olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff \
-peru pink plum powderblue purple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell \
-sienna silver skyblue slateblue slategray snow springgreen steelblue tan teal thistle tomato turquoise \
-violet wheat white whitesmoke yellow yellowgreen random bikeshed";
-
 /// The `@alpha` suffix _COLOR_TOKEN_RE takes: 0, 0.d+, 1, 1.0+, .d+ (ASCII digits).
 fn alpha_ok(a: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
@@ -106,6 +93,12 @@ fn alpha_ok(a: &str) -> bool {
         return digits(r);
     }
     false
+}
+
+/// The colour somebody meant by a name there is none of.
+pub fn near_colour(word: &str) -> Option<String> {
+    let names: Vec<&str> = colours::names().collect();
+    close_match(&word.to_lowercase(), &names)
 }
 
 /// validate_color(value, flag): a plain colour token, or die.
@@ -135,14 +128,13 @@ pub fn validate_color(value: &str, flag: &str) {
         bad();
     }
     let first_alpha = word.chars().next().is_some_and(|c| c.is_alphabetic());
-    let known = FFMPEG_COLOR_NAMES
-        .split(' ')
-        .any(|n| n == word.to_lowercase());
+    let known = colours::known(word) || ["random", "bikeshed"].contains(&&*word.to_lowercase());
     if first_alpha && !known && !is_hex(word, &[6, 8]) {
         die(format!(
-            "{flag} {}: {} is not a colour name ffmpeg knows (`ffmpeg -colors` lists them) nor six or eight hex digits; use a name such as white, or 0xRRGGBB",
+            "{flag} {}: {} is not a colour name ffmpeg knows (`ffmpeg -colors` lists them) nor six or eight hex digits; use a name such as {}, or 0xRRGGBB",
             repr(value),
-            repr(word)
+            repr(word),
+            near_colour(word).unwrap_or_else(|| "white".into())
         ));
     }
 }

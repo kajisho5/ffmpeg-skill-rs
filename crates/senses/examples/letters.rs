@@ -16,7 +16,7 @@ fn main() {
         s.family = f.clone();
     }
     let active: usize = a[5].parse().unwrap();
-    let accent = Ink::hex("#ffd60a").unwrap();
+    let accent = Ink::read("#ffd60a").unwrap();
     let t = std::time::Instant::now();
     let mut n = 0;
     for (i, text) in a[4].split('|').enumerate() {
@@ -45,7 +45,7 @@ fn main() {
                         to - from + size * 0.32,
                         size * 1.14,
                         size * 0.22,
-                        Ink::hex("#6d5dfc").unwrap(),
+                        Ink::read("#6d5dfc").unwrap(),
                     );
                 }
                 l.draw(&mut on, &line, x, y, &s, |_| Ink::WHITE);

@@ -46,8 +46,7 @@ for `caption --font-size`.
 
 ## Order
 
-1. **Finish the port**: `batch`, then the modes the ports refuse (`--plan`, `--hw`, and those in
-   PORTING.md's table), then the fixes released in 4.x since v4.40.43.
+1. **Finish the port** (done): every tool with every mode, and the fixes released in 4.x since v4.40.43.
 2. **Every operating system**: the code that only builds on Unix, then builds and the comparison
    on Linux, macOS and Windows. One program with a subcommand per tool replaces one per tool
    (41 files, 69 MB together).

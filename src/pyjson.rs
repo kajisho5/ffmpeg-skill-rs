@@ -188,6 +188,17 @@ impl Scan<'_> {
         }
     }
 
+    /// Past the comma at `at`, which something has to follow.
+    fn after_comma(&self, at: usize, end: char, what: &str) -> Result<usize, Stop> {
+        let next = self.ws(at + 1);
+        match self.c.get(next) {
+            Some(c) if *c == end => {
+                self.fail(&format!("Illegal trailing comma before end of {what}"), at)
+            }
+            _ => Ok(next),
+        }
+    }
+
     fn value(&self, at: usize, depth: usize) -> Result<(Value, usize), Stop> {
         if depth > 900 {
             // json's own recursion limit, reported with the depth rule's words
@@ -223,7 +234,7 @@ impl Scan<'_> {
                     i = self.ws(next);
                     match self.c.get(i) {
                         Some('}') => return Ok((Value::Object(map), i + 1)),
-                        Some(',') => i = self.ws(i + 1),
+                        Some(',') => i = self.after_comma(i, '}', "object")?,
                         _ => return self.fail("Expecting ',' delimiter", i),
                     }
                 }
@@ -240,7 +251,7 @@ impl Scan<'_> {
                     i = self.ws(next);
                     match self.c.get(i) {
                         Some(']') => return Ok((Value::Array(list), i + 1)),
-                        Some(',') => i = self.ws(i + 1),
+                        Some(',') => i = self.after_comma(i, ']', "array")?,
                         _ => return self.fail("Expecting ',' delimiter", i),
                     }
                 }
@@ -430,7 +441,15 @@ mod tests {
         );
         assert_eq!(
             msg("{\"a\": 1,}"),
-            "Expecting property name enclosed in double quotes: line 1 column 9 (char 8)"
+            "Illegal trailing comma before end of object: line 1 column 8 (char 7)"
+        );
+        assert_eq!(
+            msg("[1, ]"),
+            "Illegal trailing comma before end of array: line 1 column 3 (char 2)"
+        );
+        assert_eq!(
+            msg("{\"a\":1,,}"),
+            "Expecting property name enclosed in double quotes: line 1 column 8 (char 7)"
         );
         assert_eq!(
             msg("[1 2]"),

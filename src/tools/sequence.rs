@@ -14,8 +14,8 @@ use crate::decision::{
 use crate::emit::{emit, result_video};
 use crate::os::path_child;
 use crate::planfile;
-use crate::probe::{Role, probe};
-use crate::py::{g, path_name, path_str, py_float, py_str, repr};
+use crate::probe::{Role, probe, size_said};
+use crate::py::{g, path_name, path_str, py_float, repr};
 use crate::runner::{
     ffmpeg_base, make_temp_dir, realpath, refuse_output_is_input, remove_temp_dir, require_tool,
     run_ffmpeg, run_quiet,
@@ -851,10 +851,9 @@ pub fn main() {
     let v = result_video(&output, &result);
     let fps_out = v["fps"].as_f64().map_or_else(|| "?".into(), g);
     info(&format!(
-        "wrote {output} ({}, {}x{}, {}fps)",
+        "wrote {output} ({}, {}, {}fps)",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(v),
         fps_out
     ));
     emit(&output, vec![]);

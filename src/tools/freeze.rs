@@ -14,8 +14,8 @@ use crate::decision::{
     on_frame, silence_filter, stream_starts, time_arg, tpad_length, truthy, video_args, with_cfr,
 };
 use crate::emit::{emit, result_video};
-use crate::probe::{Role, probe};
-use crate::py::{g, py_str, round_int};
+use crate::probe::{Role, probe, size_said};
+use crate::py::{g, round_int};
 use crate::runner::{ffmpeg_base, run_ffmpeg, run_keeping_subtitles, with_mapped_chapters};
 use crate::state::{die, info};
 use serde_json::json;
@@ -224,10 +224,9 @@ pub fn main() {
     let result = probe(&output, Role::Output);
     let v = result_video(&output, &result);
     info(&format!(
-        "wrote {output} ({}, {}x{}, froze {}s at {}s, mode={mode})",
+        "wrote {output} ({}, {}, froze {}s at {}s, mode={mode})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(v),
         g(hold),
         g(at)
     ));

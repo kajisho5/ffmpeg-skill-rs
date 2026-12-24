@@ -12,7 +12,7 @@ use crate::decision::{
     silence_filter, time_arg, tpad_length, video_args,
 };
 use crate::emit::emit;
-use crate::probe::{Role, probe};
+use crate::probe::{Role, probe, size_said};
 use crate::py::{g, py_str, round_int};
 use crate::runner::{
     declare_time_map, ffmpeg_base, run_ffmpeg, run_keeping_subtitles, with_mapped_chapters,
@@ -149,10 +149,9 @@ pub fn main() {
     let result = probe(&output, Role::Output);
     let v = &result["video"];
     info(&format!(
-        "wrote {output} ({}, {}x{}, +{}s start / +{}s end)",
+        "wrote {output} ({}, {}, +{}s start / +{}s end)",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(v),
         g(start),
         g(end)
     ));

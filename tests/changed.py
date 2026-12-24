@@ -307,6 +307,41 @@ def options_that_do_nothing_are_taken_and_not_shown(run):
     assert run("fit a.mp4 -o o.mp4 --width 160 --fast")["preview"] is True
 
 
+@case
+def a_logo_is_named_as_in_edit(run):
+    """`--logo` alone is the brand's, and a picture after it is the one to use."""
+    run.make("-f lavfi -i color=red:s=40x20 -frames:v 1", "logo.png")
+    for words in ("--logo logo.png", "--logo=logo.png"):
+        d = run(f"overlay a.mp4 {words} -o o.mp4")
+        assert any("logo.png" in c for c in d["commands"]), d["commands"]
+    assert "brand.json" in run("overlay a.mp4 --logo -o o.mp4", fails=1)["error"]["message"]
+
+
+@case
+def a_colour_is_a_name_or_its_digits(run):
+    """Everywhere letters are drawn, and in brand files; 4.x took six digits there."""
+    (run.at / "c.txt").write_text("0-1 Hello\n")
+    for colour, digits in (("yellow", "0AD6FF"), ("#fd2", "22DDFF"), ("0xFFD200", "00D2FF"), ("navy", "800000")):
+        c = run(f"caption a.mp4 --text c.txt --color {colour} -o o.mp4 --dry-run")["commands"][0]
+        assert f"&H00{digits}" in c, c
+    run("graphics a.mp4 --template title --title Hi --primary orange --text-color 'dark blue' -o o.mp4 --dry-run")
+    (run.at / "b.json").write_text('{"caption": {"color": "gold"}}')
+    run("caption a.mp4 --text c.txt --brand b.json --write-ass x.ass -o o.mp4")
+    assert "&H0000D7FF" in (run.at / "x.ass").read_text()
+    assert "did you mean yellow?" in run("caption a.mp4 --text c.txt --color yelow -o o.mp4", fails=1)["error"]["message"]
+    assert "such as gray" in run("overlay a.mp4 --text Hi --font-color grey -o o.mp4", fails=1)["error"]["message"]
+
+
+@case
+def a_size_is_said_once_and_as_shown(run):
+    """Pixels that are not square, and a phone clip's turn: the size a player shows, with the stored one."""
+    run.make("-f lavfi -i testsrc2=s=352x240:r=25:d=1 -vf setsar=10/11 -c:v libx264 -preset ultrafast -pix_fmt yuv420p", "wide.mp4")
+    d = run("pad wide.mp4 -o o.mp4 --end 0.2")
+    assert "320x240 (stored 352x240)" in d["wrote"], d["wrote"]
+    assert "320x240 (stored 352x240)" in run.said, run.said
+    assert "stored" not in run("pad a.mp4 -o o.mp4 --end 0.2")["wrote"]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", type=Path, required=True)

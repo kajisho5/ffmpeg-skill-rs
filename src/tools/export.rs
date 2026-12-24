@@ -27,7 +27,7 @@ use crate::fitting::{
 };
 use crate::os::path_join;
 use crate::platforms::resolve;
-use crate::probe::{Role, probe};
+use crate::probe::{Role, probe, size_said};
 use crate::py::{g, py_str, repr, round_int};
 use crate::runner::{
     AUDIO_MEDIA_EXT, Output, carried_stream_maps, child_args, fail_if_classified, ffmpeg_base,
@@ -1595,9 +1595,8 @@ fn key_fill(k: &KeyFill) {
     );
     extra.push(("fill_sha256".into(), json!(sha256_file(output))));
     info(&format!(
-        "wrote {output} (fill) and {key} (key), {}x{}, {} frames each",
-        py_str(&fv["width"]),
-        py_str(&fv["height"]),
+        "wrote {output} (fill) and {key} (key), {}, {} frames each",
+        size_said(fv),
         py_str(&fv["nb_frames"])
     ));
     let mut all: Vec<(String, Value)> = vec![
@@ -2525,10 +2524,9 @@ pub fn main() {
     let rv = &result["video"];
     if truthy(rv) {
         info(&format!(
-            "wrote {output} ({}, {}x{}, {})",
+            "wrote {output} ({}, {}, {})",
             fmt_secs(result["duration"].as_f64()),
-            py_str(&rv["width"]),
-            py_str(&rv["height"]),
+            size_said(rv),
             py_str(&rv["codec"])
         ));
     }

@@ -4,6 +4,7 @@
 //! rotation, the packet ends of NUT, FLV and MPEG-TS). The probe tool prints it; the writing tools
 //! read their input with it and verify their output with it.
 
+use crate::py::py_str;
 use crate::runner::{basename, ext_of, readable, realpath, require_tool, run_quiet};
 use crate::state::{DieOpts, FirstInput, die, die_with, note, refuse, st};
 use serde_json::{Map, Value, json};
@@ -961,4 +962,16 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         st().carry.insert(real, carry);
     }
     crate::stage::planned_input(path, role, out)
+}
+
+/// A picture's size as a player shows it, and beside it the stored one where that is another (a turned
+/// phone clip, pixels that are not square).
+pub fn size_said(video: &Value) -> String {
+    let side = |k: &str| py_str(&video[k]);
+    let shown = format!("{}x{}", side("display_width"), side("display_height"));
+    let stored = format!("{}x{}", side("width"), side("height"));
+    match shown == stored || video["display_width"].is_null() {
+        true => stored,
+        false => format!("{shown} (stored {stored})"),
+    }
 }

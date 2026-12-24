@@ -94,6 +94,36 @@ _OWN = (
     # silence --engine
     ("speech engine for --transcribe (default: $FFMPEG_SKILL_ASR_ENGINE, else auto = Parakeet for English speech when installed, else whisper)",
      _ENGINE),
+    # check --platform, --max-duration, --aspect, --lufs, --tp, --max-mb
+    ("delivery spec to check against (default: youtube, with judgement rows reported as WARN because no platform was named)",
+     "the place it goes to: its shape, length, size and loudness are checked. Without one only what you ask for here is judged, and the rest is shown"),
+    ("the caller's own maximum length in seconds: over it FAILs when a --platform is named, WARNs with none (the platform table's limit is guidance, WARN)",
+     "your own maximum length: longer FAILs (a place's own limit is guidance, WARN)"),
+    ("override allowed aspect (e.g. 9:16 or 16:9,1:1)",
+     "the aspect it must have, instead of the place's: 9:16, or any of 16:9,1:1"),
+    ("override loudness target, in LUFS (-14 for most platforms)",
+     "the loudness it must have, instead of the place's, in LUFS (-14 for most places)"),
+    ("override true-peak ceiling, in dBTP (-1 for most platforms)",
+     "the highest true peak it may have, instead of the place's, in dBTP (-1 for most places)"),
+    ("the caller's own maximum file size in MB: over it FAILs (the platform table's limit is guidance, WARN)",
+     "your own maximum file size in MB: bigger FAILs (a place's own limit is guidance, WARN)"),
+    # join --allow-silent
+    ("input numbers (1-based) whose silence is intended, e.g. a planned pause: always joined,",
+     "a clip whose silence is meant, e.g. a planned pause, by its path or its number from 0 (repeatable): always joined,"),
+    # export --duration
+    ("keep only the first S seconds, > 0 (a preset's own maximum still applies)",
+     "keep only this much from the start. Without it nothing is cut: a video longer than the place takes is said, and left whole"),
+    # caption and graphics: colours by name
+    ("text colour RRGGBB (default FFFFFF or brand text colour)", "text colour, a name or RRGGBB (default white, or the brand's text colour)"),
+    ("outline colour RRGGBB", "outline colour, a name or RRGGBB"),
+    ("karaoke fill/active-word colour RRGGBB (default FFD200 or brand primary)", "colour of the word being said, a name or RRGGBB (default FFD200, or the brand's primary)"),
+    ("--karaoke-style word: colour RRGGBB for words not yet spoken (default B4B4B4)", "--karaoke-style word: colour of the words not yet said, a name or RRGGBB (default B4B4B4)"),
+    ("override brand primary colour RRGGBB", "the main colour, instead of the brand's: a name or RRGGBB"),
+    ("override text colour RRGGBB", "the text's colour, instead of the brand's: a name or RRGGBB"),
+    # overlay --platform, --logo
+    (" (scripts/_platforms.py)", ""),
+    ("composite the brand logo from --brand (position/scale/opacity from brand.json)",
+     "the brand's logo from --brand, placed as brand.json says; with a picture after it (--logo logo.png), that one"),
 )
 
 

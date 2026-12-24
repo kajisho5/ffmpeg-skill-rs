@@ -126,7 +126,7 @@ impl Edit {
     }
 
     pub fn accent(&self) -> Option<Ink> {
-        self.accent.as_deref().and_then(Ink::hex)
+        self.accent.as_deref().and_then(Ink::read)
     }
 
     /// What is wrong with it, before anything is done. `sentences`: how many there are.
@@ -145,7 +145,7 @@ impl Edit {
         }
         one_of("the style", &self.style, STYLES)?;
         if let Some(a) = &self.accent
-            && Ink::hex(a).is_none()
+            && Ink::read(a).is_none()
         {
             return Err(format!("the colour {a:?} is not written like #ffd60a"));
         }

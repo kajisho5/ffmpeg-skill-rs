@@ -458,9 +458,15 @@ pub fn doc_of(stdout: &str) -> Value {
     serde_json::from_str(if t.is_empty() { "{}" } else { t }).unwrap_or(json!({}))
 }
 
-/// The first characters of a text.
-pub fn chars(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
+/// A text in no more than about `n` characters: a longer one ends after a word, and shows that it does.
+pub fn shortened(s: &str, n: usize) -> String {
+    let Some((at, _)) = s.char_indices().nth(n) else {
+        return s.into();
+    };
+    let word = s[..at].rfind(char::is_whitespace);
+    let end = word.filter(|w| *w > at / 2).unwrap_or(at);
+    let kept = s[..end].trim_end_matches([' ', ',', ';', ':', '(', '-']);
+    format!("{kept} ...")
 }
 
 /// refuse_missing_components_first(): this same command as a dry run, so a filter or an encoder
@@ -485,7 +491,7 @@ pub fn dry_run_first(tool: &str, what: &str) {
         info(&format!(
             "the dry run did not complete ({}); its stages are checked as they run",
             if err.is_object() {
-                chars(&py_text(&err["message"]), 200)
+                shortened(&py_text(&err["message"]), 200)
             } else {
                 format!("exit {code}, no document")
             }
@@ -547,7 +553,7 @@ pub fn finish_with(name: &str, mut argv: Vec<String>) {
         err["kind"].as_str().unwrap_or("input"),
         format!(
             "{name} failed: {}",
-            said.map_or_else(|| chars(last, 300), String::from)
+            said.map_or_else(|| shortened(last, 300), String::from)
         ),
         DieOpts {
             hint: err["hint"].as_str().map(String::from),

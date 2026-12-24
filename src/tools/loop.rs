@@ -17,7 +17,7 @@ use crate::decision::{
     video_args, with_cfr,
 };
 use crate::emit::{emit, result_video};
-use crate::probe::{Role, probe};
+use crate::probe::{Role, probe, size_said};
 use crate::py::{g, py_str, repr, round_int};
 use crate::round_to;
 use crate::runner::{
@@ -607,10 +607,9 @@ pub fn main() {
         ));
     }
     info(&format!(
-        "wrote {output} ({}, {}x{}, source {src_dur:.3}s {})",
+        "wrote {output} ({}, {}, source {src_dur:.3}s {})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&rv["width"]),
-        py_str(&rv["height"]),
+        size_said(rv),
         if boomerang { "boomeranged" } else { "looped" }
     ));
     for n in &notes {

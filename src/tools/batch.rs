@@ -27,7 +27,7 @@ use crate::runner::{
     reserve_sibling, run_tool_within,
 };
 use crate::signals;
-use crate::stage::py_text;
+use crate::stage::{py_text, shortened};
 use crate::stagecache::{audit, file_key, owned_identity};
 use crate::state::{
     DieOpts, die, die_with, info, note, record_skip, remove_temp_dirs, say_failure, shown, st, warn,
@@ -112,10 +112,6 @@ fn dry() -> bool {
 
 fn stopping() -> bool {
     signals::pending() != 0
-}
-
-fn chars(s: &str, n: usize) -> String {
-    s.chars().take(n).collect()
 }
 
 /// step_error(index, tool, doc): a failed step's own failure, for its item's row.
@@ -305,7 +301,7 @@ impl Batch {
             return Ok((
                 false,
                 json!({"status": "failed", "exit_code": code, "error":
-                    {"reason": "step_output_unparsed", "message": chars(&said, 300)}}),
+                    {"reason": "step_output_unparsed", "message": shortened(&said, 300)}}),
             ));
         }
         for l in py_splitlines(&stderr) {
@@ -808,7 +804,7 @@ impl Batch {
             }
             Fail::Storage(why) => {
                 let said = format!("the item's own files cannot be kept: {why}");
-                json!({"step": null, "tool": null, "kind": "output", "message": chars(&said, 300)})
+                json!({"step": null, "tool": null, "kind": "output", "message": shortened(&said, 300)})
             }
             Fail::Interrupted => json!({"step": null, "tool": null, "kind": "interrupted"}),
         };
@@ -1541,7 +1537,7 @@ fn line_of(r: &Row) -> String {
     }
     let said = py_text(&r["error"]["message"]);
     let said = said.lines().next().unwrap_or("");
-    format!("FAIL {file}: {}", chars(said, 200))
+    format!("FAIL {file}: {}", shortened(said, 200))
 }
 
 fn report(b: Batch, results: Vec<Row>, jobs: i128, requested: i128, started: Instant) {

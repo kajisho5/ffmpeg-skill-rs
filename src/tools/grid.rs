@@ -15,7 +15,7 @@ use crate::decision::{
 };
 use crate::emit::{emit, result_video};
 use crate::fonts::{Asked, script_font_for_text};
-use crate::probe::{Role, probe};
+use crate::probe::{Role, probe, size_said};
 use crate::py::{escape_drawtext, py_str};
 use crate::runner::{
     drawtext_text_opts, ffmpeg_base, ffmpeg_filters, run_ffmpeg, still_input_args,
@@ -505,10 +505,9 @@ pub fn main() {
     let result = probe(&output, Role::Output);
     let v = result_video(&output, &result);
     info(&format!(
-        "wrote {output} ({}, {}x{}, {cols}x{rows} grid, {n} clips, {})",
+        "wrote {output} ({}, {}, {cols}x{rows} grid, {n} clips, {})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(v),
         if pad {
             "padded to longest"
         } else {

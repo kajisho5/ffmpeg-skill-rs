@@ -11,7 +11,9 @@
 
 use crate::alpha::{self, Done};
 use crate::analysis::{display_size, square_pixels, square_pixels_note};
-use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread};
+use crate::args::{
+    Opt, Ty, Val, apply_common, argv, choice, common, opt, parse, refuse_unread, set_argv,
+};
 use crate::brand::{load_brand, number_of, text_of, whole_of};
 use crate::chars::{emoji_clusters, script_in_text};
 use crate::color::{drawn_chain, label_chain, range_chain, rgb_chain_to_bt709, validate_color};
@@ -26,10 +28,10 @@ use crate::layers::{
     kept_audio_args, layer_base_chain, measure_placement, safe_margins_px, window_expr_checked,
 };
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, resolve};
-use crate::probe::{Role, probe};
+use crate::probe::{Role, STILL_EXT, probe};
 use crate::py::{drawtext_clean, escape_drawtext, g, repr};
 use crate::runner::{
-    drawtext_text_opts, ffmpeg_base, refuse_output_is_input, run_keeping_subtitles,
+    drawtext_text_opts, ext_of, ffmpeg_base, refuse_output_is_input, run_keeping_subtitles,
     still_input_args,
 };
 use crate::state::{DieOpts, die, die_hint, die_with, info, note, st, warn};
@@ -698,8 +700,28 @@ fn with_emoji_left(text: &str, asked: &str) -> String {
     left.into_iter().collect()
 }
 
+/// `--logo FILE`, as `edit` takes it: a picture named after `--logo` is the one to lay on. Nothing else
+/// there could be a picture, since what a layer goes on is a video.
+fn logo_by_name() {
+    let mut words = argv();
+    let still = |w: &str| {
+        let ext = ext_of(w).to_lowercase();
+        ext != ".gif" && STILL_EXT.contains(&ext.as_str())
+    };
+    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
+    for i in 0..end {
+        let beside = words[i].strip_prefix("--logo=").is_some_and(still);
+        let after = words[i] == "--logo" && words[i + 1..end].first().is_some_and(|w| still(w));
+        if beside || after {
+            words[i] = words[i].replacen("--logo", "--image", 1);
+        }
+    }
+    set_argv(words);
+}
+
 pub fn main() {
     let opts = options();
+    logo_by_name();
     let mut a = parse(TOOL, &opts);
     let one = ["image", "text", "logo", "video"];
     crate::args::one_of(TOOL, &opts, &a, &one, false);

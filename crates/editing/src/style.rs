@@ -12,14 +12,10 @@ impl Ink {
     pub const BLACK: Ink = Ink(0, 0, 0, 1.0);
     pub const NONE: Ink = Ink(0, 0, 0, 0.0);
 
-    /// `#rrggbb` or `rrggbb`.
-    pub fn hex(text: &str) -> Option<Ink> {
-        let t = text.trim().trim_start_matches('#');
-        if t.len() != 6 || !t.is_ascii() {
-            return None;
-        }
-        let part = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok();
-        Some(Ink(part(0)?, part(2)?, part(4)?, 1.0))
+    /// A colour by its name or its digits.
+    pub fn read(text: &str) -> Option<Ink> {
+        let [_, r, g, b] = crate::colours::read(text)?.to_be_bytes();
+        Some(Ink(r, g, b, 1.0))
     }
 
     pub fn at(self, solid: f32) -> Ink {

@@ -468,26 +468,6 @@ fn letters(text: &str) -> Letters {
     }
 }
 
-const INKS: &[(&str, &str)] = &[
-    ("white", "ffffff"),
-    ("black", "0a0a0c"),
-    ("yellow", "ffd60a"),
-    ("red", "ff453a"),
-    ("green", "30d158"),
-    ("blue", "2f8cff"),
-    ("orange", "ff9f0a"),
-    ("pink", "ff5c8a"),
-    ("purple", "bf5af2"),
-    ("gray", "a8a8b3"),
-    ("grey", "a8a8b3"),
-];
-
-fn ink(text: &str) -> Option<Ink> {
-    let t = text.trim().to_lowercase();
-    let named = INKS.iter().find(|i| i.0 == t).map(|i| i.1);
-    Ink::hex(named.unwrap_or(t.trim_start_matches("0x")))
-}
-
 /// How much more (0.1 is a tenth) somebody wants of what is 1 as it is: `+10%`, `110%`, `1.1`, `-10%`.
 fn more(text: &str) -> Option<f64> {
     let (n, unit) = measured(text)?;
@@ -810,7 +790,7 @@ pub fn read() -> Wish {
             letters_at(&v).unwrap_or_else(|| wrong("letters_at", &v, "bottom-left or 50%,80%"))
         }),
         letters_ink: text("letters_ink").map_or(Ink::WHITE, |v| {
-            ink(&v).unwrap_or_else(|| wrong("letters_ink", &v, "yellow or #FFD60A"))
+            Ink::read(&v).unwrap_or_else(|| wrong("letters_ink", &v, "yellow or #FFD60A"))
         }),
         letters_size: text("letters_size").map(|v| match measured(&v) {
             Some((n, u)) if u == "%" && (1.0..=60.0).contains(&n) => LetterSize::Part(n / 100.0),
@@ -976,7 +956,7 @@ mod tests {
         assert_eq!(letters_at("bottom"), Some(At::Side(0.5, 1.0)));
         assert_eq!(letters_at("50%, 80%"), Some(At::Point(0.5, 0.8)));
         assert_eq!(letters_at("100,200"), Some(At::Corner(100.0, 200.0)));
-        assert_eq!(ink("Yellow"), Ink::hex("ffd60a"));
+        assert_eq!(Ink::read("Yellow"), Ink::read("ffd60a"));
         assert_eq!(ink("plaid"), None);
         for (text, by) in [
             ("+10%", 0.1),

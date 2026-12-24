@@ -21,8 +21,8 @@ use crate::decision::{
 };
 use crate::emit::emit;
 use crate::platforms::{PLATFORM_CHOICES, frame_and_safe, platform_fps, resolve};
-use crate::probe::{Role, probe};
-use crate::py::{g, path_stem, path_str, path_suffix, path_with_name, py_str, round_int};
+use crate::probe::{Role, probe, size_said};
+use crate::py::{g, path_stem, path_str, path_suffix, path_with_name, round_int};
 use crate::round_to;
 use crate::runner::{
     AUDIO_MEDIA_EXT, absent_word, ext_of, ffmpeg_base, refuse_existing_outputs,
@@ -906,10 +906,9 @@ pub fn main() {
         extra.push(("notes".into(), Value::Array(notes)));
     }
     info(&format!(
-        "wrote {output} ({}, {}x{}, {style}{})",
+        "wrote {output} ({}, {}, {style}{})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"]),
+        size_said(&v),
         if image.is_some() { ", audiogram" } else { "" }
     ));
     emit(&output, extra);

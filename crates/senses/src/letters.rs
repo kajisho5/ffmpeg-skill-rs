@@ -598,8 +598,7 @@ mod tests {
 
     #[test]
     fn colours_are_read_from_hex() {
-        assert_eq!(Ink::hex("#ffD400"), Some(Ink(255, 212, 0, 1.0)));
-        assert_eq!(Ink::hex("yellow"), None);
-        assert_eq!(Ink::hex("ｆｆ"), None);
+        assert_eq!(Ink::read("#ffD400"), Some(Ink(255, 212, 0, 1.0)));
+        assert_eq!(Ink::read("ｆｆ"), None);
     }
 }

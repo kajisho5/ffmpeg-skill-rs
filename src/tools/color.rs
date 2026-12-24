@@ -19,7 +19,7 @@ use crate::decision::{
 };
 use crate::emit::emit;
 use crate::levels::{LEGAL_RANGE_CHOICES, analyze_levels, legal_limits, measure_signal_range};
-use crate::probe::{Role, probe};
+use crate::probe::{Role, probe, size_said};
 use crate::py::{g, py_str};
 use crate::runner::{
     absent_word, carried_stream_maps, ext_of, fail_if_classified, ffmpeg_base, require_tool,
@@ -911,10 +911,9 @@ pub fn main() {
     let r = probe(&output, Role::Output);
     let rv = crate::emit::result_video(&output, &r);
     info(&format!(
-        "wrote {output} ({}, {}x{}, {}/{}, {tag})",
+        "wrote {output} ({}, {}, {}/{}, {tag})",
         fmt_secs(r["duration"].as_f64()),
-        py_str(&rv["width"]),
-        py_str(&rv["height"]),
+        size_said(rv),
         py_str(&rv["color_transfer"]),
         py_str(&rv["color_primaries"])
     ));

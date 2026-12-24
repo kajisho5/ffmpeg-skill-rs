@@ -2,7 +2,11 @@
 answer of 4.x is given now. compare.py reads the reference through this, so whatever else differs is a
 defect. docs/changes-5.0.md says the same to a reader, and tests/changed.py runs the new forms by
 themselves, where there is nothing in 4.x to compare them with."""
+import json
+import os
 import re
+import shutil
+from pathlib import Path
 
 # the places whose own length 4.x cut a longer video at
 CUT_AT = ("reels", "x", "tiktok", "shorts", "linkedin")
@@ -19,7 +23,7 @@ def _value(argv, *names):
     return None
 
 
-def call(tool, argv):
+def call(tool, argv, name=""):
     """(the case for 4.x, the case for 5.0), or None where 5.0 answers it in a way of its own."""
     old, new = list(argv), list(argv)
     if tool == "redact" and (at := _value(new, "--rect")):
@@ -34,6 +38,13 @@ def call(tool, argv):
         if joined or not 20 <= float(value) <= 60:
             return None
         new[i - 1:i + 1] = ["--denoise-floor", "-" + value]
+    if tool in ("caption", "graphics") and (at := _value(new, "--color", "--outline-color", "--highlight-color", "--upcoming-color",
+                                                         "--primary", "--text-color")) and at[1].isalpha() and len(at[1]) != 6:
+        return None  # a colour by its name
+    if tool == "audio" and any(a.startswith("WRITE:") and "NaN" in a for a in argv):
+        return None  # no JSON
+    if tool == "fit" and ((at := _value(new, "--aspect")) and max(map(len, at[1].split(":"))) > 30 or name == "a number with its unit"):
+        return None
     if tool == "export" and (at := _value(old, "--preset")) and at[1] in CUT_AT and "--allow-long" not in old:
         old.append("--allow-long")
     if tool == "check" and not any(a.startswith("--platform") for a in argv):
@@ -45,6 +56,103 @@ def call(tool, argv):
             return None
         new[i] = ",".join(str(int(n) - 1) for n in value.split(","))  # counted from 0, as in the result
     return old, new
+
+
+def reference(py_root: Path, into: Path) -> Path:
+    """4.x to render with, in a folder of its own: its templates asked for the loudness twice, in a stage
+    before the export and in the export, and 5.0's leave it to the export."""
+    into.mkdir()
+    for f in py_root.iterdir():
+        if f.name == "scripts":
+            shutil.copytree(f, into / f.name, ignore=shutil.ignore_patterns("__pycache__"))
+        elif f.name != "templates" and not f.name.startswith("."):
+            os.symlink(f, into / f.name)
+    (into / "templates").mkdir()
+    for f in (py_root / "templates").glob("*.json"):
+        t = json.loads(f.read_text(encoding="utf-8"))
+        if "export" in t:
+            t.pop("loudness", None)
+        (into / "templates" / f.name).write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
+    return into
+
+
+def project(p):
+    """A project 4.x wrote, from a template or to start with: where it goes is said once."""
+    export, check = p.get("export") or {}, p.get("check") or {}
+    place = check.get("platform") if "template" in p or export.get("preset") == check.get("platform") else None
+    if not place:
+        return p
+    if "template" not in p:  # its loudness was the place's own
+        p = {k: v for k, v in p.items() if k != "loudness"}
+    export = {k: v for k, v in export.items() if (k, v) not in (("preset", place), ("normalize", True))}
+    check = {k: v for k, v in check.items() if (k, v) != ("platform", place)}
+    rest = {k: v for k, v in p.items() if k not in ("template", "export", "check")}
+    return {"platform": place, **rest, **({"export": export} if export else {}), **({"check": check} if check else {})}
+
+
+def two_answers(p):
+    """Whether 5.0 refuses this project for saying two things about one, which 4.x read one of."""
+    if not isinstance(p, dict):
+        return False
+    captions, frame, fit = (p.get(k) if isinstance(p.get(k), dict) else {} for k in ("captions", "frame", "fit"))
+    layers = [o for o in p.get("overlays") or [] if isinstance(o, dict)] if isinstance(p.get("overlays"), list) else []
+    return (sum(bool(captions.get(k)) for k in ("text", "srt", "ass")) > 1
+            or any(frame.get(k) and fit.get(k) and frame[k] != fit[k] for k in ("aspect", "fit", "width", "height", "fps"))
+            or any(sum(bool(o.get(k)) for k in ("logo", "image", "text", "video")) > 1 for o in layers))
+
+
+def plan(text):
+    """A case's own plan (or project), in the version 5.0 writes."""
+    return re.sub(r'("plan_version": "?)(\d)', lambda m: m[1] + str(int(m[2]) + 1), text)
+
+
+def _written(name, text, new):
+    """What a file of a render holds: a project, a record, or a line per record."""
+    if name.endswith((".json", ".jsonl")):
+        try:
+            values = [json.loads(line) for line in text.splitlines()] if name.endswith(".jsonl") else [json.loads(text)]
+        except ValueError:
+            return text
+        if not new and name in ("w.json", "i.json"):  # what --write-project and --init wrote
+            values = [project(v) for v in values]
+        return [document("render", v, new) for v in values]
+    return text
+
+
+def probed(text, new):
+    """What probe printed: 5.0 says that it went well, and lists several files under a name."""
+    try:
+        v = json.loads(text)
+    except ValueError:  # --compact: the size a player shows, and the stored one where it is another
+        return document("probe", re.sub(r"\d+x\d+( @[^|]*?) \(stored (\d+x\d+)\)", r"\2\1", text), new)
+    if new and isinstance(v, dict) and v.get("status") == "completed":
+        v = v["files"] if "files" in v else {k: x for k, x in v.items() if k != "status"}
+    return document("probe", v, new)
+
+
+def rendered(o, new, tool="render"):
+    """A render's outcome: as outcome(), with the files it left read as well."""
+    if not new:
+        o = dict(o, said=[s for s in o["said"] if "--normalize on by default" not in s]) if "said" in o else o
+    o = outcome(tool, o, new)
+    o["files"] = {k: _written(k, v, new) if isinstance(v, str) else document(tool, v, new) for k, v in o["files"].items()}
+    doc = o.get("doc")
+    if isinstance(doc, dict) and str(doc.get("output")).endswith(".json") and isinstance(doc.get("output_identity"), dict):
+        doc["output_identity"]["size"] = 0  # a project, which is shorter now
+    return o
+
+
+def batched(o, new):
+    """A batch's outcome. Its text: 4.x named an output for a file that has none, and no reason."""
+    o = rendered(o, new, "batch")
+    if isinstance(o.get("stdout"), str):
+        text = re.sub(r"^(OK   .*?)(?: ->)? \(no output: the steps only read it\)", r"\1 -> nothing", o["stdout"], flags=re.M)
+        if new:
+            text = re.sub(r"^FAIL (.*?): .*", r"FAIL \1", re.sub(r"^LEFT (.*) \(.*\)$", r"FAIL \1", text, flags=re.M), flags=re.M)
+        else:
+            text = re.sub(r"^FAIL (.*) -> .*", r"FAIL \1", text, flags=re.M)
+        o["stdout"] = text
+    return o
 
 
 # ---- a document of 4.x as 5.0 gives it ----------------------------------------------------------
@@ -99,14 +207,23 @@ _CARRIED = ("subtitles", "chapters", "cover_art", "audio_channels", "attachments
             "audio_language", "timecode")
 
 
+_BY_PLACE = ("duration", "aspect", "resolution", "fps", "video codec", "colour", "file size", "subtitles", "chapters", "loudness", "true peak")
+
+
 def _rows(d, new):
     """check's rows: what nothing is asked of is shown and not counted."""
     rows = []
+    assumed = any(str(n).startswith("no --platform given: youtube's") for n in d.get("notes") or [])
+    if assumed:  # none now, and the file is described
+        d["platform"], d["failed"] = None, d["failed"] - sum(r["status"] == "FAIL" and r["check"] in _BY_PLACE for r in d["checks"])
+        d["notes"] = [n for n in d["notes"] if not n.startswith("no --platform given")]
     no_place = d.get("platform") in (None, "custom")
     for r in d["checks"]:
         name, status = r["check"], r["status"]
         if no_place and name == "audio" and ", silent" not in str(r["value"]):
             continue  # nothing asks for sound there
+        if assumed and name in _BY_PLACE:
+            continue
         if status == "INFO" or (not new and (r["expected"] == "any" or (name == "subtitles" and r["value"] == "none")
                                              or (name == "chapters") or (name == "colour" and d.get("platform") in ("podcast", "custom")))):
             continue
@@ -156,8 +273,20 @@ def _aligned(d):
             s["ppm"], s["why"] = drift and drift["ppm"], s.pop("unmeasured", {}).get("drift")
 
 
+def _either(text):
+    """A sentence of either side: a reason 4.x cut in the middle of a word, and the version each knows."""
+    text = re.sub(r"(the dry run did not complete \(.{150}).*(\); its stages)", r"\1\2", text)
+    text = re.sub(r"colour must be six hex digits RRGGBB \(e\.g\. FFD200 or #ffd200\), got ('.*?'); colour names are not accepted here", r"\1 is no colour", text)
+    text = re.sub(r"('.*?') is no colour( \(did you mean \w+\?\))?: give a name \(yellow, navy\) or six hex digits \(FFD200, #ffd200\)", r"\1 is no colour", text)
+    text = re.sub(r"(nor six or eight hex digits; use a name such as) \w+", r"\1 white", text)
+    if "invalid choice: " in text:  # a number's choices, which newer Pythons quote and older ones do not
+        text = re.sub(r"'(-?\d+)'", r"\1", text)
+    return re.sub(r"(plan_version '?)\d('?) is not \d", r"\1N\2 is not M", text)
+
+
 def _sayings(tool, text):
     """A sentence of 4.x."""
+    text = _either(text)
     if tool == "join":
         text = re.sub(r" at #\d+(?:, #\d+)*", lambda m: f", {m[0].count('#')} times", text)
         text = re.sub(r"(?<![\w.])#\d+ (?=\S)", "", text)
@@ -166,7 +295,13 @@ def _sayings(tool, text):
                             "give the rectangle: --x --y --width --height, in pixels of the picture as it is shown")
     if tool == "audio":
         text = text.replace("--denoise-strength", "--denoise-floor")
-    if tool == "export":
+    if tool in ("render", "batch"):
+        text = re.sub(r"^(\s*→ export .*) --normalize\b", r"\1", text)
+        text = re.sub(r"^(\s*)-> ffmpeg-skill (\w+) ", r"\1→ \2 ", text)
+        if "unknown key" in text:
+            text = text.replace("snap, template, transition)", "snap, transition)").replace("overlays, silence, snap", "overlays, platform, silence, snap")
+            text = text.replace("(valid keys: aspect, duration, fit, fps, height, method, smooth, width)", "(valid keys: duration, method, smooth)")
+    if tool in ("export", "render", "batch"):
         text = text.replace("non_av_streams lists them", "source_carry lists them")
         text = text.replace("could not be measured after --normalize", "could not be measured after it was levelled")
         text = text.replace("--normalize: loudness failed:", "the sound could not be levelled:")
@@ -178,6 +313,13 @@ def _sayings(tool, text):
 
 def _both(tool, d, new):
     """What both sides are brought to: a dictionary, its children done."""
+    if "plan_version" in d or "made_by" in d:  # a plan, a cache's entry: whose they are is in them now
+        for k in ("plan_version", "made_by", "supported"):
+            d.pop(k, None)
+    if "skill" in d and "stage" in d:
+        del d["skill"]
+    if d.get("diagnostics") == {"warnings": []}:
+        del d["diagnostics"]
     if "check" not in d and isinstance(d.get("checks"), list) and "failed" in d:
         _rows(d, new)
     if "display_aspect" in d:
@@ -206,16 +348,21 @@ def _both(tool, d, new):
 def document(tool, value, new=False):
     """A document (or a part of one) of 4.x in 5.0's form; with `new`, one of 5.0 without what 4.x had no
     word for."""
+    if isinstance(value, float):
+        return float(f"{value:.9g}")  # a sum of many can differ after that
     if isinstance(value, list):
         return [document(tool, v, new) for v in value]
     if isinstance(value, str):
         if new:
+            value = re.sub(r"\d+x\d+ \(stored (\d+x\d+)\)", r"\1", _either(value))  # 4.x said the stored size
             return re.sub(r"('[^']*') is not a time; .* are$", r"invalid float value: \1", value, flags=re.M)
         return _sayings(tool, value)
     if not isinstance(value, dict):
         return value
     d = {k: document(tool, v, new) for k, v in value.items()}
     if not new:
+        if isinstance(d.get("warnings"), list):
+            _left_out(d, "normalize_on_by_default")
         if "subtitle_streams" in d and "video" in d and "tags" in d:
             _probe(d)
         if "input_i" in d:
@@ -225,6 +372,8 @@ def document(tool, value, new=False):
         if "least_exact_precision" in d:
             for k in _CUT_TWICE:
                 d.pop(k)
+        if "data_streams" in d and "subtitle_streams" in d:  # a file that is not there yet
+            d["audio_streams"] = d.pop("data_streams")
         d.pop("dropped_non_av_streams", None)
         d.pop("non_av_streams", None)
         if isinstance(d.get("commands"), int) and "status" in d:
@@ -251,8 +400,14 @@ def document(tool, value, new=False):
         _aligned(d)
     if new and tool == "export" and "status" in d:
         _within_length(d)
+        if "command_count" in d and isinstance(d.get("summary"), dict):
+            d["summary"].pop("lufs", None)  # the brief form says how loud it is as well
     _both(tool, d, new)
     return d
+
+
+def _left_out(d, code):
+    d["warnings"] = [w for w in d["warnings"] if not (isinstance(w, dict) and w.get("code") == code)]
 
 
 def _within_length(d):
@@ -288,12 +443,17 @@ def _table(text):
     return "\n".join(out)
 
 
+_NO_PICTURE = ("audio", "check", "cropdetect", "look", "loudness", "metadata", "probe", "proxy", "report", "scenes", "sync")
+
+
 def outcome(tool, o, new=False):
     """Everything one side's run left behind, brought to what the other's can be held against."""
     o = dict(o)
     for key in ("doc", "said", "stdout"):
         if key in o:
             o[key] = document(tool, o[key], new)
+    if tool in _NO_PICTURE and isinstance(o.get("doc"), dict):
+        o["doc"].pop("preview", None)
     failed = re.compile(r"^((?:error: )?\d+) of \d+ (\w+ )?checks failed")
     if tool == "check":
         if isinstance(o.get("doc"), dict) and isinstance(o["doc"].get("error"), dict):
@@ -301,10 +461,13 @@ def outcome(tool, o, new=False):
         o["said"] = [failed.sub(r"\1 \2checks failed", s) for s in o.get("said", [])]
         if isinstance(o.get("stdout"), str):
             o["stdout"] = _table(o["stdout"])
+    if "sidecars" in o:
+        plan_of = re.compile(r'"plan_version": [\d.]+,(\s*"made_by": "[^"]*",)?')
+        o["sidecars"] = {k: plan_of.sub("", v) for k, v in o["sidecars"].items()}
     if tool in ("redact", "audio", "join", "export"):  # a plan holds the call as it was given
         o["sidecars"] = {k: re.sub(r'"argv": \[[^\]]*\]', '"argv": []', v) for k, v in o.get("sidecars", {}).items()}
     if "order" in o:
         o["order"] = ["command_count" if k == "commands" else k for k in o["order"]]
-    if new and tool == "export":
-        o["said"] = [s for s in o.get("said", []) if "takes (this tool's table" not in s]
+    if new and tool == "export" and "said" in o:
+        o["said"] = [s for s in o["said"] if "takes (this tool's table" not in s]
     return o

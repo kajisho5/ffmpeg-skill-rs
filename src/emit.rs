@@ -5,7 +5,7 @@
 //! HDR10 metadata lost, bit depth reduced), and the collector. --json-brief trims it.
 
 use crate::pretty;
-use crate::probe::{MEDIA_EXT, Role, STILL_EXT, output_failed, probe, track_layouts};
+use crate::probe::{MEDIA_EXT, Role, STILL_EXT, output_failed, probe, size_said, track_layouts};
 use crate::py::py_float;
 use crate::runner::{ext_of, file_identity, realpath};
 use crate::state::{merge_collector, st, warn};
@@ -797,12 +797,7 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
             _ => String::new(),
         };
         let shape = if truthy(v) {
-            format!(
-                ", {}x{}, {} fps",
-                shown(&v["display_width"]),
-                shown(&v["display_height"]),
-                shown(&v["fps"])
-            )
+            format!(", {}, {} fps", size_said(v), shown(&v["fps"]))
         } else {
             String::new()
         };

@@ -8,13 +8,9 @@
 //! --compare-project (projectdiff.rs), --preview, --stop-after and a saved plan (planrun.rs).
 //! tests/compare.py runs both versions on the same projects.
 //!
-//! The stages are named as the reference names them (`cut.py`) in every message and record.
-//!
-//! Not ported (refused, exit 2): --hw; a stage in a mode its port refuses (beat snapping, ...), met
-//! by the dry run a render makes of itself first, before anything is written; a plan of a
-//! sequence bound to its frame list, or of silence with a pacing cut_plan; a project that is not
-//! UTF-8 or holds what the JSON reader here cannot (NaN, Infinity, a whole number past 64 bits, a
-//! lone surrogate); a frame side past nine digits; a timeline time past 128-bit fractions.
+//! Refused before anything is written: a project that is not UTF-8 or not JSON (NaN, half a character),
+//! a frame side past nine digits, a timeline time past 128-bit fractions, and whatever a stage refuses
+//! in the dry run a render makes of itself first.
 
 use crate::analysis::{display_size, guard_sidecar, write_sidecar};
 use crate::args::{Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_optional_input};
@@ -44,8 +40,8 @@ use crate::runner::{
     refuse_unwritten_output, require_tool, run_quiet, run_tool, run_tool_env, same_file,
 };
 use crate::stage::{
-    Extra, STAGE_ENV, absorb_stage, chars, check_not_run, doc_of, dry_run_first, failed_rows,
-    guidance_warns, option_args, py_text, run_check, stderr_records,
+    Extra, STAGE_ENV, absorb_stage, check_not_run, doc_of, dry_run_first, failed_rows,
+    guidance_warns, option_args, py_text, run_check, shortened, stderr_records,
 };
 use crate::stagecache::{AUDIT_LOG, Cache, STAGE_ORDER, audit, owned_identity};
 use crate::state::{DieOpts, die, die_with, info, record_skip, refuse, st};
@@ -558,7 +554,7 @@ impl Run {
         let mut why = if truthy(&err["message"]) {
             py_text(&err["message"])
         } else {
-            chars(stderr.trim().lines().last().unwrap_or("?"), 300)
+            shortened(stderr.trim().lines().last().unwrap_or("?"), 300)
         };
         let kind = err["kind"]
             .as_str()

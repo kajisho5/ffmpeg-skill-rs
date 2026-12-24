@@ -28,7 +28,7 @@ use crate::fitting::{
     measure_picture, pad_filters, parse_aspect, percent0, rect_numbers, seek_margin,
     warn_mostly_cropped,
 };
-use crate::probe::{Role, probe};
+use crate::probe::{Role, probe, size_said};
 use crate::py::{g, py_str, repr, round_int};
 use crate::runner::{
     absent_word, ffmpeg_base, refuse_output_is_input, require_tool, run_ffmpeg,
@@ -1779,10 +1779,9 @@ pub fn main() {
     let result = probe(&output, Role::Output);
     let v = result_video(&output, &result);
     let mut msg = format!(
-        "wrote {output} ({}, {}x{})",
+        "wrote {output} ({}, {})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&v["width"]),
-        py_str(&v["height"])
+        size_said(v)
     );
     if retimed {
         msg.push_str(&format!(", speed {factor:.3}x"));

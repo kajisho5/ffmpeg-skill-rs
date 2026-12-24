@@ -13,7 +13,7 @@ use crate::decision::{
     stream_starts, video_args,
 };
 use crate::emit::emit;
-use crate::probe::{Role, probe};
+use crate::probe::{Role, probe, size_said};
 use crate::py::py_str;
 use crate::runner::{ffmpeg_base, run_ffmpeg, with_mapped_chapters};
 use crate::state::{die, info, warn};
@@ -146,10 +146,9 @@ pub fn main() {
 
     let result = probe(&output, Role::Output);
     info(&format!(
-        "wrote {output} ({}, {}x{})",
+        "wrote {output} ({}, {})",
         fmt_secs(result["duration"].as_f64()),
-        py_str(&result["video"]["width"]),
-        py_str(&result["video"]["height"])
+        size_said(&result["video"])
     ));
     emit(&output, vec![]);
 }
