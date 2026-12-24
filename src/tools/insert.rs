@@ -19,7 +19,7 @@ use crate::state::{die, info, note};
 
 const TOOL: &str = "insert";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--duration"], "duration", Ty::Str, "", Val::None),

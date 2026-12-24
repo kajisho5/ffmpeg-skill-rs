@@ -291,46 +291,55 @@ enum Ffmpeg {
     Missing(String),
 }
 
-fn ffmpeg(a: &Parsed) -> Ffmpeg {
-    let here = || {
-        ["ffmpeg", "ffprobe"]
-            .iter()
-            .all(|n| ffskill::os::which(n).is_some())
+/// A command as somebody would type it.
+fn typed(c: &[OsString]) -> String {
+    let name = |s: &OsString| {
+        let p = Path::new(s);
+        if p.is_absolute() {
+            p.file_stem()
+                .map_or(s.to_string_lossy(), |n| n.to_string_lossy())
+        } else {
+            s.to_string_lossy()
+        }
+        .into_owned()
     };
-    if here() {
+    c.iter().map(name).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether both of its programs are on PATH.
+pub fn ffmpeg_here() -> bool {
+    ["ffmpeg", "ffprobe"]
+        .iter()
+        .all(|n| ffskill::os::which(n).is_some())
+}
+
+/// The command that gets FFmpeg onto this machine, or why there is none.
+pub fn way_to_ffmpeg() -> Result<String, String> {
+    ffmpeg_command().map(|c| typed(&c))
+}
+
+fn ffmpeg(a: &Parsed) -> Ffmpeg {
+    if ffmpeg_here() {
         return Ffmpeg::Here;
     }
     let cmd = match ffmpeg_command() {
         Ok(c) => c,
         Err(why) => return Ffmpeg::Missing(why),
     };
-    let shown = |c: &[OsString]| {
-        let name = |s: &OsString| {
-            let p = Path::new(s);
-            if p.is_absolute() {
-                p.file_stem()
-                    .map_or(s.to_string_lossy(), |n| n.to_string_lossy())
-            } else {
-                s.to_string_lossy()
-            }
-            .into_owned()
-        };
-        c.iter().map(name).collect::<Vec<_>>().join(" ")
-    };
     if a.flag("no_ffmpeg") {
-        return Ffmpeg::Missing(shown(&cmd));
+        return Ffmpeg::Missing(typed(&cmd));
     }
-    eprintln!("FFmpeg is missing; running: {}", shown(&cmd));
+    eprintln!("FFmpeg is missing; running: {}", typed(&cmd));
     // its own words go to stderr: stdout is the answer
     let ran = Command::new(&cmd[0])
         .args(&cmd[1..])
         .stdout(io::stderr())
         .status();
     match ran {
-        Ok(s) if s.success() && here() => Ffmpeg::Here,
+        Ok(s) if s.success() && ffmpeg_here() => Ffmpeg::Here,
         Ok(s) if s.success() => Ffmpeg::NextTerminal,
-        Ok(s) => Ffmpeg::Missing(format!("{} ended with {s}", shown(&cmd))),
-        Err(e) => Ffmpeg::Missing(format!("{} did not start: {e}", shown(&cmd))),
+        Ok(s) => Ffmpeg::Missing(format!("{} ended with {s}", typed(&cmd))),
+        Err(e) => Ffmpeg::Missing(format!("{} did not start: {e}", typed(&cmd))),
     }
 }
 

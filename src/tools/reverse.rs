@@ -21,7 +21,7 @@ use serde_json::json;
 
 const TOOL: &str = "reverse";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--no-audio"], "no_audio", Ty::Flag, "", Val::Bool(false)),

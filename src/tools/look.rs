@@ -30,7 +30,7 @@ const TOOL: &str = "look";
 const IMAGE_EXTS: [&str; 4] = [".png", ".jpg", ".jpeg", ".webp"];
 const FONT: &str = "fontcolor=white:fontsize=h/18:box=1:boxcolor=black@0.55:boxborderw=6:x=8:y=8";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--at"], "at", Ty::Append, "", Val::None),

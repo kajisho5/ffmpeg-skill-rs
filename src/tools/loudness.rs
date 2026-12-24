@@ -43,7 +43,7 @@ const VERSION_TARGETS: [(&str, f64, f64); 3] = [
     ("broadcast-jp", -24.0, -1.0),
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

@@ -32,7 +32,7 @@ const INTERP_METHODS: [&str; 7] = [
     "nearest", "linear", "cubic", "lanczos", "spline16", "gaussian", "mitchell",
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

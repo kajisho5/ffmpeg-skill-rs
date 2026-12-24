@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 const TOOL: &str = "broll";
 const MIX_RATE: i64 = 48000;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

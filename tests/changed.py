@@ -342,6 +342,17 @@ def a_size_is_said_once_and_as_shown(run):
     assert "stored" not in run("pad a.mp4 -o o.mp4 --end 0.2")["wrote"]
 
 
+@case
+def every_tool_can_be_read_by_a_program(run):
+    d = json.loads(subprocess.run([str(run.program), "tools", "--json"], capture_output=True, text=True).stdout)
+    tools = {t["name"]: t for t in d["tools"]}
+    assert len(tools) == 42 and all(t["about"] and t["call"].startswith(f"ffmpeg-skill {n} ") for n, t in tools.items()), list(tools)
+    of = {o["names"][0]: o for o in tools["cut"]["options"]}
+    assert of["--start"]["takes"] == "time" and of["--accurate"]["takes"] == "nothing" and "--keep-hevc" not in of, of["--start"]
+    assert all(o["help"] for t in tools.values() for o in t["options"] if o["names"][0] not in ("--help",)), \
+        [(n, o["names"]) for n, t in tools.items() for o in t["options"] if not o["help"]]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", type=Path, required=True)

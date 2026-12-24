@@ -49,7 +49,7 @@ use serde_json::{Map, Value, json};
 
 const TOOL: &str = "cut";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--start"], "start", Ty::Str, "", Val::None),

@@ -607,7 +607,7 @@ fn spec(platform: &str) -> (f64, f64, f64, f64) {
     }
 }
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         Opt {

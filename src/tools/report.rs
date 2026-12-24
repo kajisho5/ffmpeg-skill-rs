@@ -57,7 +57,7 @@ const CSS: &str = r#"
     .foot{color:var(--ink2);font-size:12px;margin-top:36px;border-top:1px solid var(--line);padding-top:10px}
     "#;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["--after"], "after", Ty::Str, "", Val::None),
         opt(&["--pack"], "pack", Ty::Str, "", Val::None),

@@ -66,7 +66,7 @@ const TEMPLATES: [&str; 9] = [
 ];
 const PENDING_PLACEHOLDER_SECONDS: f64 = 10.0;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

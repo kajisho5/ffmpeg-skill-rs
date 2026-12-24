@@ -30,7 +30,7 @@ const TOOL: &str = "multicam";
 const ENERGY_WINDOW_S: f64 = 0.25;
 const ENERGY_RATE: i64 = 8000;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--switch"], "switch", Ty::Str, "", Val::None),

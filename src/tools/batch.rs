@@ -1217,7 +1217,7 @@ fn cpu_count() -> i128 {
     std::thread::available_parallelism().map_or(1, |n| n.get() as i128)
 }
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["--recipe"], "recipe", Ty::Str, "", Val::None),
         opt(&["--force"], "force", Ty::Flag, "", Val::Bool(false)),

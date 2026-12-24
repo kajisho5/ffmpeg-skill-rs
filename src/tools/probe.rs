@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 const TOOL: &str = "probe";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["--compact"], "compact", Ty::Flag, "", Val::Bool(false)),
         opt(&["--field"], "field", Ty::Str, "", Val::None),

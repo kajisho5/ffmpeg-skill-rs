@@ -159,7 +159,7 @@ fn upload_limit_note(platform: &str) -> String {
     )
 }
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         Opt {
             choices: Some(PLATFORM_CHOICES.to_vec()),

@@ -4,6 +4,7 @@
 
 use crate::args::{Opt, Ty, Val};
 use crate::py::g;
+use serde_json::{Value, json};
 
 #[rustfmt::skip]
 pub const ABOUT: &[(&str, &str)] = &[
@@ -150,6 +151,56 @@ fn filled(text: &str, o: &Opt) -> String {
         .replace(" (0.0005..1000000)", "")
 }
 
+/// What an option does.
+fn said(tool: &str, o: &Opt) -> String {
+    let known = o.names.iter().find_map(|n| crate::helps::help(tool, n));
+    let text = filled(known.unwrap_or(o.help), o);
+    let (None, Some(_), Val::Str(d)) = (known, &o.choices, &o.default) else {
+        return text;
+    };
+    let gap = if text.is_empty() { "" } else { "; " };
+    format!("{text}{gap}default: {d}")
+}
+
+/// One option for a program that calls the tool.
+fn described(tool: &str, o: &Opt) -> Value {
+    let takes = match o.ty {
+        Ty::Flag => "nothing",
+        _ if o.choices.is_some() => "one of",
+        Ty::Int => "whole number",
+        Ty::Float => "number",
+        Ty::Fps => "rate",
+        Ty::Seconds => "time",
+        _ if READ_AS_TIME.contains(&o.dest) => "time",
+        _ => "text",
+    };
+    let mut d = json!({"names": o.names, "takes": takes, "help": said(tool, o)});
+    if let Some(c) = &o.choices {
+        d["choices"] = json!(c);
+    }
+    if o.ty != Ty::Flag && !matches!(o.default, Val::None) {
+        d["default"] = o.default.json();
+    }
+    if o.ty == Ty::Append {
+        d["repeatable"] = json!(true);
+    }
+    d
+}
+
+/// Every tool with its options, for a program that calls them (`ffmpeg-skill tools --json`). `call` gives
+/// the first line of a tool's help.
+pub fn contract(call: impl Fn(&str) -> String) -> Value {
+    let one = |tool: &str| {
+        let own = crate::tools::options(tool);
+        let hidden = |o: &&Opt| o.names.iter().any(|n| crate::old::hidden(tool, n));
+        let shown = own.iter().filter(|o| !hidden(o));
+        let options: Vec<Value> = shown.map(|o| described(tool, o)).collect();
+        json!({"name": tool, "about": about(tool), "call": call(tool), "options": options})
+    };
+    let tools: Vec<Value> = crate::tools::TOOLS.iter().map(|t| one(t.0)).collect();
+    json!({"status": "completed", "version": crate::VERSION, "time": crate::args::TIMES, "tools": tools})
+}
+
 /// The whole of a command's `--help`. `files` is what it takes besides options: "INPUT", "INPUT...".
 pub fn help(tool: &str, opts: &[Opt], files: &str, required: &[&str]) -> String {
     let mut call = format!("ffmpeg-skill {tool}");
@@ -168,16 +219,8 @@ pub fn help(tool: &str, opts: &[Opt], files: &str, required: &[&str]) -> String 
         if left_out || EVERYWHERE.iter().any(|(d, _)| *d == o.dest) {
             continue;
         }
-        let known = o.names.iter().find_map(|n| crate::helps::help(tool, n));
-        let mut text = filled(known.unwrap_or(o.help), o);
-        if let (None, Some(_), Val::Str(d)) = (known, &o.choices, &o.default) {
-            text = format!(
-                "{text}{}default: {d}",
-                if text.is_empty() { "" } else { "; " }
-            );
-        }
         let head = format!("  {}{}", o.names.join(", "), value(o));
-        let text = wrapped(&text, 22);
+        let text = wrapped(&said(tool, o), 22);
         if text.is_empty() {
             out += &format!("{head}\n");
         } else if head.chars().count() > 20 {

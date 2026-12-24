@@ -183,7 +183,7 @@ fn choices_none(names: &[&'static str], dest: &'static str, ch: &[&'static str])
     }
 }
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         s(&["-o", "--output"], "output"),
         flag(&["--denoise"], "denoise"),

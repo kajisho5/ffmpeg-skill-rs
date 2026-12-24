@@ -194,12 +194,33 @@ pub fn setup() {
     }
 }
 
+/// `doctor` on a machine that has no FFmpeg: the one thing that is missing, and what gets it.
+fn without_ffmpeg() -> ! {
+    let way = crate::install::way_to_ffmpeg();
+    if st().json {
+        println!(
+            "{}",
+            json!({"status": "completed", "ready": false, "version": env!("CARGO_PKG_VERSION"), "ffmpeg": null, "missing": ["ffmpeg"],
+                   "run": way.is_ok().then_some("ffmpeg-skill setup"), "which_runs": way.as_ref().ok(), "why_not": way.as_ref().err()})
+        );
+    } else {
+        let none = "not ready: there is no ffmpeg on this machine";
+        match way {
+            Ok(command) => println!("{none} -> ffmpeg-skill setup\nit runs: {command}"),
+            Err(why) => println!("{none}\n{why}"),
+        }
+    }
+    std::process::exit(1);
+}
+
 pub fn doctor() {
     const TOOL: &str = "doctor";
     let opts = common_of(&["json"], 18);
     let mut a = parse_optional_input(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
-    // without ffmpeg this ends with how to get it
+    if !crate::install::ffmpeg_here() {
+        without_ffmpeg();
+    }
     let (ffmpeg, _) = (require_tool("ffmpeg"), require_tool("ffprobe"));
     let (major, minor) = ffmpeg_version();
     let release = st().ffmpeg_version.is_some_and(|v| v.1);

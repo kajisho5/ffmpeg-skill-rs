@@ -40,7 +40,7 @@ const MOTION_SEARCH: i64 = 3;
 const MOTION_STATIC_PX: f64 = 0.35;
 const MOTION_PAN_SPREAD: f64 = 0.6;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(
             &["--threshold"],

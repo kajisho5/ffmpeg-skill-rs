@@ -35,7 +35,7 @@ const TOOL: &str = "metadata";
 const CHAPTER_CONTAINERS: [&str; 7] = [".mp4", ".m4v", ".m4a", ".mov", ".mkv", ".mka", ".webm"];
 const TAG_KEYS: [&str; 6] = ["title", "artist", "album", "comment", "date", "genre"];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--chapters"], "chapters", Ty::Str, "", Val::None),

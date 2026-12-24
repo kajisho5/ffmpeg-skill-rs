@@ -23,7 +23,7 @@ const MOTION_CENTRE_FPS: f64 = 2.0;
 const MC_W: usize = 64;
 const MC_H: usize = 36;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(
             &["--duration", "--seconds"],

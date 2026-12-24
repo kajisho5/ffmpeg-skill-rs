@@ -28,7 +28,7 @@ use std::path::Path;
 
 const TOOL: &str = "sequence";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["--dir"], "dir", Ty::Str, "", Val::None),
         opt(&["--pattern"], "pattern", Ty::Str, "", Val::None),

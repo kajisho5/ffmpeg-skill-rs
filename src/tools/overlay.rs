@@ -56,7 +56,7 @@ const POS: [(&str, &str, &str); 9] = [
     ("bottom-right", "W-w-{right}", "H-h-{bottom}"),
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

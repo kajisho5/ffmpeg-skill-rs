@@ -60,7 +60,7 @@ const X264_STAGES: [&str; 8] = [
     "cut", "fit", "join", "silence", "caption", "graphics", "overlay", "waveform",
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let text = |name: &'static str, dest: &'static str| opt(&[name], dest, Ty::Str, "", Val::None);
     let flag =
         |name: &'static str, dest: &'static str| opt(&[name], dest, Ty::Flag, "", Val::Bool(false));

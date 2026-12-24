@@ -10,7 +10,7 @@ mod mcp;
 mod setup;
 
 use ffskill::tools::{BY_NAME, TOOLS, find};
-use std::process::exit;
+use std::process::{Command, exit};
 
 fn overview() -> String {
     let mut out = String::from(
@@ -33,8 +33,25 @@ fn overview() -> String {
     out.trim_end().to_string()
 }
 
-/// `ffmpeg-skill tools`: every tool, and what it is for.
+/// `ffmpeg-skill tools`: every tool, and what it is for; with `--json`, all their options as well.
 fn tools() {
+    if ffskill::args::argv().iter().any(|w| w == "--json") {
+        let call = |tool: &str| {
+            let me = std::env::current_exe().ok();
+            let help = me.and_then(|me| {
+                Command::new(me)
+                    .args([BY_NAME, tool, "--help"])
+                    .output()
+                    .ok()
+            });
+            let text = help.map_or(String::new(), |h| {
+                String::from_utf8_lossy(&h.stdout).into_owned()
+            });
+            text.lines().next().unwrap_or("").to_string()
+        };
+        println!("{}", ffskill::usage::contract(call));
+        return;
+    }
     for (name, _) in TOOLS {
         println!("{name:14}{}", ffskill::usage::about(name));
     }

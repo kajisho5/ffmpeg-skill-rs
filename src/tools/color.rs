@@ -75,7 +75,7 @@ fn copt(name: &'static str, dest: &'static str, choices: &[&'static str]) -> Opt
     }
 }
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--to-sdr"], "to_sdr", Ty::Flag, "", Val::Bool(false)),

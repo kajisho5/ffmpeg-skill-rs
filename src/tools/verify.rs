@@ -32,7 +32,7 @@ const MEDIA_EXT: [&str; 37] = [
     ".webm", ".wma", ".wmv", ".y4m",
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["--out"], "out", Ty::Str, "", Val::None),
         opt(&["--keep"], "keep", Ty::Flag, "", Val::Bool(false)),

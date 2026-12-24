@@ -24,7 +24,7 @@ const TOOL: &str = "speedramp";
 const MAX_SPEED: f64 = 20.0;
 const MIN_SPEED: f64 = 0.05;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--segment"], "segments", Ty::Append, "", Val::None),

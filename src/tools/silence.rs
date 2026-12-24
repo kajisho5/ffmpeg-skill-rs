@@ -53,7 +53,7 @@ const INF: f64 = f64::INFINITY;
 
 type Span = (f64, f64);
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let filler_langs = [
         "auto", "de", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "ru", "tr", "zh",
     ];

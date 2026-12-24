@@ -21,7 +21,7 @@ use serde_json::Value;
 
 const TOOL: &str = "background";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--duration"], "duration", Ty::Str, "", Val::None),

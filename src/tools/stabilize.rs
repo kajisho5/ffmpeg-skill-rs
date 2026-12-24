@@ -24,7 +24,7 @@ use serde_json::json;
 const TOOL: &str = "stabilize";
 const EVEN_SCALE: &str = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

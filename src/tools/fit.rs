@@ -53,7 +53,7 @@ const CROP_DETAIL_EXCESS_WARN: f64 = 0.15;
 const CROP_PATH_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const CROP_PATH_MAX_POINTS: usize = 100000;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

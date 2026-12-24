@@ -178,7 +178,7 @@ const ISO639_1_TO_2: [(&str, &str); 35] = [
     ("fil", "fil"),
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         choice(&["--mode"], "mode", &["burn", "mux"], "burn"),

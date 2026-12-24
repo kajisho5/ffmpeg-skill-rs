@@ -46,7 +46,7 @@ const MAX_PLAUSIBLE_FPS: f64 = 240.0;
 const SEAM_W: usize = 64;
 const SEAM_H: usize = 36;
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

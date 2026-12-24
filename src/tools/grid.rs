@@ -28,7 +28,7 @@ const TOOL: &str = "grid";
 const LABEL_MARGIN: i128 = 10;
 const DEFAULT_FONT: &str = "DejaVu Sans";
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(

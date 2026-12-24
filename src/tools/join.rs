@@ -83,7 +83,7 @@ const CONCAT_DIRECTIVES: [&str; 12] = [
     "chapter",
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["--list"], "list", Ty::Str, "", Val::None),
         choice(&["--on-missing"], "on_missing", &["fail", "skip"], "fail"),

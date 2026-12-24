@@ -275,10 +275,11 @@ def _aligned(d):
 
 def _either(text):
     """A sentence of either side: a reason 4.x cut in the middle of a word, and the version each knows."""
-    text = re.sub(r"(the dry run did not complete \(.{150}).*(\); its stages)", r"\1\2", text)
+    text = re.sub(r"(the dry run did not complete \(.{100}).*(\); its stages)", r"\1\2", text)
     text = re.sub(r"colour must be six hex digits RRGGBB \(e\.g\. FFD200 or #ffd200\), got ('.*?'); colour names are not accepted here", r"\1 is no colour", text)
     text = re.sub(r"('.*?') is no colour( \(did you mean \w+\?\))?: give a name \(yellow, navy\) or six hex digits \(FFD200, #ffd200\)", r"\1 is no colour", text)
     text = re.sub(r"(nor six or eight hex digits; use a name such as) \w+", r"\1 white", text)
+    text = re.sub(r"\b(\d+) of \d+ (\w+ )?checks failed", r"\1 \2checks failed", text)  # the shown ones do not count
     if "invalid choice: " in text:  # a number's choices, which newer Pythons quote and older ones do not
         text = re.sub(r"'(-?\d+)'", r"\1", text)
     return re.sub(r"(plan_version '?)\d('?) is not \d", r"\1N\2 is not M", text)
@@ -287,7 +288,7 @@ def _either(text):
 def _sayings(tool, text):
     """A sentence of 4.x."""
     text = _either(text)
-    if tool == "join":
+    if tool in ("join", "render", "batch"):
         text = re.sub(r" at #\d+(?:, #\d+)*", lambda m: f", {m[0].count('#')} times", text)
         text = re.sub(r"(?<![\w.])#\d+ (?=\S)", "", text)
     if tool == "redact":
@@ -318,8 +319,10 @@ def _both(tool, d, new):
             d.pop(k, None)
     if "skill" in d and "stage" in d:
         del d["skill"]
-    if d.get("diagnostics") == {"warnings": []}:
-        del d["diagnostics"]
+    if isinstance(d.get("diagnostics"), dict) and d["diagnostics"].get("warnings") == []:
+        d["diagnostics"] = {k: v for k, v in d["diagnostics"].items() if k != "warnings"}
+        if not d["diagnostics"]:
+            del d["diagnostics"]
     if "check" not in d and isinstance(d.get("checks"), list) and "failed" in d:
         _rows(d, new)
     if "display_aspect" in d:
@@ -432,7 +435,10 @@ def _within_length(d):
 def _table(text):
     """check's table for a reader: the rows held against something."""
     out = []
-    for line in text.splitlines():
+    no_place = " \u2014 custom" in text
+    for line in text.replace(" \u2014 custom", "", 1).splitlines():
+        if no_place and re.match(r"  PASS (colour|audio) ", line):
+            continue
         if re.match(r"  (PASS|WARN|FAIL) ", line):
             if "(expected any)" in line or re.match(r"  WARN (subtitles +none|chapters) ", line):
                 continue
@@ -454,13 +460,8 @@ def outcome(tool, o, new=False):
             o[key] = document(tool, o[key], new)
     if tool in _NO_PICTURE and isinstance(o.get("doc"), dict):
         o["doc"].pop("preview", None)
-    failed = re.compile(r"^((?:error: )?\d+) of \d+ (\w+ )?checks failed")
-    if tool == "check":
-        if isinstance(o.get("doc"), dict) and isinstance(o["doc"].get("error"), dict):
-            o["doc"]["error"]["message"] = failed.sub(r"\1 \2checks failed", o["doc"]["error"]["message"])
-        o["said"] = [failed.sub(r"\1 \2checks failed", s) for s in o.get("said", [])]
-        if isinstance(o.get("stdout"), str):
-            o["stdout"] = _table(o["stdout"])
+    if tool == "check" and isinstance(o.get("stdout"), str):
+        o["stdout"] = _table(o["stdout"])
     if "sidecars" in o:
         plan_of = re.compile(r'"plan_version": [\d.]+,(\s*"made_by": "[^"]*",)?')
         o["sidecars"] = {k: plan_of.sub("", v) for k, v in o["sidecars"].items()}

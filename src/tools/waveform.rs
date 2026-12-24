@@ -48,7 +48,7 @@ const WAVEFORM_VIDEO_ONLY: [&str; 12] = [
     "no_hw",
 ];
 
-fn options() -> Vec<Opt> {
+pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--at"], "at", Ty::Append, "", Val::None),
