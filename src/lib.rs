@@ -9,6 +9,7 @@
 
 use serde_json::Value;
 
+pub mod aligning;
 pub mod alpha;
 pub mod analysis;
 pub mod args;
@@ -22,6 +23,8 @@ pub mod cache;
 pub mod captions;
 pub mod changecheck;
 pub mod chars;
+pub mod checkrows;
+pub mod clock;
 pub mod color;
 pub mod contentcheck;
 pub mod cuetimes;
@@ -41,6 +44,7 @@ pub mod listen;
 pub mod lock;
 pub mod longfilter;
 pub mod mixing;
+pub mod old;
 pub mod os;
 pub mod pacing;
 pub mod pacing_cut;
@@ -70,6 +74,9 @@ pub mod tools;
 pub mod usage;
 pub mod words;
 pub mod xcorr;
+
+/// This program's version. What a run leaves for a later one (a plan, a cached stage) names it.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A float as Python's str() writes it: 30.0 not 30, 29.97, 1e-07.
 pub fn py_float(f: f64) -> String {

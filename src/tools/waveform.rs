@@ -55,7 +55,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--window"],
             "window",
-            Ty::Float,
+            Ty::Seconds,
             "total waveform time around each --at (default 2, up to 30)",
             Val::None,
         ),
@@ -326,17 +326,12 @@ fn waveform_stills(s: Stills) {
             ));
         }
     }
-    let key = if st().dry_run {
-        "planned_waveforms"
-    } else {
-        "waveforms"
-    };
     emit(
         &paths[0],
         vec![
             ("outputs".into(), json!(paths)),
             ("verification".into(), json!(steps)),
-            (key.into(), json!(rows)),
+            ("waveforms".into(), json!(rows)),
         ],
     );
 }

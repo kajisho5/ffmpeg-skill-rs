@@ -344,9 +344,12 @@ fn stretches(v: &Value) -> Option<Vec<(f64, f64)>> {
         .collect()
 }
 
-/// `12.5`, `1:30`, `1:02:03.5`: a moment in seconds.
+/// `12.5`, `1:30`, `1:02:03.5`, `1m30s`: a moment in seconds.
 pub fn time(text: &str) -> Option<f64> {
-    let mut parts = text.trim().trim_end_matches('s').rsplit(':');
+    if let Some(t) = crate::clock::with_units(text) {
+        return Some(t);
+    }
+    let mut parts = text.trim().rsplit(':');
     let seconds: f64 = parts.next()?.trim().parse().ok()?;
     let mut more = 0.0;
     let mut of = 60.0;

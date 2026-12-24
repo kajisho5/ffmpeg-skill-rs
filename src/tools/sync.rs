@@ -5,7 +5,8 @@
 //! shifted to line up (--trim-second).
 //! tests/compare.py runs both on the same inputs and compares the results.
 
-use crate::analysis::{input_length, sound_clock};
+use crate::aligning::{Aligned, How, align};
+use crate::analysis::sound_clock;
 use crate::args::{Opt, Ty, Val, apply_common, common, opt, parse_two_and_more};
 use crate::decision::{
     KEEP_TOP_BAND, aac_args, audio_codec_for, default_output_ext, frame_rate, grid_at_or_after,
@@ -20,11 +21,8 @@ use crate::runner::{
     default_selection_maps, ext_of, fail_if_classified, ffmpeg_base, probed_maps,
     refuse_output_is_input, run_ffmpeg,
 };
-use crate::state::{die, info, record_skip, st, warn};
-use crate::xcorr::{
-    SR, cross_correlate, decode_mono, envelope, measure_offset, py_max, py_min, py_trunc, refine,
-};
-use serde_json::{Map, Value, json};
+use crate::state::{die, info, st, warn};
+use serde_json::{Value, json};
 
 const TOOL: &str = "sync";
 
@@ -34,14 +32,14 @@ fn options() -> Vec<Opt> {
         opt(
             &["--max-offset"],
             "max_offset",
-            Ty::Float,
+            Ty::Seconds,
             "largest offset searched in seconds, > 0 (default 30)",
             Val::Float(30.0),
         ),
         opt(
             &["--analyze-seconds"],
             "analyze_seconds",
-            Ty::Float,
+            Ty::Seconds,
             "seconds of audio read per file, > 0 (default 120, at most 900)",
             Val::Float(120.0),
         ),
@@ -69,7 +67,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--drift-window"],
             "drift_window",
-            Ty::Float,
+            Ty::Seconds,
             "seconds read at each end for drift, > 0 (default 60)",
             Val::Float(60.0),
         ),
@@ -90,153 +88,6 @@ fn options() -> Vec<Opt> {
     ];
     o.extend(common(18));
     o
-}
-
-struct Args {
-    analyze_seconds: f64,
-    step_ms: f64,
-    fine_ms: f64,
-    max_offset: f64,
-    fix_drift: bool,
-    drift_window: f64,
-    writes: bool,
-}
-
-struct Measured {
-    offset: f64,
-    confidence: f64,
-    drift_ratio: f64,
-    drift: Option<Value>,
-    drift_ppm: Value,
-    skipped: Value,
-}
-
-fn measure_one(reference: &str, path: &str, a: &Args) -> Measured {
-    let (mut offset, score) = measure_offset(
-        reference,
-        path,
-        0.0,
-        a.analyze_seconds,
-        a.step_ms,
-        a.max_offset,
-        a.fine_ms,
-    );
-    let mut drift_ratio = 1.0;
-    let mut drift_info: Option<Value> = None;
-    let mut skipped: Value = Value::Null;
-    if a.fix_drift {
-        let rm = probe(reference, Role::Input);
-        let ref_dur = input_length(&rm, rm["file"].as_str().unwrap_or("the input"));
-        let sm = probe(path, Role::Input);
-        let sec_dur = input_length(&sm, sm["file"].as_str().unwrap_or("the input"));
-        let overlap_end = py_min(ref_dur, sec_dur + offset);
-        let head_len = py_min(a.analyze_seconds, overlap_end);
-        let tail_start = overlap_end - a.drift_window;
-        if tail_start <= head_len / 2.0 + 5.0 {
-            skipped = json!("too_short");
-            record_skip(
-                &format!("{path} too short to measure drift reliably; skipping drift correction"),
-                "drift_correction_skipped",
-                vec![
-                    ("path", json!(path)),
-                    ("reason", skipped.clone()),
-                    ("overlap_seconds", json!(round_to(overlap_end, 3))),
-                    ("drift_window", json!(a.drift_window)),
-                ],
-            );
-        } else {
-            let mut ref_start = tail_start;
-            let mut sec_start = tail_start - offset;
-            if sec_start < 0.0 {
-                ref_start -= sec_start;
-                sec_start = 0.0;
-            }
-            let ref_s = decode_mono(reference, a.drift_window, ref_start);
-            let oth_s = decode_mono(path, a.drift_window, sec_start);
-            let step = 1i64.max(py_trunc(SR as f64 * a.step_ms / 1000.0));
-            let (lag, end_score) = cross_correlate(
-                &envelope(&ref_s, step),
-                &envelope(&oth_s, step),
-                py_trunc(2.0 * SR as f64 / step as f64),
-            );
-            let mut residual = (lag * step) as f64 / SR as f64;
-            if a.fine_ms != 0.0 {
-                residual = refine(
-                    &ref_s,
-                    &oth_s,
-                    residual,
-                    1i64.max(py_trunc(SR as f64 * a.fine_ms / 1000.0)),
-                    a.step_ms / 1000.0 * 2.0,
-                );
-            }
-            let head_mid = head_len / 2.0;
-            let tail_mid = ref_start + a.drift_window / 2.0;
-            let elapsed = tail_mid - head_mid;
-            if elapsed > 0.0 && end_score > 0.1 {
-                drift_ratio = 1.0 - residual / elapsed;
-                offset += (drift_ratio - 1.0) * head_mid;
-                let tail = if a.writes {
-                    if st().dry_run {
-                        "it would be resampled to match in the file this run plans (--dry-run writes nothing)"
-                    } else {
-                        "it is resampled to match in the file this run writes"
-                    }
-                } else {
-                    "nothing is resampled in this measure-only run (--replace-audio or --trim-second writes the corrected file)"
-                };
-                drift_info = Some(json!({
-                    "residual_at_end_seconds": round_to(residual, 4),
-                    "measured_over_seconds": round_to(elapsed, 2),
-                    "drift_ppm": round_to((drift_ratio - 1.0) * 1e6, 1),
-                    "meaning": format!(
-                        "second file runs {:.1} ppm {} ({:.3}s over {:.0}s); {tail}",
-                        (drift_ratio - 1.0).abs() * 1e6,
-                        if drift_ratio > 1.0 { "long/slow" } else { "short/fast" },
-                        residual.abs(),
-                        elapsed
-                    ),
-                    "confidence": round_to(end_score, 3),
-                }));
-            } else {
-                skipped = json!("low_confidence");
-                record_skip(
-                    &format!(
-                        "could not measure drift with confidence for {path}; skipping drift correction"
-                    ),
-                    "drift_correction_skipped",
-                    vec![
-                        ("path", json!(path)),
-                        ("reason", skipped.clone()),
-                        ("confidence", json!(round_to(py_max(0.0, end_score), 3))),
-                        ("measured_over_seconds", json!(round_to(elapsed, 2))),
-                    ],
-                );
-            }
-        }
-    }
-    let drift_ppm = drift_info
-        .as_ref()
-        .map(|d| d["drift_ppm"].clone())
-        .unwrap_or(Value::Null);
-    Measured {
-        offset: round_to(offset, 4),
-        confidence: round_to(py_max(0.0, py_min(1.0, score)), 3),
-        drift_ratio,
-        drift: drift_info,
-        drift_ppm,
-        skipped,
-    }
-}
-
-fn sync_meaning(offset: f64) -> String {
-    if offset.abs() < 5e-4 {
-        return "second starts together with the reference".into();
-    }
-    format!(
-        "second starts {:.3}s {} than reference",
-        offset.abs(),
-        if offset > 0.0 { "later" } else { "earlier" }
-    )
 }
 
 fn movflags(cmd: &mut Vec<String>, output: &str) {
@@ -263,14 +114,14 @@ pub fn main() {
         ));
     }
     let (replace_audio, trim_second) = (p.flag("replace_audio"), p.flag("trim_second"));
-    let a = Args {
+    let writes = replace_audio || trim_second;
+    let fix_drift = p.flag("fix_drift");
+    let how = How {
         analyze_seconds,
         step_ms: p.float("step_ms").unwrap(),
         fine_ms: p.float("fine_ms").unwrap(),
         max_offset,
-        fix_drift: p.flag("fix_drift"),
-        drift_window: p.float("drift_window").unwrap(),
-        writes: replace_audio || trim_second,
+        drift_window: fix_drift.then(|| p.float("drift_window").unwrap()),
     };
     let reference = p.inputs[0].clone();
     let sources: Vec<String> = p.inputs[1..].to_vec();
@@ -280,83 +131,52 @@ pub fn main() {
         }
     }
     let n_sources = sources.len();
-    if a.writes && n_sources > 1 {
+    if writes && n_sources > 1 {
         die(format!(
             "--replace-audio/--trim-second write ONE synced output and need exactly one SOURCE; {n_sources} were given. Run ffmpeg-skill sync once per source, or drop the flag and read the offsets JSON."
         ));
     }
-    let measured: Vec<Measured> = sources
-        .iter()
-        .map(|s| measure_one(&reference, s, &a))
-        .collect();
+    let measured: Vec<Aligned> = sources.iter().map(|s| align(&reference, s, &how)).collect();
     for (path, m) in sources.iter().zip(&measured) {
-        if m.confidence < 0.1 {
+        if m.confidence() < 0.1 {
             warn(
                 &format!(
                     "{path}: low correlation confidence; check that it shares an audio event with the reference"
                 ),
                 "sync_low_confidence",
-                vec![("path", json!(path)), ("confidence", json!(m.confidence))],
+                vec![("path", json!(path)), ("confidence", json!(m.confidence()))],
             );
         }
     }
-    let sources_block: Vec<Value> = sources
-        .iter()
-        .zip(&measured)
-        .map(|(path, m)| {
-            let mut o = Map::new();
-            o.insert("path".into(), json!(path));
-            o.insert("offset_s".into(), json!(m.offset));
-            o.insert("confidence".into(), json!(m.confidence));
-            if a.fix_drift {
-                o.insert("drift_ppm".into(), m.drift_ppm.clone());
-                o.insert("drift_skipped_reason".into(), m.skipped.clone());
-            }
-            Value::Object(o)
-        })
-        .collect();
-
-    let mut result: Vec<(String, Value)> = vec![("reference".into(), json!(reference))];
-    let (mut offset, mut drift_ratio, mut drift_info) = (0.0, 1.0, None);
-    if n_sources == 1 {
-        let m = &measured[0];
-        offset = m.offset;
-        drift_ratio = m.drift_ratio;
-        drift_info = m.drift.clone();
-        result.extend([
-            ("second".into(), json!(sources[0])),
-            ("offset_seconds".into(), json!(offset)),
-            ("confidence".into(), json!(m.confidence)),
-            ("meaning".into(), json!(sync_meaning(offset))),
-            ("sources".into(), Value::Array(sources_block.clone())),
-        ]);
-        if let Some(d) = &drift_info {
-            result.push(("drift".into(), d.clone()));
+    let told = sources.iter().zip(&measured);
+    let told: Vec<Value> = told.map(|(p, m)| m.to_json(p, fix_drift)).collect();
+    let mut result: Vec<(String, Value)> = vec![
+        ("reference".into(), json!(reference)),
+        ("sources".into(), Value::Array(told)),
+    ];
+    let line = |path: &str, m: &Aligned| {
+        let mut line = format!(
+            "{path}: {:+.3}s ({}), confidence {:.2}",
+            m.offset,
+            m.meaning(),
+            m.confidence()
+        );
+        if let Some(d) = &m.drift {
+            line.push_str(&format!(
+                ", drift {:+.1} ppm ({:+.3}s over {:.0}s)",
+                (d.ratio - 1.0) * 1e6,
+                d.residual,
+                d.over
+            ));
         }
-        if a.fix_drift {
-            result.push(("drift_skipped_reason".into(), m.skipped.clone()));
-        }
-    } else {
-        result.push(("sources".into(), Value::Array(sources_block.clone())));
-        let parts: Vec<String> = sources_block
-            .iter()
-            .map(|s| {
-                format!(
-                    "{}: {:+.3}s (confidence {:.2})",
-                    s["path"].as_str().unwrap_or(""),
-                    s["offset_s"].as_f64().unwrap_or(0.0),
-                    s["confidence"].as_f64().unwrap_or(0.0)
-                )
-            })
-            .collect();
-        info(&format!(
-            "measured {n_sources} sources against {reference}: {}",
-            parts.join(", ")
-        ));
-    }
+        line
+    };
+    // one source is laid against the reference to a tenth of a millisecond
+    let offset = round_to(measured[0].offset, 4);
+    let drift_ratio = measured[0].ratio();
 
     let mut output: Option<String> = None;
-    if a.writes {
+    if writes {
         let second = sources[0].clone();
         let out = p
             .str("output")
@@ -574,41 +394,12 @@ pub fn main() {
             }
             None => emit_none(result),
         }
-    } else if n_sources == 1 {
-        let m = &measured[0];
-        println!(
-            "offset: {:+.3}s ({}), confidence {:.2}",
-            offset,
-            sync_meaning(offset),
-            m.confidence
-        );
-        if let Some(d) = &drift_info {
-            println!(
-                "drift: {:+.1} ppm ({:+.3}s over {:.0}s), confidence {:.2}",
-                d["drift_ppm"].as_f64().unwrap_or(0.0),
-                d["residual_at_end_seconds"].as_f64().unwrap_or(0.0),
-                d["measured_over_seconds"].as_f64().unwrap_or(0.0),
-                d["confidence"].as_f64().unwrap_or(0.0)
-            );
+    } else {
+        for (path, m) in sources.iter().zip(&measured) {
+            println!("{}", line(path, m));
         }
         if let Some(o) = &output {
             println!("{o}");
-        }
-    } else {
-        for s in &sources_block {
-            let mut line = format!(
-                "{}: {:+.3}s, confidence {:.2}",
-                s["path"].as_str().unwrap_or(""),
-                s["offset_s"].as_f64().unwrap_or(0.0),
-                s["confidence"].as_f64().unwrap_or(0.0)
-            );
-            if a.fix_drift && !s["drift_ppm"].is_null() {
-                line.push_str(&format!(
-                    ", drift {:+.1} ppm",
-                    s["drift_ppm"].as_f64().unwrap_or(0.0)
-                ));
-            }
-            println!("{line}");
         }
     }
 }

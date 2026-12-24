@@ -46,6 +46,8 @@ pub enum Ty {
     Str,
     Int,
     Float,
+    /// a number of seconds, in any form a time is written in
+    Seconds,
     Fps,
     /// action="append": a string kept each time the option is given
     Append,
@@ -161,7 +163,7 @@ pub fn common(crf_default: i128) -> Vec<Opt> {
         ),
         opt(&["--progress"], "progress", Ty::Flag, "", Val::Bool(false)),
         opt(&["--fast"], "fast", Ty::Flag, "", Val::Bool(false)),
-        opt(&["--timeout"], "timeout", Ty::Float, "", Val::None),
+        opt(&["--timeout"], "timeout", Ty::Seconds, "", Val::None),
         opt(
             &["--overwrite"],
             "overwrite",
@@ -342,14 +344,67 @@ fn stop_trying() {
 /// document too, its hint the answer to a mistyped option or choice.
 pub fn usage_error(tool: &str, msg: &str) -> ! {
     stop_trying();
+    let parser = PARSER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let own: Vec<&str> = parser
+        .iter()
+        .flat_map(|p| p.opts.iter().flat_map(|o| o.names.clone()))
+        .collect();
+    let taught = crate::teach::teach(tool, &own, &argv(), msg, &|words| parses(tool, words));
+    refused(tool, msg, &taught, None)
+}
+
+/// The end of both refusals of a command line: the document, the lines on stderr, exit 2.
+fn refused(tool: &str, msg: &str, taught: &str, reason: Option<&str>) -> ! {
     crate::runner::release_locks();
-    let taught = crate::teach::teach(tool, &argv(), msg, &|words| parses(tool, words));
     let hint = Some(taught.trim().to_string()).filter(|h| !h.is_empty());
-    crate::state::usage_document(msg, hint);
+    crate::state::usage_document(msg, hint, reason);
     eprintln!("usage: {tool} [-h] [options] input");
     eprintln!("{tool}: error: {msg}{taught}");
     crate::record::end(Some("usage"), None);
     std::process::exit(2)
+}
+
+/// An option 4.x took whose value does not say what is meant (old.rs): the refusal says why and, where
+/// `words` say the same, writes the whole call with them in the option's place.
+pub fn replaced(tool: &str, opts: &[Opt], flag: &str, why: &str, words: Option<&[String]>) -> ! {
+    stop_trying();
+    let own: Vec<&str> = opts.iter().flat_map(|o| o.names.clone()).collect();
+    let meant = |name: &str| {
+        name == flag
+            || (name.len() > 2
+                && name.starts_with("--")
+                && flag.starts_with(name)
+                && !own.contains(&name))
+    };
+    let mut line = vec!["ffmpeg-skill".to_string(), tool.to_string()];
+    let mut typed = argv().into_iter();
+    let mut put = false;
+    while let Some(a) = typed.next() {
+        let (name, alone) = match a.split_once('=') {
+            Some((n, _)) => (n.to_string(), true),
+            None => (a.clone(), false),
+        };
+        if !meant(&name) {
+            line.push(a);
+            continue;
+        }
+        if !alone {
+            typed.next();
+        }
+        if !put {
+            line.extend(words.unwrap_or_default().iter().cloned());
+            put = true;
+        }
+    }
+    let taught = words.map_or_else(String::new, |_| {
+        format!("\ntry: {}", crate::py::cmdline(&line))
+    });
+    refused(
+        tool,
+        &format!("{flag}: {why}"),
+        &taught,
+        Some("option_replaced"),
+    )
 }
 
 /// argparse's exclusive group: no two of these options together, and one of them where one is needed.
@@ -382,6 +437,45 @@ fn display(o: &Opt) -> String {
     o.names.join("/")
 }
 
+/// How a time can be written, wherever an option takes one.
+pub const TIMES: &str = "90, 1:30, 0:01:30.5, 1m30s and 500ms";
+
+/// A time that is no plain number, in seconds, its sign before it.
+fn seconds(raw: &str) -> Option<f64> {
+    let t = raw.trim();
+    let (sign, rest) = match t.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let read = crate::clock::read_time(rest, None).ok();
+    read.filter(|s| *s >= 0.0).map(|s| sign * s)
+}
+
+/// The number of `-3dB`, `1080px`, `80%`, where the option is in that unit: by its name, or by what its
+/// help says.
+fn number<'a>(tool: &str, o: &Opt, raw: &'a str) -> Option<&'a str> {
+    let raw = raw.trim();
+    let end = raw.rfind(|c: char| c.is_ascii_digit())? + 1;
+    let known = o.names.iter().find_map(|n| crate::helps::help(tool, n));
+    let said = known.unwrap_or(o.help);
+    let name = o.names.last()?;
+    let size = ["--width", "--height", "--x", "--y"].contains(name);
+    let fits = match raw[end..].trim_start().to_lowercase().as_str() {
+        "db" | "dbfs" | "dbtp" => said.contains("dB"),
+        "lufs" => said.contains("LUFS"),
+        "px" => size || said.contains("px") || said.contains("pixel"),
+        "%" => said.contains('%') || said.contains("percent"),
+        "mb" | "mib" => name.ends_with("-mb"),
+        "ms" => name.ends_with("-ms"),
+        "hz" => said.contains("Hz"),
+        "fps" => o.ty == Ty::Fps,
+        "x" => said.contains("speed") || said.contains("times"),
+        "\u{b0}" | "deg" => said.contains("degree"),
+        _ => false,
+    };
+    fits.then(|| raw[..end].trim_end())
+}
+
 fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
     let finite_fail = |text: String| -> ! {
         let msg = format!("argument {}: {text}", display(o));
@@ -394,14 +488,14 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
     let v = match o.ty {
         Ty::Flag => unreachable!(),
         Ty::Str | Ty::Append | Ty::Several | Ty::Optional(_) => Val::Str(raw.to_string()),
-        Ty::Int => match parse_py_int(raw) {
+        Ty::Int => match parse_py_int(raw).or_else(|| parse_py_int(number(tool, o, raw)?)) {
             Some(i) => Val::Int(i),
             None => usage_error(
                 tool,
                 &format!("argument {}: invalid int value: {}", display(o), repr(raw)),
             ),
         },
-        Ty::Float => match parse_py_float(raw) {
+        Ty::Float => match parse_py_float(raw).or_else(|| parse_py_float(number(tool, o, raw)?)) {
             Some(f) if f.is_finite() => Val::Float(f),
             Some(_) => finite_fail(format!("{} is not a finite number", repr(raw))),
             None => usage_error(
@@ -413,7 +507,19 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
                 ),
             ),
         },
-        Ty::Fps => match fps_value(raw) {
+        Ty::Seconds => match parse_py_float(raw).or_else(|| seconds(raw)) {
+            Some(f) if f.is_finite() => Val::Float(f),
+            Some(_) => finite_fail(format!("{} is not a finite number", repr(raw))),
+            None => usage_error(
+                tool,
+                &format!(
+                    "argument {}: {} is not a time; {TIMES} are",
+                    display(o),
+                    repr(raw)
+                ),
+            ),
+        },
+        Ty::Fps => match fps_value(number(tool, o, raw).unwrap_or(raw)) {
             Ok(r) => Val::Rate(r),
             Err(m) if m.ends_with("is not a finite number") => finite_fail(m),
             Err(m) => usage_error(tool, &format!("argument {}: {m}", display(o))),
@@ -902,7 +1008,7 @@ pub fn apply_common(tool: &str, opts: &[Opt], p: &mut Parsed) {
                 },
             );
         }
-        if !matches!(o.ty, Ty::Int | Ty::Float | Ty::Fps)
+        if !matches!(o.ty, Ty::Int | Ty::Float | Ty::Seconds | Ty::Fps)
             || o.dest == "timeout"
             || o.dest == "length_samples"
         {

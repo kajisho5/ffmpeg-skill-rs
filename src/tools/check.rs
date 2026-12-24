@@ -8,17 +8,19 @@
 //!
 //! --levels counts the luma and chroma outside a broadcaster's legal range (levels.rs).
 
-use crate::analysis::{display_size, dry_run_input_pending, own_length, run_analysis};
+use crate::analysis::{display_size, dry_run_input_pending, measure_loudness, own_length};
 use crate::args::{Opt, Ty, Val, apply_common, common_plain, opt, parse};
 use crate::changecheck::{self, Asked};
+use crate::checkrows::{Rows, SHOWN};
 use crate::contentcheck;
 use crate::decision::truthy;
 use crate::emit::emit_none;
 use crate::levels::{component_depth, measure_signal_range};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_str, repr};
-use crate::runner::{file_identity, require_tool};
-use crate::state::{DieOpts, die, die_with, parse_py_float, parse_py_int, st};
+use crate::round_to;
+use crate::runner::file_identity;
+use crate::state::{DieOpts, die, die_with, parse_py_int, st};
 use serde_json::{Value, json};
 
 const TOOL: &str = "check";
@@ -46,163 +48,96 @@ const PLATFORM_CHOICES: [&str; 17] = [
     "yt-shorts",
 ];
 
-#[derive(Clone)]
+/// What a place asks of a file. None: it asks nothing about that.
+#[derive(Default)]
 struct Spec {
     max_duration: Option<f64>,
     aspects: Option<Vec<String>>,
-    min_height: i64,
-    fps_max: Option<i64>,
-    codecs: Option<Vec<&'static str>>,
+    min_side: Option<i64>,
+    fps_max: Option<f64>,
+    codecs: Option<&'static [&'static str]>,
     max_bytes: Option<i64>,
     lufs: Option<f64>,
     lufs_tol: f64,
-    tp: f64,
+    tp: Option<f64>,
     sdr_only: bool,
     preset: Option<&'static str>,
 }
 
-const GIB: i64 = 1024 * 1024 * 1024;
+/// The loudness of a target the caller gives without a place, either side of it.
+const LUFS_TOLERANCE: f64 = 2.0;
 
-/// One platform's row of the table: max_duration, aspects, min_height, fps_max, codecs,
-/// max_bytes, lufs, lufs_tol, sdr_only, the export preset.
-type Row = (
-    Option<f64>,
-    Option<Vec<String>>,
-    i64,
-    Option<i64>,
-    Option<Vec<&'static str>>,
-    Option<i64>,
-    Option<f64>,
-    f64,
-    bool,
-    Option<&'static str>,
-);
-
-fn spec_of(name: &str) -> Spec {
-    let s = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
-    let (md, asp, mh, fm, co, mb, lufs, tol, sdr, preset): Row = match name {
-        "tiktok" => (
-            Some(600.0),
-            s(&["9:16", "1:1"]),
-            1080,
-            Some(60),
-            Some(vec!["h264", "hevc"]),
-            Some(4 * GIB),
-            Some(-14.0),
-            2.0,
-            true,
-            Some("tiktok"),
-        ),
-        "reels" => (
-            Some(90.0),
-            s(&["9:16", "4:5", "1:1"]),
-            1080,
-            Some(60),
-            Some(vec!["h264", "hevc"]),
-            Some(4 * GIB),
-            Some(-14.0),
-            2.0,
-            true,
-            Some("reels"),
-        ),
-        "shorts" => (
-            Some(180.0),
-            s(&["9:16", "1:1"]),
-            1080,
-            Some(60),
-            Some(vec!["h264", "hevc"]),
-            Some(256 * GIB),
-            Some(-14.0),
+/// The table: length, shapes, the short side, frame rate, codecs, size in GiB, loudness and how far off
+/// it may be, whether HDR is refused, the export preset.
+fn spec_of(place: Option<&str>) -> Spec {
+    type Row = (
+        f64,
+        &'static str,
+        i64,
+        &'static [&'static str],
+        f64,
+        f64,
+        bool,
+    );
+    const H264: &[&str] = &["h264"];
+    const BOTH: &[&str] = &["h264", "hevc"];
+    let (length, aspects, side, codecs, gib, tolerance, sdr_only): Row = match place {
+        Some("tiktok") => (600.0, "9:16 1:1", 1080, BOTH, 4.0, 2.0, true),
+        Some("reels") => (90.0, "9:16 4:5 1:1", 1080, BOTH, 4.0, 2.0, true),
+        Some("shorts") => (180.0, "9:16 1:1", 1080, BOTH, 256.0, 2.0, false),
+        Some("youtube") => (
+            43200.0,
+            "16:9 9:16 1:1 4:3",
+            720,
+            &["h264", "hevc", "prores", "av1", "vp9"],
+            256.0,
             2.0,
             false,
-            Some("shorts"),
         ),
-        "youtube" => (
-            Some(43200.0),
-            s(&["16:9", "9:16", "1:1", "4:3"]),
-            720,
-            Some(60),
-            Some(vec!["h264", "hevc", "prores", "av1", "vp9"]),
-            Some(256 * GIB),
-            Some(-14.0),
-            2.0,
-            false,
-            Some("youtube"),
-        ),
-        "x" => (
-            Some(140.0),
-            s(&["16:9", "1:1", "9:16"]),
-            720,
-            Some(60),
-            Some(vec!["h264"]),
-            Some(512 * 1024 * 1024),
-            Some(-14.0),
-            3.0,
-            true,
-            Some("x"),
-        ),
-        "linkedin" => (
-            Some(600.0),
-            s(&["16:9", "1:1", "9:16", "4:5"]),
-            720,
-            Some(60),
-            Some(vec!["h264"]),
-            Some(5 * GIB),
-            Some(-14.0),
-            3.0,
-            true,
-            Some("linkedin"),
-        ),
-        "facebook" => (
-            Some(14400.0),
-            s(&["16:9", "1:1", "9:16", "4:5"]),
-            720,
-            Some(60),
-            Some(vec!["h264", "hevc"]),
-            Some(4 * GIB),
-            Some(-14.0),
-            3.0,
-            true,
-            Some("facebook"),
-        ),
-        "podcast" => (
-            None,
-            None,
-            0,
-            None,
-            None,
-            None,
-            Some(-16.0),
-            1.0,
-            false,
-            None,
-        ),
-        "broadcast" => (
-            None,
-            s(&["16:9"]),
-            1080,
-            Some(60),
-            Some(vec!["prores", "dnxhd", "h264", "hevc", "mpeg2video"]),
-            None,
-            Some(-23.0),
-            1.0,
-            false,
-            Some("prores"),
-        ),
-        _ => (None, None, 0, None, None, None, None, 2.0, false, None),
+        Some("x") => (140.0, "16:9 1:1 9:16", 720, H264, 0.5, 3.0, true),
+        Some("linkedin") => (600.0, "16:9 1:1 9:16 4:5", 720, H264, 5.0, 3.0, true),
+        Some("facebook") => (14400.0, "16:9 1:1 9:16 4:5", 720, BOTH, 4.0, 3.0, true),
+        Some("podcast") => {
+            return Spec {
+                lufs: Some(-16.0),
+                lufs_tol: 1.0,
+                tp: Some(-1.0),
+                ..Spec::default()
+            };
+        }
+        Some("broadcast") => {
+            return Spec {
+                aspects: Some(vec!["16:9".into()]),
+                min_side: Some(1080),
+                fps_max: Some(60.0),
+                codecs: Some(&["prores", "dnxhd", "h264", "hevc", "mpeg2video"]),
+                lufs: Some(-23.0),
+                lufs_tol: 1.0,
+                tp: Some(-1.0),
+                preset: Some("prores"),
+                ..Spec::default()
+            };
+        }
+        _ => {
+            return Spec {
+                lufs_tol: LUFS_TOLERANCE,
+                ..Spec::default()
+            };
+        }
     };
+    let of = PLATFORM_CHOICES.iter().find(|p| Some(**p) == place);
     Spec {
-        max_duration: md,
-        aspects: asp,
-        min_height: mh,
-        fps_max: fm,
-        codecs: co,
-        max_bytes: mb,
-        lufs,
-        lufs_tol: tol,
-        tp: -1.0,
-        sdr_only: sdr,
-        preset,
+        max_duration: Some(length),
+        aspects: Some(aspects.split(' ').map(String::from).collect()),
+        min_side: Some(side),
+        fps_max: Some(60.0),
+        codecs: Some(codecs),
+        max_bytes: Some((gib * 1024.0 * 1024.0 * 1024.0) as i64),
+        lufs: Some(-14.0),
+        lufs_tol: tolerance,
+        tp: Some(-1.0),
+        sdr_only,
+        preset: of.copied(),
     }
 }
 
@@ -233,7 +168,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--max-duration"],
             "max_duration",
-            Ty::Float,
+            Ty::Seconds,
             "the caller's own maximum length in seconds: over it FAILs when a --platform is named, WARNs with none (the platform table's limit is guidance, WARN)",
             Val::None,
         ),
@@ -280,7 +215,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--levels-window"],
             "levels_window",
-            Ty::Float,
+            Ty::Seconds,
             "--levels: report the shares for every window of this many seconds too (default 10; 0 = the whole clip only)",
             Val::Float(10.0),
         ),
@@ -366,111 +301,6 @@ fn aspect_name(w: i64, h: i64) -> String {
     format!("{n}:{m}")
 }
 
-/// check.measure_loudness(): loudnorm's measurement of the first audio track, recorded.
-fn measure_loudness(path: &str) -> Option<(f64, f64)> {
-    if dry_run_input_pending(path) {
-        return None;
-    }
-    let ffmpeg = require_tool("ffmpeg");
-    let cmd: Vec<String> = [
-        ffmpeg.as_str(),
-        "-hide_banner",
-        "-nostdin",
-        "-i",
-        path,
-        "-map",
-        "0:a:0",
-        "-vn",
-        "-af",
-        "loudnorm=I=-14:TP=-1:LRA=11:print_format=json",
-        "-f",
-        "null",
-        "-",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    let out = run_analysis(cmd, false, true);
-    let se = &out.stderr;
-    // re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr, re.S)
-    let mut found = None;
-    for (i, _) in se.match_indices('{') {
-        let rest = &se[i + 1..];
-        let Some(end) = rest.find(['{', '}']) else {
-            break;
-        };
-        if rest.as_bytes()[end] == b'}' && rest[..end].contains("\"input_i\"") {
-            found = Some(&se[i..i + 1 + end + 1]);
-            break;
-        }
-    }
-    let d: Value = serde_json::from_str(found?).ok()?;
-    let f = |k: &str| -> Option<f64> {
-        match &d[k] {
-            Value::String(s) => parse_py_float(s),
-            Value::Number(n) => n.as_f64(),
-            _ => None,
-        }
-    };
-    let (lufs, tp, _lra) = (f("input_i")?, f("input_tp")?, f("input_lra")?);
-    Some((lufs, tp))
-}
-
-fn measured_peak_dbfs(path: &str) -> Option<f64> {
-    crate::analysis::measured_peak_dbfs(path, 0)
-}
-
-struct Rows {
-    rows: Vec<Value>,
-    named: bool,
-    guidance: Vec<&'static str>,
-    platform: String,
-}
-
-const JUDGEMENT: [&str; 8] = [
-    "duration",
-    "aspect",
-    "loudness",
-    "true peak",
-    "fps",
-    "resolution",
-    "first frame",
-    "flashes",
-];
-
-impl Rows {
-    fn row(
-        &mut self,
-        name: &str,
-        status: &str,
-        value: Value,
-        expect: &str,
-        fix: &str,
-        reason: &str,
-    ) {
-        let mut status = status.to_string();
-        let mut reason = reason.to_string();
-        if status == "FAIL" && !self.named && JUDGEMENT.contains(&name) {
-            status = "WARN".into();
-        }
-        let guidance = self.guidance.contains(&name);
-        if guidance && status != "PASS" {
-            status = "WARN".into();
-            reason = if reason.is_empty() {
-                upload_limit_note(&self.platform)
-            } else {
-                format!("{reason}; {}", upload_limit_note(&self.platform))
-            };
-        }
-        self.rows.push(json!({
-            "check": name, "status": status, "value": value, "expected": expect, "fix": fix,
-            "reason": if status != "PASS" { reason } else { String::new() },
-            "kind": if JUDGEMENT.contains(&name) { "judgement" } else { "format" },
-            "basis": if guidance { "guidance" } else { "requirement" },
-        }));
-    }
-}
-
 const YUV_PREFIXES: [&str; 12] = [
     "yuv", "yuvj", "nv", "p01", "p21", "p41", "y21", "uyvy", "yuyv", "ayuv", "vuya", "xv",
 ];
@@ -481,7 +311,7 @@ fn levels_row(
     v: &Value,
     (standard, window, tolerance): (&str, f64, f64),
     notes: &mut Vec<String>,
-    row: &mut impl FnMut(&str, &str, Value, &str, &str, &str),
+    row: &mut Rows,
 ) -> Option<Value> {
     if !truthy(v) {
         return None;
@@ -492,7 +322,7 @@ fn levels_row(
     );
     let pix = v["pix_fmt"].as_str().unwrap_or("");
     if !YUV_PREFIXES.iter().any(|p| pix.starts_with(p)) {
-        row(
+        row.add(
             "legal levels",
             "WARN",
             json!(format!(
@@ -507,7 +337,7 @@ fn levels_row(
     }
     let depth = component_depth(pix);
     let Some(doc) = measure_signal_range(input, standard, window, depth) else {
-        row(
+        row.add(
             "legal levels",
             "WARN",
             json!("could not measure"),
@@ -539,16 +369,529 @@ fn levels_row(
     let fix = format!(
         "ffmpeg-skill color {input} --legalize {standard} (clamps after the 4:2:0 conversion and measures the result), or pull the highlights and shadows in with a soft clip in the grade and check again"
     );
-    let (status, fix, why) = match over {
-        true => (
-            "FAIL",
-            fix.as_str(),
-            "a broadcaster's QC rejects or clips a picture whose levels leave the legal range",
-        ),
-        false => ("PASS", "", ""),
-    };
-    row("legal levels", status, json!(value), &expect, fix, why);
+    row.add(
+        "legal levels",
+        if over { "FAIL" } else { "PASS" },
+        value,
+        &expect,
+        &fix,
+        "a broadcaster's QC rejects or clips a picture whose levels leave the legal range",
+    );
+    let worst = f(&worst["y_pct"]).max(f(&worst["chroma_pct"]));
+    row.measured(worst, json!({"max": tolerance}), "% of a frame's samples");
     Some(doc)
+}
+
+const REMUX: &str = "remux the file (ffmpeg-skill export --preset copy) so the container states its length, then check again";
+
+/// How long the file is, how it is shaped, and the picture's other facts.
+fn picture_rows(r: &mut Rows, spec: &Spec, place: Option<&str>, meta: &Value) {
+    let length = meta["duration"].as_f64();
+    let expected = spec.max_duration.map(|m| format!("<= {}s", g(m)));
+    match (length, spec.max_duration) {
+        (None, limit) => r.add(
+            "duration",
+            if limit.is_some() { "FAIL" } else { "WARN" },
+            "could not measure",
+            expected.as_deref().unwrap_or("a length the file states"),
+            REMUX,
+            "the file does not state its length, so whether it is within the limit is unknown",
+        ),
+        (Some(d), Some(m)) => r.add(
+            "duration",
+            if d <= m { "PASS" } else { "FAIL" },
+            format!("{d:.2}s"),
+            &format!("<= {}s", g(m)),
+            "choose what to keep with ffmpeg-skill cut, or explicitly retime with ffmpeg-skill fit --duration N --method speed",
+            "",
+        ),
+        (Some(d), None) => r.show("duration", format!("{d:.2}s")),
+    }
+    let limit = spec.max_duration.map(|m| json!({"max": m}));
+    r.measured(json!(length), json!(limit), "s");
+
+    let v = &meta["video"];
+    if !truthy(v) {
+        if !matches!(place, None | Some("podcast")) {
+            r.add("video", "FAIL", "none", "video stream", "", "");
+        }
+        return;
+    }
+    let whole = |k: &str| v[k].as_i64().unwrap_or(0);
+    let (mut w, mut h) = (whole("width"), whole("height"));
+    let turned = v["rotation"].as_f64().map(f64::abs);
+    if turned.is_some_and(|t| t == 90.0 || t == 270.0) {
+        (w, h) = (h, w);
+    }
+    let shown = display_size(v);
+    let aspect = match shown {
+        (a, b) if a != 0 && b != 0 => aspect_name(a, b),
+        _ => aspect_name(w, h),
+    };
+    let allowed = spec.aspects.as_ref().filter(|x| !x.is_empty());
+    match allowed {
+        Some(list) => r.add(
+            "aspect",
+            if list.contains(&aspect) { "PASS" } else { "FAIL" },
+            aspect.clone(),
+            &list.join("/"),
+            &format!("ffmpeg-skill fit --aspect {} --fit pad (keeps everything, adds bars) or crop (fills the frame, loses the edges: check the subject with ffmpeg-skill look)", list[0]),
+            "",
+        ),
+        None => r.show("aspect", aspect.clone()),
+    }
+    let limit = allowed.map(|list| json!({"one_of": list}));
+    r.measured(aspect, json!(limit), "");
+
+    let size = match shown == (w, h) {
+        true => format!("{w}x{h}"),
+        false => format!("{w}x{h} ({}x{} as displayed)", shown.0, shown.1),
+    };
+    let short = w.min(h);
+    match spec.min_side {
+        Some(least) => r.add(
+            "resolution",
+            if short >= least { "PASS" } else { "WARN" },
+            size,
+            &format!("short side >= {least}"),
+            "upscaling will not add detail; re-export from the master",
+            "",
+        ),
+        None => r.show("resolution", size),
+    }
+    let limit = spec.min_side.map(|m| json!({"min": m}));
+    r.measured(short, json!(limit), "px on the short side");
+
+    let fps = v["fps"].as_f64().filter(|f| *f != 0.0);
+    match (fps, spec.fps_max) {
+        (None, Some(m)) => r.add(
+            "fps",
+            "WARN",
+            "could not measure",
+            &format!("<= {}", g(m)),
+            "re-encode at a fixed rate (ffmpeg-skill fit --fps N)",
+            "the stream states no frame rate, so whether it is within the limit is unknown",
+        ),
+        (Some(f), Some(m)) => r.add(
+            "fps",
+            if f <= m + 0.01 { "PASS" } else { "FAIL" },
+            g(f),
+            &format!("<= {}", g(m)),
+            "ffmpeg-skill fit --fps 30 (drops half the frames of 60 fps motion; fine for talking heads, visible on sports/gaming)",
+            "",
+        ),
+        (f, None) => r.show("fps", f.map_or("not stated".into(), g)),
+    }
+    let limit = spec.fps_max.map(|m| json!({"max": m}));
+    r.measured(json!(fps), json!(limit), "fps");
+
+    let varies = truthy(&v["variable_frame_rate_suspected"]);
+    let rate = if varies { "variable" } else { "constant" };
+    r.add(
+        "vfr",
+        if varies { "WARN" } else { "PASS" },
+        rate,
+        "constant",
+        "ffmpeg-skill fit --fps N (any re-encode conforms it)",
+        "",
+    );
+    r.measured(rate, json!({"one_of": ["constant"]}), "");
+
+    match spec.codecs {
+        Some(codecs) => r.add(
+            "video codec",
+            match v["codec"].as_str().is_some_and(|c| codecs.contains(&c)) {
+                true => "PASS",
+                false => "FAIL",
+            },
+            v["codec"].clone(),
+            &codecs.join("/"),
+            &format!(
+                "ffmpeg-skill export --preset {}",
+                spec.preset.unwrap_or("youtube")
+            ),
+            "the platform's player may refuse to decode this codec at all, not just look worse",
+        ),
+        None => r.show("video codec", v["codec"].clone()),
+    }
+    let limit = spec.codecs.map(|c| json!({"one_of": c}));
+    r.measured(v["codec"].clone(), json!(limit), "");
+
+    if matches!(
+        place,
+        Some("reels" | "tiktok" | "x" | "linkedin" | "facebook")
+    ) {
+        let pf = v["pix_fmt"].as_str().unwrap_or("");
+        r.add(
+            "pixel format",
+            if pf == "yuv420p" { "PASS" } else { "FAIL" },
+            pf,
+            "yuv420p (8-bit 4:2:0)",
+            "export preset re-encodes to yuv420p",
+            "QuickTime and iOS commonly reject video that isn't 8-bit 4:2:0",
+        );
+        r.measured(pf, json!({"one_of": ["yuv420p"]}), "");
+    }
+    colour_row(r, spec, place, v);
+}
+
+fn colour_row(r: &mut Rows, spec: &Spec, place: Option<&str>, v: &Value) {
+    let hdr = truthy(&v["bt2020_or_hdr"]);
+    let (primaries, transfer, matrix) = (
+        &v["color_primaries"],
+        &v["color_transfer"],
+        &v["color_space"],
+    );
+    let measured = json!({"primaries": primaries, "transfer": transfer, "matrix": matrix, "hdr": v["hdr_format"]});
+    if spec.sdr_only && hdr {
+        r.add(
+            "colour",
+            "FAIL",
+            v["hdr_format"].clone(),
+            "SDR BT.709",
+            "ffmpeg-skill color --to-sdr",
+            "a platform or player without HDR support will show this washed-out, too dark, or with wrong colours -- not a rendering glitch, a colour space mismatch",
+        );
+        return r.measured(measured, Value::Null, "");
+    }
+    let tag = |t: &Value| t.as_str().unwrap_or("untagged").to_string();
+    let untagged = !truthy(primaries) && !truthy(transfer);
+    let matrix_709 = matrix.is_null() || matrix == "bt709";
+    let pair = match untagged {
+        true => "untagged".to_string(),
+        false => format!("{}/{}", tag(primaries), tag(transfer)),
+    };
+    let said = if hdr {
+        format!("{pair} ({})", tag(&v["hdr_format"]))
+    } else if untagged && truthy(matrix) {
+        format!("{} matrix, primaries/transfer untagged", tag(matrix))
+    } else if matrix.is_null() || matrix == primaries {
+        pair
+    } else {
+        format!("{pair}, {} matrix", tag(matrix))
+    };
+    let deep = v["bit_depth"].as_i64().unwrap_or(8) > 8;
+    let expected = "bt709/bt709 tagged (or HDR)";
+    let tagged = primaries == "bt709" && transfer == "bt709" && matrix_709;
+    if matches!(place, None | Some("podcast")) {
+        r.show("colour", said);
+    } else if hdr || tagged {
+        r.add("colour", "PASS", said, expected, "", "");
+    } else if untagged && matrix_709 && !deep {
+        let said = format!("{said} (players assume bt709)");
+        r.add("colour", "PASS", said, expected, "", "");
+    } else if matrix == "smpte170m" || matrix == "bt470bg" {
+        r.add(
+            "colour",
+            "WARN",
+            said,
+            expected,
+            "ffmpeg-skill export (any re-encode here converts the BT.601 matrix to BT.709); ffmpeg-skill color --retag bt709 only relabels it: right only if the pixels really are BT.709",
+            "a player that honours the BT.601 tag and one that ignores it on HD video (decoding it as BT.709) show different colours",
+        );
+    } else {
+        r.add(
+            "colour",
+            "WARN",
+            said,
+            expected,
+            "ffmpeg-skill color --retag bt709 when the picture really is 709; ffmpeg-skill color --to-sdr when it is HDR",
+            "",
+        );
+    }
+    r.measured(measured, Value::Null, "");
+}
+
+fn size_row(r: &mut Rows, spec: &Spec, meta: &Value) {
+    let bytes = meta["size_bytes"].as_i64();
+    let mib = |b: i64| b as f64 / 1024.0 / 1024.0;
+    let limit = spec.max_bytes;
+    match (bytes, limit) {
+        (None, Some(m)) => r.add(
+            "file size",
+            "FAIL",
+            "could not measure",
+            &format!("<= {:.0} MB", mib(m)),
+            "",
+            "the file's size could not be read, so whether it is within the limit is unknown",
+        ),
+        (Some(b), Some(m)) => r.add(
+            "file size",
+            if b <= m { "PASS" } else { "FAIL" },
+            format!("{:.1} MB", mib(b)),
+            &format!("<= {:.0} MB", mib(m)),
+            "ffmpeg-skill export --crf 24 or lower resolution",
+            "",
+        ),
+        (b, None) => r.show(
+            "file size",
+            b.map_or("not stated".into(), |b| format!("{:.1} MB", mib(b))),
+        ),
+    }
+    let limit = limit.map(|m| json!({"max": m}));
+    r.measured(json!(bytes), json!(limit), "bytes");
+}
+
+/// The tracks: which sound there is, chapters and subtitles.
+fn track_rows(r: &mut Rows, place: Option<&str>, meta: &Value) {
+    let au = &meta["audio"];
+    let podcast = place == Some("podcast");
+    if truthy(au) {
+        let n = au["channels"].as_i64().unwrap_or(0);
+        let said = format!(
+            "{} {}ch {}Hz",
+            py_str(&au["codec"]),
+            py_str(&au["channels"]),
+            py_str(&au["sample_rate"])
+        );
+        match place {
+            Some(_) => r.add("audio", "PASS", said, "present", "", ""),
+            None => r.show("audio", said),
+        }
+        if podcast {
+            r.add(
+                "channels",
+                if n == 1 || n == 2 { "PASS" } else { "WARN" },
+                format!("{n}ch"),
+                "1 (mono) or 2 (stereo)",
+                "ffmpeg-skill audio --downmix (5.1/7.1 to stereo with the ITU-R BS.775 weights) or ffmpeg-skill audio --mono",
+                "podcast players downmix 5.1 unpredictably",
+            );
+            r.measured(n, json!({"max": 2}), "channels");
+        }
+    }
+    if podcast {
+        let n = meta["chapters"].as_array().map_or(0, Vec::len);
+        let said = if n > 0 { n.to_string() } else { "none".into() };
+        r.show("chapters", said);
+        r.measured(n, Value::Null, "chapters");
+    }
+    let subs = crate::probe::subtitles(meta);
+    if subs.is_empty() {
+        r.show("subtitles", "none");
+    } else {
+        let bare = subs.iter().filter(|s| !truthy(&s["language"]));
+        let bare: Vec<String> = bare.map(|s| py_str(&s["index"])).collect();
+        let listed = subs.iter().map(|s| match truthy(&s["language"]) {
+            true => py_str(&s["language"]),
+            false => "untagged".into(),
+        });
+        let listed: Vec<String> = listed.collect();
+        r.add(
+            "subtitles",
+            if bare.is_empty() { "PASS" } else { "WARN" },
+            format!("{} ({})", subs.len(), listed.join(", ")),
+            "every track tagged with its language",
+            "ffmpeg-skill caption video.mp4 --mode mux --srt subs.srt:en -o video_subs.mkv, or re-mux with `--srt file:lang` per track",
+            &format!("stream(s) {} carry no language tag: a player lists them by number and the viewer has to guess", bare.join(", ")),
+        );
+    }
+    r.measured(subs.len(), Value::Null, "tracks");
+}
+
+/// Its rate, its loudness and its peak, and a track with nothing in it.
+fn sound_rows(
+    r: &mut Rows,
+    spec: &Spec,
+    place: Option<&str>,
+    input: &str,
+    meta: &Value,
+    ask: bool,
+) {
+    let au = &meta["audio"];
+    if !truthy(au) {
+        return match place {
+            Some("podcast") => r.add(
+                "audio",
+                "FAIL",
+                "none",
+                "audio stream",
+                "ffmpeg-skill audio --replace",
+                "",
+            ),
+            Some(_) => r.add(
+                "audio",
+                "WARN",
+                "none",
+                "audio stream",
+                "ffmpeg-skill audio --replace (silent uploads are often rejected)",
+                "",
+            ),
+            None => r.show("audio", "none"),
+        };
+    }
+    let rate = au["sample_rate"].as_i64().filter(|x| *x != 0);
+    if let Some(sr) = rate.filter(|sr| *sr != 44100 && *sr != 48000) {
+        r.add(
+            "sample rate",
+            "WARN",
+            sr,
+            "44100 or 48000",
+            "ffmpeg-skill loudness --sample-rate 48000",
+            "",
+        );
+        r.measured(sr, json!({"one_of": [44100, 48000]}), "Hz");
+    }
+    let pending = dry_run_input_pending(input);
+    let heard = if ask && !pending {
+        measure_loudness(input)
+    } else {
+        None
+    };
+    let peak = match heard {
+        Some((_, tp)) => Some(tp),
+        None if pending => None,
+        None => crate::analysis::measured_peak_dbfs(input, 0),
+    };
+    let empty = peak.filter(|p| *p <= SILENT_PEAK_DBFS);
+    if let (Some(peak), Some(row)) = (empty, r.find("audio")) {
+        let said = row["value"].as_str().unwrap_or("").to_string();
+        let wanted = place.is_some() || spec.lufs.is_some() || spec.tp.is_some();
+        let peak = match peak.is_finite() {
+            true => format!("peak {peak:.1} dB"),
+            false => "not one sample above zero".into(),
+        };
+        row["status"] = json!(if wanted { "FAIL" } else { "WARN" });
+        row["value"] = json!(format!("{said}, silent ({peak})"));
+        row["expected"] = json!(format!("present, peak above {} dBFS", g(SILENT_PEAK_DBFS)));
+        row["fix"] =
+            json!("ffmpeg-skill audio --replace with the real track, or re-export from the master");
+        row["reason"] = json!("the audio track exists but carries no sound: viewers hear nothing");
+        row["basis"] = json!("requirement");
+    }
+    if !ask {
+        return;
+    }
+    let (lufs, tp) = (heard.map(|h| h.0), heard.map(|h| h.1));
+    let level = lufs.filter(|l| l.is_finite());
+    let limit = spec.lufs.map(
+        |t| json!({"min": round_to(t - spec.lufs_tol, 2), "max": round_to(t + spec.lufs_tol, 2)}),
+    );
+    let brief = own_length(au).or(meta["duration"].as_f64());
+    let brief = brief.is_some_and(|x| 0.0 < x && x < 0.4);
+    let said = match lufs {
+        None => "could not measure".to_string(),
+        Some(l) if l.is_finite() => format!("{l:.1} LUFS"),
+        Some(_) if brief && empty.is_none() => {
+            "could not measure (shorter than one 400 ms loudness block)".into()
+        }
+        Some(_) => "silent".into(),
+    };
+    match spec.lufs {
+        None => r.show("loudness", said),
+        Some(target) => {
+            let expected = format!("{} ± {} LUFS", g(target), g(spec.lufs_tol));
+            let (status, fix, reason) = match lufs {
+                None => (
+                    "WARN",
+                    "re-run ffmpeg-skill check, or verify loudness manually".to_string(),
+                    "ffmpeg's loudness measurement didn't produce a readable result -- this was not actually checked",
+                ),
+                Some(l) if !l.is_finite() && brief && empty.is_none() => (
+                    "WARN",
+                    String::new(),
+                    "integrated loudness is gated over 400 ms blocks; a clip this short has none",
+                ),
+                Some(l) => (
+                    if (l - target).abs() <= spec.lufs_tol {
+                        "PASS"
+                    } else {
+                        "FAIL"
+                    },
+                    format!(
+                        "ffmpeg-skill loudness -I {} for speech or music; leave ambience/near-silence (<= -40 LUFS) alone and say so",
+                        g(target)
+                    ),
+                    match place {
+                        Some(_) => {
+                            "the platform will auto-normalise it to its own target anyway, which can pump or duck the mix in ways you did not choose"
+                        }
+                        None => "",
+                    },
+                ),
+            };
+            r.add("loudness", status, said, &expected, &fix, reason);
+        }
+    }
+    r.measured(json!(level), json!(limit), "LUFS");
+    let top = tp.filter(|t| t.is_finite());
+    let said = match tp {
+        None => "could not measure".to_string(),
+        Some(t) if t.is_finite() => format!("{t:.1} dBTP"),
+        Some(_) => "silent".into(),
+    };
+    match (spec.tp, tp) {
+        (None, _) => r.show("true peak", said),
+        (Some(limit), None) => r.add(
+            "true peak",
+            "WARN",
+            said,
+            &format!("<= {} dBTP", g(limit)),
+            "re-run ffmpeg-skill check, or verify true peak manually",
+            "ffmpeg's loudness measurement didn't produce a readable result -- this was not actually checked",
+        ),
+        (Some(limit), Some(t)) => r.add(
+            "true peak",
+            if t <= limit + TP_TOLERANCE_DB { "PASS" } else { "FAIL" },
+            said,
+            &format!("<= {} dBTP (+{} dB tolerance)", g(limit), g(TP_TOLERANCE_DB)),
+            &format!("ffmpeg-skill loudness --tp {}", g(limit)),
+            "",
+        ),
+    }
+    let limit = spec.tp.map(|m| json!({"max": m}));
+    r.measured(json!(top), json!(limit), "dBTP");
+}
+
+/// The table a reader gets without --json.
+fn print_table(input: &str, place: Option<&str>, r: &Rows, notes: &[String]) {
+    let text = |x: &Value, k: &str| py_str(&x[k]);
+    let name = |x: &Value| text(x, "check").chars().count();
+    let width = r.rows.iter().map(name).max().unwrap_or(0);
+    println!(
+        "{input}{}",
+        place.map_or(String::new(), |p| format!(" — {p}"))
+    );
+    for x in &r.rows {
+        let (status, name, value) = (text(x, "status"), text(x, "check"), text(x, "value"));
+        let mark = if status == SHOWN { "" } else { &status };
+        let mut line = format!("  {mark:<4} {name:<width$}  {value}");
+        if status != SHOWN {
+            line.push_str(&format!("  (expected {})", text(x, "expected")));
+        }
+        if status == "WARN" || status == "FAIL" {
+            if x["basis"] == "guidance" {
+                line.push_str("  [guidance]");
+            }
+            if truthy(&x["reason"]) {
+                line.push_str(&format!("  ({})", text(x, "reason")));
+            }
+            if truthy(&x["fix"]) {
+                line.push_str(&format!("  -> {}", text(x, "fix")));
+            }
+        }
+        println!("{line}");
+    }
+    println!(
+        "  {} checks, {} failed, {} warnings",
+        r.held(),
+        r.with("FAIL").len(),
+        r.with("WARN").len()
+    );
+    for n in notes {
+        println!("  note: {n}");
+    }
+}
+
+/// SIZE:MTIME_NS as `--expect-identity` takes it.
+fn identity_asked(text: &str) -> (i128, i128) {
+    let read = |(size, time): (&str, &str)| Some((parse_py_int(size)?, parse_py_int(time)?));
+    text.split_once(':').and_then(read).unwrap_or_else(|| {
+        die(format!(
+            "--expect-identity takes SIZE:MTIME_NS from a tool's output_identity, got {}",
+            repr(text)
+        ))
+    })
 }
 
 pub fn main() {
@@ -556,43 +899,45 @@ pub fn main() {
     let mut a = parse(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
     let input = a.input.clone();
-    let named = a.str("platform").is_some();
-    let platform = a
-        .str("platform")
-        .map(|p| resolve(&p))
-        .filter(|p| !p.is_empty())
-        .unwrap_or("youtube".into());
-    let mut spec = spec_of(&platform);
-    let max_duration_arg = a.float("max_duration");
-    let max_mb_arg = a.float("max_mb");
-    if let Some(m) = max_duration_arg {
-        spec.max_duration = Some(m);
+    // `custom` was 4.x's word for no place at all
+    let place = a.str("platform").map(|p| resolve(&p));
+    let place = place.filter(|p| !p.is_empty() && p != "custom");
+    let place = place.as_deref();
+    let mut spec = spec_of(place);
+    let aspect = a.str("aspect").filter(|s| !s.is_empty());
+    let own = |d: &str| a.float(d);
+    let stated = aspect.is_some()
+        || ["max_duration", "lufs", "tp", "max_mb"]
+            .iter()
+            .any(|d| own(d).is_some());
+    let mut guidance = vec![];
+    match own("max_duration") {
+        Some(m) => spec.max_duration = Some(m).filter(|m| *m != 0.0),
+        None if spec.max_duration.is_some() => guidance.push("duration"),
+        None => {}
     }
-    if let Some(asp) = a.str("aspect").filter(|s| !s.is_empty()) {
-        spec.aspects = Some(asp.split(',').map(|x| x.trim().to_string()).collect());
+    match own("max_mb") {
+        Some(m) => spec.max_bytes = Some((m * 1024.0 * 1024.0) as i64).filter(|b| *b != 0),
+        None if spec.max_bytes.is_some() => guidance.push("file size"),
+        None => {}
     }
-    if let Some(l) = a.float("lufs") {
-        spec.lufs = Some(l);
+    if let Some(list) = &aspect {
+        spec.aspects = Some(list.split(',').map(|x| x.trim().to_string()).collect());
     }
-    let tp_arg = a.float("tp");
-    if let Some(t) = tp_arg {
-        spec.tp = t;
-    }
-    if let Some(m) = max_mb_arg {
-        spec.max_bytes = Some((m * 1024.0 * 1024.0) as i64);
-    }
-    let levels_window = a.float("levels_window").unwrap_or(10.0);
-    let levels_tolerance = a.float("levels_tolerance").unwrap_or(1.0);
-    if levels_window < 0.0 {
+    spec.lufs = own("lufs").or(spec.lufs);
+    spec.tp = own("tp").or(spec.tp);
+    let window = own("levels_window").unwrap_or(10.0);
+    let tolerance = own("levels_tolerance").unwrap_or(1.0);
+    if window < 0.0 {
         die(format!(
             "--levels-window {}: a window is 0 (the whole clip only) or a number of seconds",
-            g(levels_window)
+            g(window)
         ));
     }
-    if !(0.0..=100.0).contains(&levels_tolerance) {
+    if !(0.0..=100.0).contains(&tolerance) {
         die(format!(
             "--levels-tolerance {} is outside 0..100 (percent of a frame's samples)",
-            g(levels_tolerance)
+            g(tolerance)
         ));
     }
     let ask = Asked::read(
@@ -603,20 +948,7 @@ pub fn main() {
         a.int("change_grid"),
         a.int("change_floor"),
     );
-    let mut expected_identity: Option<(i128, i128)> = None;
-    if let Some(e) = a.str("expect_identity") {
-        let parts: Vec<&str> = e.split(':').collect();
-        let parsed = (parts.len() == 2)
-            .then(|| Some((parse_py_int(parts[0])?, parse_py_int(parts[1])?)))
-            .flatten();
-        match parsed {
-            Some(p) => expected_identity = Some(p),
-            None => die(format!(
-                "--expect-identity takes SIZE:MTIME_NS from a tool's output_identity, got {}",
-                repr(&e)
-            )),
-        }
-    }
+    let expected_identity = a.str("expect_identity").map(|e| identity_asked(&e));
 
     let identity_before = if dry_run_input_pending(&input) {
         None
@@ -624,8 +956,8 @@ pub fn main() {
         file_identity(&input)
     };
     if identity_before.is_none() && st().dry_run && !std::path::Path::new(&input).exists() {
-        emit_none(vec![
-            ("platform".into(), json!(platform)),
+        return emit_none(vec![
+            ("platform".into(), json!(place)),
             ("checks".into(), json!([])),
             ("failed".into(), json!(0)),
             ("warnings".into(), json!(0)),
@@ -637,583 +969,120 @@ pub fn main() {
                 )]),
             ),
         ]);
-        return;
     }
     let meta = probe(&input, Role::Input);
     crate::probe::advise_if_interlaced(&input, &meta);
-    let v = if truthy(&meta["video"]) {
-        meta["video"].clone()
-    } else {
-        json!({})
-    };
-    let au = if truthy(&meta["audio"]) {
-        meta["audio"].clone()
-    } else {
-        json!({})
-    };
-    let has_v = truthy(&v);
-    let has_a = truthy(&au);
-    let truthy_f = |x: Option<f64>| x.filter(|y| *y != 0.0);
-    let mut guidance = vec![];
-    if max_duration_arg.is_none() && truthy_f(spec.max_duration).is_some() {
-        guidance.push("duration");
-    }
-    if max_mb_arg.is_none() && spec.max_bytes.is_some_and(|b| b != 0) {
-        guidance.push("file size");
-    }
-    let mut r = Rows {
-        rows: vec![],
-        named,
-        guidance,
-        platform: platform.clone(),
-    };
-
-    let dur_read = meta["duration"].as_f64();
-    let dur = dur_read.unwrap_or(0.0);
-    let max_dur = truthy_f(spec.max_duration);
-    if dur_read.is_none() {
-        r.row(
-            "duration",
-            if max_dur.is_some() { "FAIL" } else { "WARN" },
-            json!("could not measure"),
-            &max_dur.map(|m| format!("<= {}s", g(m))).unwrap_or("any".into()),
-            "remux the file (ffmpeg-skill export --preset copy) so the container states its length, then check again",
-            "the file does not state its length, so whether it is within the limit is unknown",
-        );
-    } else if let Some(m) = max_dur {
-        r.row(
-            "duration",
-            if dur <= m { "PASS" } else { "FAIL" },
-            json!(format!("{dur:.2}s")),
-            &format!("<= {}s", g(m)),
-            "choose what to keep with ffmpeg-skill cut, or explicitly retime with ffmpeg-skill fit --duration N --method speed",
-            "",
-        );
-    } else {
-        r.row(
-            "duration",
-            "PASS",
-            json!(format!("{dur:.2}s")),
-            "any",
-            "",
-            "",
-        );
-    }
-
-    if has_v {
-        let (mut w, mut h) = (
-            v["width"].as_i64().unwrap_or(0),
-            v["height"].as_i64().unwrap_or(0),
-        );
-        if v["rotation"]
-            .as_f64()
-            .is_some_and(|x| [90.0, -90.0, 270.0, -270.0].contains(&x))
-        {
-            (w, h) = (h, w);
-        }
-        let shown = display_size(&v);
-        let asp = if shown.0 != 0 && shown.1 != 0 {
-            aspect_name(shown.0, shown.1)
-        } else {
-            aspect_name(w, h)
-        };
-        match spec.aspects.as_ref().filter(|x| !x.is_empty()) {
-            Some(list) => r.row(
-                "aspect",
-                if list.contains(&asp) { "PASS" } else { "FAIL" },
-                json!(asp),
-                &list.join("/"),
-                &format!("ffmpeg-skill fit --aspect {} --fit pad (keeps everything, adds bars) or crop (fills the frame, loses the edges: check the subject with ffmpeg-skill look)", list[0]),
-                "",
-            ),
-            None => r.row("aspect", "PASS", json!(asp), "any", "", ""),
-        }
-        let short = w.min(h);
-        if spec.min_height != 0 {
-            r.row(
-                "resolution",
-                if short >= spec.min_height {
-                    "PASS"
-                } else {
-                    "WARN"
-                },
-                json!(if shown == (w, h) {
-                    format!("{w}x{h}")
-                } else {
-                    format!("{w}x{h} ({}x{} as displayed)", shown.0, shown.1)
-                }),
-                &format!("short side >= {}", spec.min_height),
-                "upscaling will not add detail; re-export from the master",
-                "",
-            );
-        }
-        let fps = v["fps"].as_f64().unwrap_or(0.0);
-        if let Some(fm) = spec.fps_max.filter(|x| *x != 0) {
-            if fps == 0.0 {
-                r.row(
-                    "fps",
-                    "WARN",
-                    json!("could not measure"),
-                    &format!("<= {fm}"),
-                    "re-encode at a fixed rate (ffmpeg-skill fit --fps N)",
-                    "the stream states no frame rate, so whether it is within the limit is unknown",
-                );
-            } else {
-                r.row("fps", if fps <= fm as f64 + 0.01 { "PASS" } else { "FAIL" }, json!(g(fps)), &format!("<= {fm}"),
-                      "ffmpeg-skill fit --fps 30 (drops half the frames of 60 fps motion; fine for talking heads, visible on sports/gaming)", "");
-            }
-        }
-        let vfr = truthy(&v["variable_frame_rate_suspected"]);
-        r.row(
-            "vfr",
-            if vfr { "WARN" } else { "PASS" },
-            json!(if vfr { "variable" } else { "constant" }),
-            "constant",
-            "ffmpeg-skill fit --fps N (any re-encode conforms it)",
-            "",
-        );
-        if let Some(codecs) = spec.codecs.as_ref().filter(|c| !c.is_empty()) {
-            let ok = v["codec"].as_str().is_some_and(|c| codecs.contains(&c));
-            r.row(
-                "video codec",
-                if ok { "PASS" } else { "FAIL" },
-                v["codec"].clone(),
-                &codecs.join("/"),
-                &format!(
-                    "ffmpeg-skill export --preset {}",
-                    spec.preset.unwrap_or("youtube")
-                ),
-                "the platform's player may refuse to decode this codec at all, not just look worse",
-            );
-        }
-        let pf = v["pix_fmt"].as_str().unwrap_or("").to_string();
-        if ["reels", "tiktok", "x", "linkedin", "facebook"].contains(&platform.as_str()) {
-            r.row(
-                "pixel format",
-                if pf == "yuv420p" { "PASS" } else { "FAIL" },
-                json!(pf),
-                "yuv420p (8-bit 4:2:0)",
-                "export preset re-encodes to yuv420p",
-                "QuickTime and iOS commonly reject video that isn't 8-bit 4:2:0",
-            );
-        }
-        let hdr = truthy(&v["bt2020_or_hdr"]);
-        if spec.sdr_only && hdr {
-            r.row("colour", "FAIL", v["hdr_format"].clone(), "SDR BT.709", "ffmpeg-skill color --to-sdr",
-                  "a platform or player without HDR support will show this washed-out, too dark, or with wrong colours -- not a rendering glitch, a colour space mismatch");
-        } else {
-            let (p0, t0) = (&v["color_primaries"], &v["color_transfer"]);
-            let untagged = !truthy(p0) && !truthy(t0);
-            let matrix = &v["color_space"];
-            let matrix_709 = matrix.is_null() || matrix == "bt709";
-            let pair = format!("{}/{}", py_str(p0), py_str(t0));
-            let shown = if untagged && truthy(matrix) {
-                format!("{} matrix, primaries/transfer untagged", py_str(matrix))
-            } else if matrix.is_null() || matrix == p0 {
-                pair.clone()
-            } else {
-                format!("{pair}, {} matrix", py_str(matrix))
-            };
-            let expect = "bt709/bt709 tagged (or HDR)";
-            let bit_depth = v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8);
-            if hdr
-                || (p0 == "bt709" && t0 == "bt709" && matrix_709)
-                || ["podcast", "custom"].contains(&platform.as_str())
-            {
-                let value = if hdr {
-                    format!("{pair} ({})", py_str(&v["hdr_format"]))
-                } else {
-                    pair
-                };
-                r.row("colour", "PASS", json!(value), expect, "", "");
-            } else if untagged && matrix_709 && bit_depth == 8 {
-                let value = if truthy(matrix) {
-                    format!("{shown} (players assume bt709)")
-                } else {
-                    "untagged (players assume bt709)".into()
-                };
-                r.row("colour", "PASS", json!(value), expect, "", "");
-            } else if matrix == "smpte170m" || matrix == "bt470bg" {
-                r.row("colour", "WARN", json!(shown), expect,
-                      "ffmpeg-skill export (any re-encode here converts the BT.601 matrix to BT.709); ffmpeg-skill color --retag bt709 only relabels it: right only if the pixels really are BT.709",
-                      "a player that honours the BT.601 tag and one that ignores it on HD video (decoding it as BT.709) show different colours");
-            } else {
-                r.row("colour", "WARN", json!(shown), expect,
-                      "ffmpeg-skill color --retag bt709 when the picture really is 709; ffmpeg-skill color --to-sdr when it is HDR", "");
-            }
-        }
-    } else if !["podcast", "custom"].contains(&platform.as_str()) {
-        r.row("video", "FAIL", json!("none"), "video stream", "", "");
-    }
-
-    let size_read = meta["size_bytes"].as_i64();
-    let size = size_read.unwrap_or(0);
-    if let Some(mb) = spec.max_bytes.filter(|b| *b != 0) {
-        let expect = format!("<= {:.0} MB", mb as f64 / 1024.0 / 1024.0);
-        if size_read.is_none() {
-            r.row(
-                "file size",
-                "FAIL",
-                json!("could not measure"),
-                &expect,
-                "",
-                "the file's size could not be read, so whether it is within the limit is unknown",
-            );
-        } else {
-            r.row(
-                "file size",
-                if size <= mb { "PASS" } else { "FAIL" },
-                json!(format!("{:.1} MB", size as f64 / 1024.0 / 1024.0)),
-                &expect,
-                "ffmpeg-skill export --crf 24 or lower resolution",
-                "",
-            );
-        }
-    }
-
-    if has_a {
-        r.row(
-            "audio",
-            "PASS",
-            json!(format!(
-                "{} {}ch {}Hz",
-                py_str(&au["codec"]),
-                py_str(&au["channels"]),
-                py_str(&au["sample_rate"])
-            )),
-            "present",
-            "",
-            "",
-        );
-        if platform == "podcast" {
-            let ch = au["channels"].as_i64().unwrap_or(0);
-            r.row("channels", if ch == 1 || ch == 2 { "PASS" } else { "WARN" }, json!(format!("{ch}ch")), "1 (mono) or 2 (stereo)",
-                  "ffmpeg-skill audio --downmix (5.1/7.1 to stereo with the ITU-R BS.775 weights) or ffmpeg-skill audio --mono",
-                  "podcast players downmix 5.1 unpredictably");
-        }
-    }
-    if platform == "podcast" {
-        let n = meta["chapters"].as_array().map(Vec::len).unwrap_or(0);
-        r.row("chapters", if n > 0 { "PASS" } else { "WARN" }, json!(if n > 0 { n.to_string() } else { "none".into() }), ">= 1 chapter marker",
-              "ffmpeg-skill metadata episode.m4a --chapters chapters.txt (`TIME TITLE` per line; streams copied)",
-              "chapter markers are optional, but a podcast app shows them as the episode's seekable table of contents");
-    }
-    let subs: Vec<Value> = meta["subtitle_stream_details"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    if subs.is_empty() {
-        r.row("subtitles", "WARN", json!("none"), ">= 1 language-tagged subtitle track",
-              "ffmpeg-skill caption video.mp4 --mode mux --srt subs.srt:en -o video_subs.mkv (streams are copied)",
-              "subtitles are optional, but they are the cheapest accessibility win a delivery has");
-    } else {
-        let untagged: Vec<String> = subs
-            .iter()
-            .filter(|s| !truthy(&s["language"]))
-            .map(|s| py_str(&s["index"]))
-            .collect();
-        let listed: Vec<String> = subs
-            .iter()
-            .map(|s| {
-                if truthy(&s["language"]) {
-                    py_str(&s["language"])
-                } else {
-                    "untagged".into()
-                }
-            })
-            .collect();
-        let bad = !untagged.is_empty();
-        r.row("subtitles", if bad { "WARN" } else { "PASS" }, json!(format!("{} ({})", subs.len(), listed.join(", "))),
-              "every track tagged with its language",
-              if bad { "ffmpeg-skill caption video.mp4 --mode mux --srt subs.srt:en -o video_subs.mkv, or re-mux with `--srt file:lang` per track" } else { "" },
-              &if bad { format!("stream(s) {} carry no language tag: a player lists them by number and the viewer has to guess", untagged.join(", ")) } else { String::new() });
-    }
-
-    if has_a {
-        let audio_idx = r.rows.iter().position(|x| x["check"] == "audio").unwrap();
-        let lufs_target = spec.lufs;
-        let silent_audio = |rows: &mut Vec<Value>, peak: f64| {
-            let row = &mut rows[audio_idx];
-            row["status"] = json!(if lufs_target.is_some() {
-                "FAIL"
-            } else {
-                "WARN"
-            });
-            row["value"] = json!(format!(
-                "{}, silent (peak {peak:.1} dB)",
-                row["value"].as_str().unwrap_or("")
-            ));
-            row["expected"] = json!(format!("present, peak above {} dBFS", g(SILENT_PEAK_DBFS)));
-            row["fix"] = json!(
-                "ffmpeg-skill audio --replace with the real track, or re-export from the master"
-            );
-            row["reason"] =
-                json!("the audio track exists but carries no sound: viewers hear nothing");
-        };
-        let mut loudness_ran = false;
-        if let Some(sr) = au["sample_rate"].as_i64().filter(|x| *x != 0)
-            && sr != 44100
-            && sr != 48000
-        {
-            r.row(
-                "sample rate",
-                "WARN",
-                json!(sr),
-                "44100 or 48000",
-                "ffmpeg-skill loudness --sample-rate 48000",
-                "",
-            );
-        }
-        let tp_only = spec.lufs.is_none() && tp_arg.is_some();
-        let tp = spec.tp;
-        let tp_row = |r: &mut Rows, m: f64| {
-            r.row(
-                "true peak",
-                if m <= tp + TP_TOLERANCE_DB {
-                    "PASS"
-                } else {
-                    "FAIL"
-                },
-                json!(format!("{m:.1} dBTP")),
-                &format!("<= {} dBTP (+{} dB tolerance)", g(tp), g(TP_TOLERANCE_DB)),
-                &format!("ffmpeg-skill loudness --tp {}", g(tp)),
-                "",
-            );
-        };
-        if !a.flag("no_loudness") && (spec.lufs.is_some() || tp_only) {
-            let lm = measure_loudness(&input);
-            loudness_ran = lm.is_some();
-            if let Some((_, m)) = lm
-                && m <= SILENT_PEAK_DBFS
-            {
-                silent_audio(&mut r.rows, m);
-            }
-            match lm {
-                Some((_, m)) if tp_only => tp_row(&mut r, m),
-                None if tp_only => r.row("true peak", "WARN", json!("could not measure"), &format!("<= {} dBTP", g(tp)),
-                                         "re-run ffmpeg-skill check, or verify true peak manually",
-                                         "ffmpeg's loudness measurement didn't produce a readable result -- this was not actually checked"),
-                Some((l, m)) if l == f64::NEG_INFINITY && m > SILENT_PEAK_DBFS
-                    && own_length(&au).or(dur_read).is_some_and(|x| 0.0 < x && x < 0.4) => {
-                    let target = spec.lufs.unwrap();
-                    r.row("loudness", "WARN", json!("could not measure (shorter than one 400 ms loudness block)"),
-                          &format!("{} ± {} LUFS", g(target), g(spec.lufs_tol)), "",
-                          "integrated loudness is gated over 400 ms blocks; a clip this short has none");
-                    tp_row(&mut r, m);
-                }
-                Some((l, m)) => {
-                    let target = spec.lufs.unwrap();
-                    let diff = (l - target).abs();
-                    r.row("loudness", if diff <= spec.lufs_tol { "PASS" } else { "FAIL" }, json!(format!("{l:.1} LUFS")),
-                          &format!("{} ± {} LUFS", g(target), g(spec.lufs_tol)),
-                          &format!("ffmpeg-skill loudness -I {} for speech or music; leave ambience/near-silence (<= -40 LUFS) alone and say so", g(target)),
-                          "the platform will auto-normalise it to its own target anyway, which can pump or duck the mix in ways you did not choose");
-                    tp_row(&mut r, m);
-                }
-                None => {
-                    let target = spec.lufs.unwrap();
-                    r.row("loudness", "WARN", json!("could not measure"), &format!("{} ± {} LUFS", g(target), g(spec.lufs_tol)),
-                          "re-run ffmpeg-skill check, or verify loudness manually",
-                          "ffmpeg's loudness measurement didn't produce a readable result -- this was not actually checked");
-                    r.row("true peak", "WARN", json!("could not measure"), &format!("<= {} dBTP", g(tp)),
-                          "re-run ffmpeg-skill check, or verify true peak manually", "");
-                }
-            }
-        }
-        if !loudness_ran
-            && !dry_run_input_pending(&input)
-            && let Some(peak) = measured_peak_dbfs(&input)
-            && peak <= SILENT_PEAK_DBFS
-        {
-            silent_audio(&mut r.rows, peak);
-        }
-    } else if platform == "podcast" {
-        r.row(
-            "audio",
-            "FAIL",
-            json!("none"),
-            "audio stream",
-            "ffmpeg-skill audio --replace",
-            "",
-        );
-    } else {
-        r.row(
-            "audio",
-            "WARN",
-            json!("none"),
-            "audio stream",
-            "ffmpeg-skill audio --replace (silent uploads are often rejected)",
-            "",
-        );
-    }
+    let mut r = Rows::new(guidance, upload_limit_note(place.unwrap_or_default()));
+    picture_rows(&mut r, &spec, place, &meta);
+    size_row(&mut r, &spec, &meta);
+    track_rows(&mut r, place, &meta);
+    sound_rows(&mut r, &spec, place, &input, &meta, !a.flag("no_loudness"));
 
     let mut notes: Vec<String> = vec![];
-    let mut row = |name: &str, status: &str, value: Value, expect: &str, fix: &str, why: &str| {
-        r.row(name, status, value, expect, fix, why)
-    };
+    if place.is_none() && !stated {
+        notes.push("no place and no limit was named, so the file is only described; name a --platform, or what you ask of it: --max-duration, --aspect, --lufs, --tp, --max-mb".into());
+    }
     if a.flag("content") {
-        contentcheck::rows(&input, &meta, dur, &mut row);
+        let length = meta["duration"].as_f64().unwrap_or(0.0);
+        contentcheck::rows(&input, &meta, length, &mut r);
     }
     let mut levels = None;
     if let Some(standard) = a.str("levels").filter(|_| !dry_run_input_pending(&input)) {
-        let ask = (standard.as_str(), levels_window, levels_tolerance);
-        levels = levels_row(&input, &meta["video"], ask, &mut notes, &mut row);
+        let ask = (standard.as_str(), window, tolerance);
+        levels = levels_row(&input, &meta["video"], ask, &mut notes, &mut r);
     }
     // each asks for itself, so a dry run's skipped measurement is said once a row
     let there = |asked: bool| asked && !dry_run_input_pending(&ask.reference);
     let (mut scope, mut audio_scope) = (None, None);
     if there(!ask.reference.is_empty()) {
-        changecheck::similarity(&input, &ask.reference, &meta, &mut notes, &mut row);
+        changecheck::similarity(&input, &ask.reference, &meta, &mut notes, &mut r);
     }
     if there(ask.picture.is_some()) {
-        scope = changecheck::picture_scope(&input, &ask, &meta, &mut notes, &mut row);
+        scope = changecheck::picture_scope(&input, &ask, &meta, &mut notes, &mut r);
     }
     if there(ask.sound.is_some()) {
-        audio_scope = changecheck::sound_scope(&input, &ask, &meta, &mut notes, &mut row);
+        audio_scope = changecheck::sound_scope(&input, &ask, &meta, &mut notes, &mut r);
     }
 
     let pending = dry_run_input_pending(&input);
     let identity = if pending { None } else { file_identity(&input) };
-    if identity.is_some() && identity != identity_before && expected_identity.is_none() {
+    let changed = identity.is_some() && identity != identity_before;
+    if changed && expected_identity.is_none() {
         notes.push("the file changed while it was being checked: input_identity is the file as it was at the end, and the rows may describe an earlier one; check it again".into());
     }
-    if let Some((size, mtime_ns)) = expected_identity {
-        let expect = format!("{size}:{mtime_ns}");
-        let fix = "re-run the tool that writes this file and check what it reports, not what the path holds";
-        if let Some(id) = &identity {
-            let changed = Some(id) != identity_before.as_ref();
-            let same = id["size"].as_i64().map(i128::from) == Some(size)
+    if let Some((size, mtime_ns)) = expected_identity.filter(|_| !pending) {
+        let is = |id: &Value| {
+            id["size"].as_i64().map(i128::from) == Some(size)
                 && id["mtime_ns"].as_i64().map(i128::from) == Some(mtime_ns)
-                && !changed;
-            r.row(
-                "identity",
-                if same { "PASS" } else { "FAIL" },
-                json!(format!("{}:{}", id["size"], id["mtime_ns"])),
-                &expect,
-                if same { "" } else { fix },
-                if same {
-                    ""
-                } else if changed {
-                    "the file changed while it was being checked"
-                } else {
-                    "the file at this path is not the one the run being checked wrote"
-                },
-            );
-        } else if !pending {
-            r.row(
-                "identity",
-                "FAIL",
-                json!("no regular file at this path"),
-                &expect,
-                fix,
-                "the file at this path is not the one the run being checked wrote",
-            );
-        }
-    }
-    let rows = r.rows;
-    let failed: Vec<&Value> = rows.iter().filter(|x| x["status"] == "FAIL").collect();
-    let warned = rows.iter().filter(|x| x["status"] == "WARN").count();
-    let mut all_notes: Vec<String> = vec![];
-    if !named {
-        all_notes.push("no --platform given: youtube's spec was assumed, so judgement rows (duration, aspect, fps, resolution, loudness, true peak) are WARN, not FAIL; name a platform to enforce them".into());
-    }
-    all_notes.extend(notes);
-    let as_json = st().json;
-    if !as_json {
-        let width = rows
-            .iter()
-            .map(|x| x["check"].as_str().unwrap().chars().count())
-            .max()
-            .unwrap_or(0);
-        println!(
-            "{input} — {platform}{}",
-            if named { "" } else { " (assumed)" }
+        };
+        let same = !changed && identity.as_ref().is_some_and(is);
+        let said = match &identity {
+            Some(id) => format!("{}:{}", id["size"], id["mtime_ns"]),
+            None => "no regular file at this path".into(),
+        };
+        r.add(
+            "identity",
+            if same { "PASS" } else { "FAIL" },
+            said.clone(),
+            &format!("{size}:{mtime_ns}"),
+            "re-run the tool that writes this file and check what it reports, not what the path holds",
+            match changed {
+                true => "the file changed while it was being checked",
+                false => "the file at this path is not the one the run being checked wrote",
+            },
         );
-        for x in &rows {
-            let status = x["status"].as_str().unwrap();
-            let pass = status == "PASS";
-            let mut line = format!(
-                "  {status:<4} {:<width$}  {}  (expected {})",
-                x["check"].as_str().unwrap(),
-                py_str(&x["value"]),
-                py_str(&x["expected"])
-            );
-            if !pass && x["kind"] == "judgement" {
-                line.push_str("  [judgement]");
-            }
-            if !pass && x["basis"] == "guidance" {
-                line.push_str("  [guidance]");
-            }
-            if !pass && truthy(&x["reason"]) {
-                line.push_str(&format!("  ({})", py_str(&x["reason"])));
-            }
-            if !pass && truthy(&x["fix"]) {
-                line.push_str(&format!("  -> {}", py_str(&x["fix"])));
-            }
-            println!("{line}");
-        }
-        println!(
-            "  {} checks, {} failed, {warned} warnings",
-            rows.len(),
-            failed.len()
+        r.measured(
+            said,
+            json!({"one_of": [format!("{size}:{mtime_ns}")]}),
+            "size:mtime_ns",
         );
-        for n in &all_notes {
-            println!("  note: {n}");
-        }
     }
-    let mut extra: Vec<(String, Value)> = vec![];
-    if !all_notes.is_empty() {
-        extra.push(("notes".into(), json!(all_notes)));
+
+    if !st().json {
+        print_table(&input, place, &r, &notes);
     }
-    for (key, doc) in [
+    let failed = r.with("FAIL");
+    let mut doc: Vec<(String, Value)> = vec![
+        ("platform".into(), json!(place)),
+        ("checks".into(), json!(r.rows)),
+        ("failed".into(), json!(failed.len())),
+        ("warnings".into(), json!(r.with("WARN").len())),
+        ("ok".into(), json!(failed.is_empty())),
+    ];
+    if !notes.is_empty() {
+        doc.push(("notes".into(), json!(notes)));
+    }
+    for (key, more) in [
         ("levels", levels),
         ("change_scope", scope),
         ("audio_change_scope", audio_scope),
+        ("input_identity", identity),
     ] {
-        if let Some(d) = doc {
-            extra.push((key.into(), d));
+        if let Some(d) = more {
+            doc.push((key.into(), d));
         }
     }
-    if let Some(id) = &identity {
-        extra.push(("input_identity".into(), id.clone()));
+    if failed.is_empty() {
+        return emit_none(doc);
     }
-    let nfail = failed.len();
-    if nfail > 0 {
-        let names: Vec<&str> = failed
-            .iter()
-            .map(|x| x["check"].as_str().unwrap())
-            .collect();
-        let dry = st().dry_run;
-        let mut top: Vec<(String, Value)> = vec![
-            ("output".into(), Value::Null),
-            ("dry_run".into(), json!(dry)),
-            ("platform".into(), json!(platform)),
-            ("checks".into(), json!(rows)),
-            ("failed".into(), json!(nfail)),
-            ("warnings".into(), json!(warned)),
-            ("ok".into(), json!(false)),
-        ];
-        top.extend(extra);
-        die_with(
-            "verification",
-            format!(
-                "{nfail} of {} {platform} checks failed: {}",
-                rows.len(),
-                names.join(", ")
-            ),
-            DieOpts {
-                extra: top,
-                ..Default::default()
-            },
-        );
-    }
-    let mut doc: Vec<(String, Value)> = vec![
-        ("platform".into(), json!(platform)),
-        ("checks".into(), json!(rows)),
-        ("failed".into(), json!(0)),
-        ("warnings".into(), json!(warned)),
-        ("ok".into(), json!(true)),
+    let dry = st().dry_run;
+    let mut top: Vec<(String, Value)> = vec![
+        ("output".into(), Value::Null),
+        ("dry_run".into(), json!(dry)),
     ];
-    doc.extend(extra);
-    emit_none(doc);
+    top.extend(doc);
+    die_with(
+        "verification",
+        format!(
+            "{} of {} {}checks failed: {}",
+            failed.len(),
+            r.held(),
+            place.map_or(String::new(), |p| format!("{p} ")),
+            failed.join(", ")
+        ),
+        DieOpts {
+            extra: top,
+            ..Default::default()
+        },
+    );
 }

@@ -9,8 +9,8 @@
 
 use crate::alpha::{self, Stats};
 use crate::analysis::{
-    display_size, input_length, own_length, py_splitlines, refuse_still, run_analysis,
-    square_pixels, square_pixels_note,
+    display_size, input_length, measure_loudness, own_length, py_splitlines, refuse_still,
+    run_analysis, square_pixels, square_pixels_note,
 };
 use crate::args::{
     Opt, Ty, Val, apply_common, choice, common, opt, parse_optional_input, refuse_unread,
@@ -38,7 +38,7 @@ use crate::state::{
     DieOpts, die, die_hint, die_with, info, note, parse_py_float, record_fallback, record_skip,
     refuse, st, warn,
 };
-use crate::{compact, py_float, round_to};
+use crate::{compact, round_to};
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "export";
@@ -643,7 +643,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--duration"],
             "duration",
-            Ty::Float,
+            Ty::Seconds,
             "keep only the first S seconds, > 0 (a preset's own maximum still applies)",
             Val::None,
         ),
@@ -722,49 +722,6 @@ fn append_step(extra: &mut Vec<(String, Value)>, step: Value) {
     }
 }
 
-/// check.measure_loudness(path): loudnorm's measurement of the first audio track, recorded.
-fn measure_loudness(path: &str) -> Option<(f64, f64)> {
-    let ffmpeg = require_tool("ffmpeg");
-    let cmd = sv(&[
-        &ffmpeg,
-        "-hide_banner",
-        "-nostdin",
-        "-i",
-        path,
-        "-map",
-        "0:a:0",
-        "-vn",
-        "-af",
-        "loudnorm=I=-14:TP=-1:LRA=11:print_format=json",
-        "-f",
-        "null",
-        "-",
-    ]);
-    let out = run_analysis(cmd, false, true);
-    let se = &out.stderr;
-    let mut found = None;
-    for (i, _) in se.match_indices('{') {
-        let rest = &se[i + 1..];
-        let Some(end) = rest.find(['{', '}']) else {
-            break;
-        };
-        if rest.as_bytes()[end] == b'}' && rest[..end].contains("\"input_i\"") {
-            found = Some(&se[i..i + 1 + end + 1]);
-            break;
-        }
-    }
-    let d: Value = serde_json::from_str(found?).ok()?;
-    let f = |k: &str| -> Option<f64> {
-        match &d[k] {
-            Value::String(s) => parse_py_float(s),
-            Value::Number(n) => n.as_f64(),
-            _ => None,
-        }
-    };
-    let (lufs, tp, _lra) = (f("input_i")?, f("input_tp")?, f("input_lra")?);
-    Some((lufs, tp))
-}
-
 fn loudness_step(ok: bool, platform: &str, sp: (f64, f64, f64, f64), m: (f64, f64)) -> Value {
     let delta = |x: f64, t: f64| {
         if x.is_finite() {
@@ -775,7 +732,7 @@ fn loudness_step(ok: bool, platform: &str, sp: (f64, f64, f64, f64), m: (f64, f6
     };
     json!({"step": "loudness", "ok": ok, "platform": platform, "property": "loudness",
         "expected": {"lufs": sp.0 as i64, "tp_max": sp.2},
-        "measured": {"lufs": json_float(m.0), "tp": json_float(m.1)},
+        "measured": {"lufs": finite(m.0), "tp": finite(m.1)},
         "delta": {"lufs": delta(m.0, sp.0), "tp": delta(m.1, sp.2)},
         "tolerance": {"lufs": sp.1, "tp": TP_TOLERANCE_DB}, "provenance": "specification"})
 }
@@ -789,32 +746,34 @@ fn loudness_unmeasured(
     normalized: bool,
     tp: Option<f64>,
 ) {
-    let mut l = Map::new();
-    l.insert("lufs".into(), Value::Null);
-    l.insert("tp".into(), json!(tp));
-    l.insert("target_lufs".into(), json!(sp.0 as i64));
-    l.insert("target_tp".into(), json!(sp.2));
-    l.insert("ok".into(), Value::Null);
-    l.insert("measured".into(), json!(false));
-    l.insert("reason".into(), json!("not_measured"));
-    if tp.is_some() {
-        l.insert("too_short".into(), json!(true));
-    }
-    l.insert("normalized".into(), json!(normalized));
-    set(extra, "loudness", Value::Object(l));
+    let code = if tp.is_some() {
+        "too_short"
+    } else {
+        "unreadable"
+    };
     set(
         extra,
-        "verification",
-        json!([{"step": "loudness", "ok": false, "platform": platform, "reason": "not_measured"}]),
+        "loudness",
+        json!({"lufs": null, "tp": tp, "target_lufs": sp.0 as i64, "target_tp": sp.2, "ok": null,
+            "normalized": normalized, "unmeasured": {"lufs": code}}),
     );
     let why = if tp.is_some() {
         "the audio is shorter than one 400 ms loudness block, so it has a true peak but no integrated loudness"
     } else {
         "ffmpeg's loudnorm output did not parse"
     };
+    set(
+        extra,
+        "verification",
+        json!([{"step": "loudness", "ok": null, "platform": platform, "measured": null, "unmeasured": why}]),
+    );
     let msg = format!(
         "the written file's loudness could not be measured{} ({why}), so {platform}'s {} LUFS / {} dBTP was not verified; run ffmpeg-skill check on the file",
-        if normalized { " after --normalize" } else { "" },
+        if normalized {
+            " after it was levelled"
+        } else {
+            ""
+        },
         g(sp.0),
         g(sp.2)
     );
@@ -829,14 +788,9 @@ fn loudness_unmeasured(
     );
 }
 
-/// A float as the document holds it: Python's json_safe() writes a value that is not finite as
-/// its str() ("-inf").
-fn json_float(f: f64) -> Value {
-    if f.is_finite() {
-        json!(f)
-    } else {
-        json!(py_float(f))
-    }
+/// A level as the document holds it: null for silence, which has none.
+fn finite(f: f64) -> Value {
+    json!(f.is_finite().then_some(f))
 }
 
 /// export._data_streams(path): the data streams ({index, codec}), attachments and an MP4/MOV
@@ -1003,10 +957,7 @@ fn non_av_report(
     let mut gone = vec![];
     let (mut written_subs, mut written_data) = (vec![], vec![]);
     if !dry && (!subs.is_empty() || !data.is_empty()) {
-        written_subs = probe(output, Role::Output)["subtitle_stream_details"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        written_subs = crate::probe::subtitles(&probe(output, Role::Output));
         written_data = data_streams(output);
     }
     for (kind, streams, written) in [
@@ -1193,7 +1144,6 @@ fn size_video_args(
     crf: Option<i128>,
     preset_name: &str,
     duration: Option<f64>,
-    allow_long: bool,
     video: &[String],
     p: &Preset,
     meta: &Value,
@@ -1224,11 +1174,6 @@ fn size_video_args(
         ));
     }
     let mut dur = input_length(meta, input);
-    if let Some(m) = p.max
-        && !allow_long
-    {
-        dur = dur.min(m);
-    }
     dur = dur.min(duration.filter(|d| *d != 0.0).unwrap_or(dur));
     if dur <= 0.0 {
         die("--max-mb needs the source's duration, which it does not report");
@@ -1600,7 +1545,7 @@ fn key_fill(k: &KeyFill) {
     extra.push(("dropped_non_av_streams".into(), json!(n_dropped > 0)));
     if n_dropped > 0 {
         notes.push(format!(
-            "a key/fill pair holds the picture and the sound only: the source's {n_dropped} subtitle/data stream(s) were not written; non_av_streams lists them"
+            "a key/fill pair holds the picture and the sound only: the source's {n_dropped} subtitle/data stream(s) were not written; source_carry lists them"
         ));
     }
     if dry {
@@ -2048,7 +1993,6 @@ pub fn main() {
     let pad_fill = a.str("pad_fill").unwrap();
     let pad_blur = a.int("pad_blur").unwrap_or(20) as i64;
     let no_scale = a.flag("no_scale");
-    let allow_long = a.flag("allow_long");
     let crf = a.int("crf");
     let repair = a.flag("repair");
     let duration = a.float("duration");
@@ -2061,7 +2005,6 @@ pub fn main() {
     let padded = framed && fit != "crop";
     let sized_by =
         format!("with a --preset that has a frame size ({preset_name} has none, or --no-scale)");
-    let long_need = format!("with a --preset that has a length limit ({preset_name} has none)");
     let takes_crf = entry
         .1
         .as_ref()
@@ -2072,7 +2015,6 @@ pub fn main() {
         &a,
         &opts,
         &[
-            ("allow_long", pmax.is_some(), &long_need),
             ("fit", framed, &sized_by),
             (
                 "pad_color",
@@ -2327,11 +2269,8 @@ pub fn main() {
     }
     cmd.extend(dec_args.iter().cloned());
     cmd.extend(["-i".into(), input.clone()]);
-    let subs: Vec<Value> = meta["subtitle_stream_details"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let data: Vec<Value> = if meta["data_streams"].as_i64().unwrap_or(0) != 0 {
+    let subs: Vec<Value> = crate::probe::subtitles(&meta);
+    let data: Vec<Value> = if truthy(&meta["stream_counts"]["data"]) {
         data_streams(&input)
     } else {
         vec![]
@@ -2470,7 +2409,6 @@ pub fn main() {
             crf,
             &preset_name,
             duration,
-            allow_long,
             &video,
             &p,
             &meta,
@@ -2547,21 +2485,7 @@ pub fn main() {
     } else {
         cmd.push("-an".into());
     }
-    let mut trimmed: Option<Value> = None;
-    if let Some(m) = pmax
-        && !allow_long
-        && meta["duration"].as_f64().unwrap_or(0.0) > m
-    {
-        let from = round_to(meta["duration"].as_f64().unwrap(), 3);
-        note(format!(
-            "trimmed from {from:.3}s to the {preset_name} maximum of {m:.0}s (this tool's table as of {UPLOAD_LIMITS_AS_OF}, and platforms change it: use --allow-long to keep full length)"
-        ));
-        trimmed = Some(json!({"from": from, "to": round_to(m, 3)}));
-        cmd.extend(["-t".into(), format!("{m:.3}")]);
-    }
-    if let Some(d) = duration.filter(|d| *d != 0.0)
-        && !(trimmed.is_some() && d >= pmax.unwrap_or(f64::INFINITY))
-    {
+    if let Some(d) = duration.filter(|d| *d != 0.0) {
         cmd.extend(["-t".into(), format!("{d:.3}")]);
     }
     let damage_before = if repair && !dry {
@@ -2609,9 +2533,6 @@ pub fn main() {
         ));
     }
     let mut extra: Vec<(String, Value)> = vec![];
-    if let Some(t) = &trimmed {
-        extra.push(("trimmed".into(), t.clone()));
-    }
     let encoder = encoder_name.clone();
     if let Some(expect) = &p.expect
         && !dry
@@ -2677,7 +2598,7 @@ pub fn main() {
             set(
                 &mut extra,
                 "loudness",
-                json!({"lufs": json_float(lufs), "tp": json_float(tp), "target_lufs": sp.0 as i64, "target_tp": sp.2, "ok": ok, "normalized": false}),
+                json!({"lufs": finite(lufs), "tp": finite(tp), "target_lufs": sp.0 as i64, "target_tp": sp.2, "ok": ok, "normalized": false}),
             );
             set(
                 &mut extra,
@@ -2689,7 +2610,7 @@ pub fn main() {
                     l["silent"] = json!(true);
                 }
                 notes.push(format!(
-                    "output audio is silent (integrated loudness -inf, {platform} expects {} LUFS); check the source's audio or give the export a real track (ffmpeg-skill audio --replace)",
+                    "output audio is silent ({platform} expects {} LUFS); check the source's audio or give the export a real track (ffmpeg-skill audio --replace)",
                     g(sp.0)
                 ));
                 warn(
@@ -2772,7 +2693,7 @@ pub fn main() {
                     };
                     die_with(
                         &kind,
-                        format!("--normalize: loudness failed: {why} ({kept})"),
+                        format!("the sound could not be levelled: {why} ({kept})"),
                         DieOpts {
                             hint: err["hint"].as_str().map(String::from),
                             code: Some(code as i32),
@@ -2788,7 +2709,7 @@ pub fn main() {
                     die_with(
                         "output",
                         format!(
-                            "--normalize: the levelled file cannot take the place of {output}, which stays as it was: {}",
+                            "the levelled file cannot take the place of {output}, which stays as it was: {}",
                             crate::os::strerror(&e)
                         ),
                         Default::default(),
@@ -2889,24 +2810,57 @@ pub fn main() {
     {
         let sp = spec(platform);
         notes.push(format!(
-            "[dry-run] --normalize: ffmpeg-skill loudness -I {} --tp {} would run on the written file if it misses {platform}'s spec",
+            "[dry-run] ffmpeg-skill loudness -I {} --tp {} would run on the written file if it misses {platform}'s spec",
             g(sp.0),
             g(sp.2)
         ));
     }
-    if let Some(m) = pmax
-        && !allow_long
-        && !dry
-    {
-        let written = probe(&output, Role::Output)["duration"].as_f64();
-        let step = match written {
-            Some(w) => json!({"step": "duration", "property": "duration", "ok": w <= m,
-                "expected": {"max": m}, "measured": round_to(w, 3), "delta": round_to(w - m, 3),
-                "tolerance": 0.0, "provenance": "specification"}),
-            None => json!({"step": "duration", "property": "duration", "ok": false,
-                "expected": {"max": m}, "reason": "not_measured: the written file reports no duration"}),
+    if let Some(m) = pmax {
+        let long = match dry {
+            true => meta["duration"].as_f64().map(|d| match duration {
+                Some(asked) if asked != 0.0 => d.min(asked),
+                _ => d,
+            }),
+            false => probe(&output, Role::Output)["duration"].as_f64(),
         };
-        append_step(&mut extra, step);
+        if !dry && long.is_none_or(|l| l <= m) {
+            let mut step = json!({"step": "duration", "property": "duration", "ok": long.is_some(),
+                "expected": {"max": m}});
+            match long {
+                Some(l) => {
+                    step["measured"] = json!(round_to(l, 3));
+                    step["delta"] = json!(round_to(l - m, 3));
+                    step["tolerance"] = json!(0.0);
+                    step["provenance"] = json!("specification");
+                }
+                None => {
+                    step["reason"] = json!("not_measured: the written file reports no duration");
+                }
+            }
+            append_step(&mut extra, step);
+        }
+        // the end of a video is the caller's to give up, and the platform's number changes: said, not cut
+        if let Some(long) = long.filter(|l| *l > m) {
+            let (long, over) = (round_to(long, 3), round_to(long - m, 3));
+            notes.push(format!(
+                "{} is {} s over the {} s {preset_name} takes (this tool's table as of {UPLOAD_LIMITS_AS_OF}; platforms change it): choose what to keep with ffmpeg-skill cut, or keep the first {} s with --duration {}",
+                if dry { "the video" } else { "the file" },
+                g(over),
+                g(m),
+                g(m),
+                g(m)
+            ));
+            warn(
+                notes.last().unwrap(),
+                "length_over_limit",
+                vec![
+                    ("platform", json!(preset_name)),
+                    ("duration", json!(long)),
+                    ("limit", json!(m)),
+                    ("over", json!(over)),
+                ],
+            );
+        }
     }
     if let Some((before_ts, before_err)) = damage_before {
         let (after_ts, after_err) = media_damage(&output);
@@ -2970,7 +2924,7 @@ pub fn main() {
         why.sort();
         why.dedup();
         notes.push(format!(
-            "{} subtitle/data stream(s) of the source are not in {} ({}); non_av_streams lists them",
+            "{} subtitle/data stream(s) of the source are not in {} ({}); source_carry lists them",
             gone.len(),
             crate::runner::basename(&output),
             why.join(", ")
@@ -3025,8 +2979,5 @@ pub fn main() {
     );
     extra.push(("expect_streams".into(), Value::Object(streams)));
     extra.push(("stream_reference".into(), json!([meta])));
-    if trimmed.is_some() {
-        extra.push(("stream_windows".into(), json!([[0.0, pmax.unwrap()]])));
-    }
     emit(&output, extra);
 }

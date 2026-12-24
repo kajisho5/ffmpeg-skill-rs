@@ -35,7 +35,7 @@ use crate::runner::{
     run_quiet,
 };
 use crate::runner::{place_output_move, sibling_temp};
-use crate::state::{DieOpts, die, die_with, info, note, refuse, st, warn};
+use crate::state::{DieOpts, die, die_hint, die_with, info, note, refuse, st, warn};
 use serde_json::{Map, Value, json};
 
 const TOOL: &str = "join";
@@ -93,7 +93,13 @@ fn options() -> Vec<Opt> {
             &["warn", "fail", "skip"],
             "warn",
         ),
-        opt(&["--allow-silent"], "allow_silent", Ty::Str, "", Val::None),
+        opt(
+            &["--allow-silent"],
+            "allow_silent",
+            Ty::Append,
+            "",
+            Val::None,
+        ),
         opt(
             &["--silence-threshold"],
             "silence_threshold",
@@ -106,7 +112,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--duration"],
             "duration",
-            Ty::Float,
+            Ty::Seconds,
             "transition length in seconds (default 0.5; ignored with --transition none)",
             Val::None,
         ),
@@ -136,14 +142,14 @@ fn options() -> Vec<Opt> {
         opt(
             &["--audio-lead"],
             "audio_lead",
-            Ty::Float,
+            Ty::Seconds,
             "J-cut: at each boundary the next clip's sound starts S seconds (0.001..600, whole frames) before its picture; sync is kept, so each boundary costs S seconds (needs --transition none; not with --copy or --audio-lag)",
             Val::None,
         ),
         opt(
             &["--audio-lag"],
             "audio_lag",
-            Ty::Float,
+            Ty::Seconds,
             "L-cut: at each boundary the previous clip's sound runs S seconds (0.001..600, whole frames) past the picture change; sync is kept, so each boundary costs S seconds (needs --transition none; not with --copy or --audio-lead)",
             Val::None,
         ),
@@ -257,8 +263,7 @@ impl Book {
                 .iter()
                 .map(|s| {
                     format!(
-                        "#{} {} ({}s)",
-                        s["index"].as_i64().unwrap_or(0) + 1,
+                        "{} ({}s)",
                         s["path"].as_str().unwrap_or(""),
                         g(s["duration"].as_f64().unwrap_or(0.0))
                     )
@@ -468,22 +473,34 @@ fn preflight(paths: &[String], audible: &mut Vec<usize>) -> (Vec<Value>, Vec<Val
     (problems, pending)
 }
 
-/// parse_allow_silent(value, n)
-fn parse_allow_silent(value: Option<&str>, n: usize) -> Vec<usize> {
-    let Some(value) = value.filter(|v| !v.is_empty()) else {
-        return vec![];
-    };
+/// The inputs `--allow-silent` names: each by its path as it was given, or by the number the result has
+/// for it, counted from 0. With each, whether it was a number.
+fn allowed_silent(values: &[String], inputs: &[String]) -> Vec<(usize, bool)> {
+    let same = |a: &str, b: &str| a == b || realpath(a) == realpath(b);
     let mut out = vec![];
-    for tok in value.split(',') {
-        let tok = tok.trim_matches(|c: char| c.is_whitespace() || ('\x1c'..='\x1f').contains(&c));
-        let ok = !tok.is_empty() && tok.chars().all(|c| c.is_ascii_digit());
-        let v = if ok { tok.parse::<u128>().ok() } else { None };
-        match v {
-            Some(v) if 1 <= v && v <= n as u128 => out.push(v as usize - 1),
-            _ => die(format!(
-                "--allow-silent takes input numbers 1..{n} separated by commas, got {}",
-                repr(tok)
-            )),
+    for value in values {
+        let by_path = |t: &str| {
+            let hits = inputs.iter().enumerate().filter(|(_, p)| same(p, t));
+            hits.map(|(i, _)| (i, false)).collect::<Vec<_>>()
+        };
+        let whole = by_path(value); // a path may hold a comma
+        if !whole.is_empty() {
+            out.extend(whole);
+            continue;
+        }
+        for t in value.split(',').map(str::trim) {
+            let paths = by_path(t);
+            let digits = !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit());
+            let number = digits.then(|| t.parse::<usize>().ok()).flatten();
+            match number.filter(|i| *i < inputs.len()) {
+                _ if !paths.is_empty() => out.extend(paths),
+                Some(i) => out.push((i, true)),
+                None => die(format!(
+                    "--allow-silent {}: no input of this call; give a clip's path, or the number the result has for it (0..{})",
+                    repr(t),
+                    inputs.len().saturating_sub(1)
+                )),
+            }
         }
     }
     out
@@ -641,7 +658,8 @@ pub fn main() {
     let orig_inputs = c.inputs.clone();
     let mut audible = vec![];
     let (problems, pending) = preflight(&c.inputs, &mut audible);
-    let allowed = parse_allow_silent(a.str("allow_silent").as_deref(), c.inputs.len());
+    let named = allowed_silent(&a.list("allow_silent"), &c.inputs);
+    let allowed: Vec<usize> = named.iter().map(|(i, _)| *i).collect();
     // find_silent()
     let mut found: Vec<Map<String, Value>> = vec![];
     if st().dry_run {
@@ -662,6 +680,26 @@ pub fn main() {
         }
     }
     let idx_of = |m: &Map<String, Value>| m["index"].as_u64().unwrap_or(0) as usize;
+    // 4.x counted from 1 here and from 0 in its results: a number that names a clip with sound is a
+    // number that means another clip
+    if let Some((i, _)) = named.iter().find(|(i, number)| {
+        *number && !st().dry_run && audible.contains(i) && !found.iter().any(|m| idx_of(m) == *i)
+    }) {
+        let silent: Vec<&str> = found.iter().filter_map(|m| m["path"].as_str()).collect();
+        die_hint(
+            format!(
+                "--allow-silent {i}: {} is not silent; inputs are counted from 0, as in the result",
+                c.inputs[*i]
+            ),
+            match silent[..] {
+                [] => "no input is silent: leave --allow-silent out".to_string(),
+                _ => format!(
+                    "silent here: --allow-silent {}",
+                    silent.join(" --allow-silent ")
+                ),
+            },
+        );
+    }
     let intended: Vec<Map<String, Value>> = found
         .iter()
         .filter(|s| allowed.contains(&idx_of(s)))
@@ -699,8 +737,7 @@ pub fn main() {
             .iter()
             .map(|p| {
                 format!(
-                    "#{} {}: {}",
-                    p["index"].as_u64().unwrap_or(0) + 1,
+                    "{}: {}",
                     p["path"].as_str().unwrap_or(""),
                     p["reason"].as_str().unwrap_or("")
                 )
@@ -755,8 +792,7 @@ pub fn main() {
             .collect();
         for p in &dropped {
             info(&format!(
-                "skipping #{} {}: {}",
-                p["index"].as_u64().unwrap_or(0) + 1,
+                "skipping {}: {}",
                 p["path"].as_str().unwrap_or(""),
                 p["reason"].as_str().unwrap_or("")
             ));
@@ -773,8 +809,7 @@ pub fn main() {
             .iter()
             .map(|s| {
                 format!(
-                    "#{} {} (peak {:.1} dBFS)",
-                    idx_of(s) + 1,
+                    "{} (peak {:.1} dBFS)",
                     s["path"].as_str().unwrap_or(""),
                     s["peak_db"].as_f64().unwrap_or(0.0)
                 )
@@ -818,15 +853,7 @@ pub fn main() {
     if !dupes.is_empty() {
         let listing = dupes
             .iter()
-            .map(|(p, ix)| {
-                format!(
-                    "{p} at #{}",
-                    ix.iter()
-                        .map(|i| (i + 1).to_string())
-                        .collect::<Vec<_>>()
-                        .join(", #")
-                )
-            })
+            .map(|(p, ix)| format!("{p}, {} times", ix.len()))
             .collect::<Vec<_>>()
             .join("; ");
         warn(
@@ -858,11 +885,7 @@ pub fn main() {
             c.inputs.len() + skipped.len(),
             pending
                 .iter()
-                .map(|p| format!(
-                    "#{} {}",
-                    p["index"].as_u64().unwrap_or(0) + 1,
-                    p["path"].as_str().unwrap_or("")
-                ))
+                .map(|p| p["path"].as_str().unwrap_or(""))
                 .collect::<Vec<_>>()
                 .join(", ")
         ));
@@ -1703,11 +1726,7 @@ fn join_video(
         ("audio_substituted".into(), json!(substituted)),
         (
             "dropped_non_av_streams".into(),
-            json!(
-                metas
-                    .iter()
-                    .any(|m| truthy(&m["subtitle_streams"]) || truthy(&m["data_streams"]))
-            ),
+            json!(metas.iter().any(|m| crate::probe::other_streams(&m))),
         ),
     ]);
     emit(&output, extra);
@@ -2035,15 +2054,14 @@ fn join_copy(c: &Call, metas: &[Value], book: &mut Book) {
         if !mismatched.is_empty() {
             let listing = mismatched
                 .iter()
-                .map(|(i, p, d)| {
+                .map(|(_, p, d)| {
                     let body = d
                         .iter()
                         .map(|(k, v)| format!("{k} {} (not {})", py_str(&v[1]), py_str(&v[0])))
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!(
-                        "#{} {p}: {}",
-                        i + 1,
+                        "{p}: {}",
                         if body.is_empty() {
                             "codec configuration (extradata) differs".to_string()
                         } else {
@@ -2302,11 +2320,7 @@ fn join_copy(c: &Call, metas: &[Value], book: &mut Book) {
         ("stream_reference".into(), json!(metas)),
         (
             "dropped_non_av_streams".into(),
-            json!(
-                metas
-                    .iter()
-                    .any(|m| truthy(&m["subtitle_streams"]) || truthy(&m["data_streams"]))
-            ),
+            json!(metas.iter().any(|m| crate::probe::other_streams(&m))),
         ),
     ]);
     emit(&output, extra);

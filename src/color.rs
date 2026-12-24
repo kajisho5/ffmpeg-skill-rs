@@ -384,7 +384,7 @@ pub fn rgb_chain_to_bt709(line: &Value, pix_fmt: &str) -> String {
 pub fn is_bt2020_sdr(v: &Value) -> bool {
     let trc = v["color_transfer"].as_str().unwrap_or("");
     truthy(&v["bt2020_or_hdr"])
-        && !truthy(&v["hdr_signal"])
+        && !truthy(&v["hdr"])
         && !truthy(&v["dolby_vision"])
         && trc != "smpte2084"
         && trc != "arib-std-b67"

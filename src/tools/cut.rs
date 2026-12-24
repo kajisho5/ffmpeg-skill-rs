@@ -96,7 +96,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--tolerance"],
             "tolerance",
-            Ty::Float,
+            Ty::Seconds,
             "max seconds a lossless cut may deviate before re-encoding kicks in (default 0.5, -1 = never for a keyframe snap; a --segments join is still re-cut for open GOPs, a later B-frame .mp4/.mov segment starting between keyframes, or a failed join check)",
             Val::Float(0.5),
         ),
@@ -118,7 +118,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--snap-tolerance"],
             "snap_tolerance",
-            Ty::Float,
+            Ty::Seconds,
             "most seconds a point may move with --snap beats (default 0.12, about a quarter of a beat at 120 BPM)",
             Val::Float(0.12),
         ),
@@ -141,7 +141,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--onset-search"],
             "onset_search",
-            Ty::Float,
+            Ty::Seconds,
             "start each range at the sound's measured rise within this many seconds of the word's time",
             Val::None,
         ),
@@ -170,7 +170,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--audition-seconds"],
             "audition_seconds",
-            Ty::Float,
+            Ty::Seconds,
             "--audition: seconds on each side of a join, 0.5..10 (default 2)",
             Val::None,
         ),
@@ -277,10 +277,7 @@ fn stream_maps(meta: &Value, dst: &str, copy: bool) -> Vec<String> {
     if truthy(&meta["audio"]) {
         maps.extend(strs(&["-map", "0:a:0"]));
     }
-    let subs = meta["subtitle_stream_details"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let subs = crate::probe::subtitles(&meta);
     if copy && !audio_only && !subs.is_empty() {
         let codec = subs[0]["codec"].as_str().unwrap_or("").to_string();
         let ext = ext_of(dst).trim_start_matches('.').to_lowercase();
@@ -432,7 +429,7 @@ fn cut_one(
             }
         }
         cmd.extend(strs(&["-sn", "-dn"]));
-        if truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"]) {
+        if crate::probe::other_streams(&meta) {
             c::g().dropped.push(dst.to_string());
         }
         cmd.extend(c::encode_args(meta, dst, cf.crf, cf.preset));
@@ -1019,7 +1016,7 @@ fn run_smart(j: &SmartJob) -> Result<Map<String, Value>, Fallback> {
         st().temp_files.retain(|x| *x != dst);
     }
     remove_temp_dir(&tmp);
-    if done.is_ok() && (truthy(&j.meta["subtitle_streams"]) || truthy(&j.meta["data_streams"])) {
+    if done.is_ok() && (crate::probe::other_streams(&j.meta)) {
         c::g().dropped.push(j.output.to_string());
     }
     done
@@ -2260,7 +2257,6 @@ pub fn main() {
     let one = requested.len() == 1;
     let mut extra: Vec<(String, Value)> = vec![
         ("expected_duration".into(), json!(r6(expected))),
-        ("duration_error_ms".into(), json!(error_ms)),
         ("precision".into(), json!(precision)),
         ("reencoded".into(), json!(reencoded)),
         ("expect_streams".into(), expect_streams),
@@ -2324,24 +2320,14 @@ pub fn main() {
                 )
             },
         ),
-        ("requested_duration".into(), json!(r6(expected))),
-        (
-            "output_duration".into(),
-            match got {
-                Some(gv) if !dry => json!(r6(gv)),
-                _ => Value::Null,
-            },
-        ),
         (
             "duration_delta_seconds".into(),
             json!(error_ms.map(|e| r6(e / 1000.0))),
         ),
         ("mode".into(), json!(mode)),
         ("possible_reencode_reason".into(), json!(possible)),
-        ("keyframe_snapped".into(), json!(start_snapped)),
         ("start_snapped".into(), json!(start_snapped)),
         ("reencode_reason".into(), json!(reencode_reason)),
-        ("least_exact_precision".into(), json!(least)),
         ("segment_precision".into(), segment_precision),
         (
             "edit_list".into(),

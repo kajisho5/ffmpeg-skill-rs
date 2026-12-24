@@ -57,7 +57,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--min-chapter"],
             "min_chapter",
-            Ty::Float,
+            Ty::Seconds,
             "shortest chapter in seconds (default 60, a long-form default: a 12-minute episode gets at most 12)",
             Val::Float(60.0),
         ),
@@ -84,7 +84,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--min-silence", "--silence-min"],
             "silence_min",
-            Ty::Float,
+            Ty::Seconds,
             "a pause must last this long to propose a chapter (default 1.5 -- deliberately longer than silence's 0.6: a chapter break is a long pause)",
             Val::Float(1.5),
         ),

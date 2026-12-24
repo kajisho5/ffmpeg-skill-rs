@@ -101,6 +101,17 @@ fn wrapped(text: &str, indent: usize) -> String {
     out
 }
 
+/// Text options that are read as a time, at the file's own rate.
+const READ_AS_TIME: [&str; 7] = [
+    "start",
+    "end",
+    "at",
+    "compare_at",
+    "duration",
+    "offset",
+    "crossfade",
+];
+
 /// What stands after an option's name.
 fn value(o: &Opt) -> String {
     if o.ty == Ty::Flag {
@@ -110,6 +121,8 @@ fn value(o: &Opt) -> String {
         Some(c) => c.join("|"),
         None => match o.ty {
             Ty::Int | Ty::Float | Ty::Fps => "N".into(),
+            Ty::Seconds => "TIME".into(),
+            Ty::Str | Ty::Append if READ_AS_TIME.contains(&o.dest) => "TIME".into(),
             _ => "X".into(),
         },
     };
@@ -149,7 +162,8 @@ pub fn help(tool: &str, opts: &[Opt], files: &str, required: &[&str]) -> String 
     }
     let mut out = format!("{call} [options]\n{}\n\n", about(tool));
     for o in opts {
-        if EVERYWHERE.iter().any(|(d, _)| *d == o.dest) {
+        let left_out = o.names.iter().any(|n| crate::old::hidden(tool, n));
+        if left_out || EVERYWHERE.iter().any(|(d, _)| *d == o.dest) {
             continue;
         }
         let known = o.names.iter().find_map(|n| crate::helps::help(tool, n));
@@ -170,9 +184,15 @@ pub fn help(tool: &str, opts: &[Opt], files: &str, required: &[&str]) -> String 
             out += &format!("{head:22}{text}\n");
         }
     }
+    if out.contains(" TIME\n") || out.contains(" TIME ") {
+        out += &format!("\nTIME: {}\n", crate::args::TIMES);
+    }
     let also: Vec<&str> = EVERYWHERE
         .iter()
-        .filter(|(d, _)| opts.iter().any(|o| o.dest == *d))
+        .filter(|(d, _)| {
+            let own = opts.iter().find(|o| o.dest == *d);
+            own.is_some_and(|o| !o.names.iter().any(|n| crate::old::hidden(tool, n)))
+        })
         .map(|(_, t)| *t)
         .collect();
     if !also.is_empty() {

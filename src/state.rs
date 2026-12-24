@@ -347,7 +347,7 @@ pub fn say_failure(kind: &str, msg: impl Into<String>, opts: DieOpts) -> i32 {
 
 /// The document a --json caller gets for what argparse refuses (exit 2); its usage text and
 /// message stay the only lines on stderr.
-pub fn usage_document(msg: &str, hint: Option<String>) {
+pub fn usage_document(msg: &str, hint: Option<String>, reason: Option<&str>) {
     if !crate::args::argv()
         .iter()
         .any(|a| a == "--json" || a == "--json-brief")
@@ -357,6 +357,7 @@ pub fn usage_document(msg: &str, hint: Option<String>) {
     st().json = true;
     let opts = DieOpts {
         hint,
+        reason: reason.map(Into::into),
         code: Some(2),
         ..Default::default()
     };
@@ -424,11 +425,30 @@ pub fn neutralize(msg: &str) -> String {
     }
 }
 
+/// An encoder or a filter this FFmpeg was built without is one kind of failure and names what is missing
+/// one way, whether it was looked for before the run or FFmpeg said it.
+fn missing_part<'a>(kind: &'a str, opts: &mut DieOpts) -> &'a str {
+    let part = match opts.reason.as_deref() {
+        Some("encoder_missing") => "encoder",
+        Some("filter_missing") => "filter",
+        _ => return kind,
+    };
+    let told = opts.details.take().unwrap_or_default();
+    let names = match (&told["encoders"], &told["name"]) {
+        (Value::Array(all), _) => all.clone(),
+        (_, Value::String(one)) => vec![json!(one)],
+        _ => vec![],
+    };
+    opts.details = Some(json!({"component": part, "names": names}));
+    "missing_tool"
+}
+
 fn failure(kind: &str, msg: String, mut opts: DieOpts, say: bool) -> i32 {
     if opts.hint.is_none() && kind == "input" {
         // an hh:mm:ss:ff flag read past a timecoded source's end (#411)
         opts.hint = st().smpte_hint.clone();
     }
+    let kind = missing_part(kind, &mut opts);
     let msg = typed_spellings(&neutralize(&msg));
     opts.hint = opts.hint.map(|h| typed_spellings(&neutralize(&h)));
     let code = opts.code.unwrap_or(1);

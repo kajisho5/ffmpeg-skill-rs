@@ -587,7 +587,7 @@ fn checked(w: &Wish, work: &Work) -> Vec<Condition> {
         );
     }
     if let Some((_, _)) = &work.track {
-        let n = got["subtitle_streams"].as_u64().unwrap_or(0);
+        let n = ffskill::probe::subtitles(&got).len();
         say("captions_track", json!(1), json!(n), n == 1);
     }
     if let Some(most) = w.most_bytes {

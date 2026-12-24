@@ -23,7 +23,7 @@ use crate::project::rebase;
 use crate::py::{g, path_join, path_name, path_stem, path_str, repr};
 use crate::pyjson::{os_error, parse_json, read_json, utf8};
 use crate::runner::{
-    Lock, abspath, basename, child_args, child_limit_of, dirname, make_dir_in, realpath,
+    Lock, abspath, basename, child_args, child_limit, dirname, make_dir_in, realpath,
     reserve_sibling, run_tool_within,
 };
 use crate::signals;
@@ -64,6 +64,8 @@ struct Batch {
     recipe: Value,
     outdir: String,
     work: String,
+    /// --total-timeout, and the moment it is over
+    total_limit: Option<f64>,
     deadline: Option<Instant>,
     /// $_FFMPEG_SKILL_WRITE_ROOTS of every step: the outer batches' lists, then this one's
     write_roots: String,
@@ -230,14 +232,21 @@ impl Batch {
         final_path(src, &self.recipe, &self.outdir)
     }
 
-    /// What is left of the batch's time limit, for one step.
-    fn budget(&self) -> f64 {
-        match self.deadline {
-            Some(d) => d
-                .saturating_duration_since(Instant::now())
-                .as_secs_f64()
-                .max(1.0),
-            None => st().timeout,
+    /// Whether --total-timeout is over.
+    fn out_of_time(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+
+    /// How long one step may go on: as long as any tool started from here, and no longer than what is
+    /// left of --total-timeout.
+    fn step_limit(&self) -> Option<f64> {
+        let left = self.deadline.map(|d| {
+            let left = d.saturating_duration_since(Instant::now());
+            left.as_secs_f64().max(0.1)
+        });
+        match (child_limit(), left) {
+            (Some(own), Some(left)) => Some(own.min(left)),
+            (own, left) => own.or(left),
         }
     }
 
@@ -266,10 +275,18 @@ impl Batch {
             env.push((OWNED_ENV, o.to_string()));
         }
         let name = script.as_str();
-        let (code, stdout, stderr) =
-            run_tool_within(name, &args, &env, child_limit_of(self.budget()));
+        let (code, stdout, stderr) = run_tool_within(name, &args, &env, self.step_limit());
         if self.jobs == 1 && stopping() {
             return Err(Fail::Interrupted);
+        }
+        if code == 124 && self.out_of_time() {
+            let msg = format!("{script} was stopped: the time of --total-timeout was over");
+            log(format!("    {msg}"));
+            let error = json!({"kind": "timeout", "message": msg});
+            return Ok((
+                false,
+                json!({"status": "failed", "exit_code": 124, "error": error}),
+            ));
         }
         let doc: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
         let lines = py_splitlines(stderr.trim());
@@ -698,7 +715,7 @@ impl Batch {
             // a real run that started an item keeps the folders it made
             st().rmdirs.clear();
         }
-        let work = make_dir_in(&self.work, &format!("{i}-"))
+        let work = make_dir_in(&abspath(&self.work), &format!("{i}-"))
             .map_err(|e| Fail::Storage(os_error(&e, &self.work)))?;
         let done = self.process(src, &work);
         let _ = std::fs::remove_dir_all(&work);
@@ -1030,7 +1047,6 @@ impl Batch {
             r
         };
         let refusal = |r: &Row| r["error"]["reason"] == WITHOUT_OUT;
-        let late = |d: Option<Instant>| d.is_some_and(|d| Instant::now() >= d);
         if self.jobs == 1 || pending.len() < 2 {
             let alone = std::mem::replace(&mut self.jobs, 1);
             while let Some((i, src, key)) = pending.pop_front() {
@@ -1039,7 +1055,7 @@ impl Batch {
                     slots[i] = Some(self.interrupted_row(&src, false, None));
                     continue;
                 }
-                if late(self.deadline) {
+                if self.out_of_time() {
                     slots[i] = Some(self.timed_out_row(&src));
                     continue;
                 }
@@ -1088,7 +1104,7 @@ impl Batch {
                     while flying.len() < this.jobs
                         && !refused
                         && !interrupted
-                        && !late(this.deadline)
+                        && !this.out_of_time()
                         && let Some((i, src, key)) = pending.pop_front()
                     {
                         flying.insert(i, src.clone());
@@ -1202,21 +1218,23 @@ fn wrote_without_out(i: usize, tool: &str, path: &str, src: &str) -> Value {
 }
 
 fn cpu_count() -> i128 {
-    unsafe extern "C" {
-        fn sysconf(name: i32) -> i64;
-    }
-    // _SC_NPROCESSORS_ONLN, as os.cpu_count() reads it
-    let n = unsafe { sysconf(if cfg!(target_os = "linux") { 84 } else { 58 }) };
-    i128::from(n.max(1))
+    std::thread::available_parallelism().map_or(1, |n| n.get() as i128)
 }
 
 fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["--recipe"], "recipe", Ty::Str, "", Val::None),
         opt(&["--force"], "force", Ty::Flag, "", Val::Bool(false)),
-        opt(&["--watch"], "watch", Ty::Float, "", Val::None),
+        opt(&["--watch"], "watch", Ty::Seconds, "", Val::None),
         opt(&["--jobs"], "jobs", Ty::Str, "", Val::Str("1".into())),
         opt(&["--work"], "work", Ty::Str, "", Val::None),
+        opt(
+            &["--total-timeout"],
+            "total_timeout",
+            Ty::Seconds,
+            "end the whole batch after this time: a step that runs is stopped, and what has not begun is left (default: no limit; --timeout is for one FFmpeg run, as in every tool)",
+            Val::None,
+        ),
     ];
     o.extend(
         common(0)
@@ -1444,10 +1462,7 @@ pub fn main() {
             "--jobs {requested} capped to {jobs} (min of the request, {cpus} CPU(s) and the {JOBS_CAP}-job ceiling): each item is already a multi-threaded encode"
         ));
     }
-    // one time limit for the whole run, when one was stated or the files run side by side
-    let limit = st().timeout;
-    let stated = a.get("timeout").num().is_some_and(|t| t != 0.0);
-    let shared = (stated || jobs > 1) && limit > 0.0;
+    let total_limit = a.float("total_timeout").filter(|t| *t > 0.0);
     let watch = a.get("watch").num().filter(|w| *w != 0.0);
     if watch.is_some_and(|w| w < 0.0) {
         die(format!(
@@ -1459,7 +1474,8 @@ pub fn main() {
         recipe,
         outdir,
         work,
-        deadline: shared.then(|| Instant::now() + Duration::from_secs_f64(limit)),
+        total_limit,
+        deadline: total_limit.map(|t| Instant::now() + Duration::from_secs_f64(t)),
         write_roots: crate::compact(&json!(groups)),
         jobs: jobs as usize,
         force,
@@ -1506,6 +1522,28 @@ pub fn main() {
     remove_temp_dirs();
 }
 
+/// One file's line for a reader: what it became, or why it became nothing.
+fn line_of(r: &Row) -> String {
+    let file = py_text(&r["file"]);
+    if truthy(&r["ok"]) {
+        let cached = if truthy(&r["cached"]) {
+            " (cached)"
+        } else {
+            ""
+        };
+        return match r["written"] == false || !truthy(&r["output"]) {
+            true => format!("OK   {file} (no output: the steps only read it){cached}"),
+            false => format!("OK   {file} -> {}{cached}", py_text(&r["output"])),
+        };
+    }
+    if truthy(&r["skipped"]) {
+        return format!("LEFT {file} ({})", py_text(&r["skipped"]));
+    }
+    let said = py_text(&r["error"]["message"]);
+    let said = said.lines().next().unwrap_or("");
+    format!("FAIL {file}: {}", chars(said, 200))
+}
+
 fn report(b: Batch, results: Vec<Row>, jobs: i128, requested: i128, started: Instant) {
     let done = results.iter().filter(|r| r["ok"] == true).count();
     let total = results.len();
@@ -1515,28 +1553,25 @@ fn report(b: Batch, results: Vec<Row>, jobs: i128, requested: i128, started: Ins
     ));
     if !st().json {
         for r in &results {
-            println!(
-                "{} {} -> {}{}",
-                if truthy(&r["ok"]) { "OK  " } else { "FAIL" },
-                py_text(&r["file"]),
-                if truthy(&r["output"]) {
-                    py_text(&r["output"])
-                } else {
-                    "(no output: the steps only read it)".into()
-                },
-                if truthy(&r["cached"]) {
-                    " (cached)"
-                } else {
-                    ""
-                }
-            );
+            println!("{}", line_of(r));
         }
     }
+    // a row names the file it wrote, and no file that is not there
+    let told: Vec<Row> = results
+        .iter()
+        .map(|r| {
+            let mut row = r.clone();
+            if r["ok"] != true || r["written"] == false {
+                row["output"] = Value::Null;
+            }
+            row
+        })
+        .collect();
     let counts = |more: bool| {
         let mut e: Vec<(String, Value)> = vec![
             ("output".into(), Value::Null),
             ("dry_run".into(), json!(dry())),
-            ("results".into(), json!(results)),
+            ("results".into(), json!(told)),
             ("processed".into(), json!(done)),
             ("total".into(), json!(total)),
         ];
@@ -1647,12 +1682,11 @@ fn report(b: Batch, results: Vec<Row>, jobs: i128, requested: i128, started: Ins
             .collect();
         let mut extra = counts(true);
         extra.push(("timed_out".into(), json!(true)));
-        let limit = st().timeout;
         die_with(
             "timeout",
             format!(
-                "the batch's {} s budget ran out with {} item(s) not started: {}. --timeout is the whole run's limit, not each item's; raise it or split the folder.",
-                g(limit),
+                "the {} s of --total-timeout were over with {} item(s) not started: {}; raise it, or split the folder",
+                g(b.total_limit.unwrap_or(0.0)),
                 late.len(),
                 first(&late)
             ),

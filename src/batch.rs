@@ -15,7 +15,7 @@ use crate::pyjson::{dumps_sorted_ascii, os_error, parse_json};
 use crate::runner::{dirname, realpath};
 use crate::stage::py_text;
 use crate::stagecache::{file_key, sha1_hex};
-use crate::state::{die, note, st, warn};
+use crate::state::{die, die_hint, note, st, warn};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -317,7 +317,7 @@ fn entries(dir: &str) -> Vec<String> {
     }
 }
 
-/// The paths under `at` that match the pattern's parts (Python 3.11's pathlib selectors).
+/// The paths under `at` that match the pattern's parts; `**` alone is any number of folders.
 fn select(at: &str, parts: &[&str]) -> Vec<String> {
     let Some((part, rest)) = parts.split_first() else {
         return vec![at.to_string()];
@@ -388,11 +388,8 @@ pub fn scan(folder: &str, pattern: &str, outdir: &str) -> (Vec<String>, Vec<Stri
     if glob.ends_with(|c| HERE.is_sep(c)) {
         parts.push("");
     }
-    if parts.iter().any(|p| p.contains("**") && *p != "**") {
-        die(format!(
-            "\"glob\" {}: '**' stands alone between two slashes",
-            crate::py::repr(pattern)
-        ));
+    if parts.last() == Some(&"**") {
+        parts.push("*"); // everything below, not the folders alone
     }
     if !Path::new(folder).is_dir() {
         return (vec![], vec![]);
@@ -541,15 +538,13 @@ pub fn recipe_key(recipe: &Value) -> String {
             }
         }
     }
-    // `cut` and `cut.py` name the same step: one key, and the one 4.x has
-    let mut keyed = recipe.clone();
-    let steps = keyed.get_mut("steps").and_then(Value::as_array_mut);
-    for step in steps.into_iter().flatten() {
-        if let Some(n) = step[0].as_str().filter(|n| !n.ends_with(".py")) {
-            step[0] = json!(format!("{n}.py"));
-        }
-    }
-    sha1_hex(format!("{}\0{content}", dumps_sorted_ascii(&keyed)).as_bytes())[..12].to_string()
+    // another version may make another file of the same recipe
+    let whole = format!(
+        "{}\0{}\0{content}",
+        crate::VERSION,
+        dumps_sorted_ascii(recipe)
+    );
+    sha1_hex(whole.as_bytes())[..12].to_string()
 }
 
 fn project_files_key(recipe: &Value, path: &str, text: &str) -> String {
@@ -589,13 +584,54 @@ pub fn read(path: &str) -> Value {
         die("cannot read recipe: not a JSON object");
     }
     check_types(&recipe);
+    let dir = dirname(&realpath(path));
     if has_project(&recipe) {
         let p = py_text(&recipe["project"]);
         if !isabs(&p) {
-            recipe["project"] = json!(under(&dirname(&realpath(path)), &p));
+            recipe["project"] = json!(under(&dir, &p));
+        }
+    }
+    for step in recipe["steps"].as_array_mut().into_iter().flatten() {
+        for word in step.as_array_mut().into_iter().flatten().skip(1) {
+            if let Some(found) = word.as_str().and_then(|w| beside(w, &dir)) {
+                *word = json!(found);
+            }
         }
     }
     recipe
+}
+
+/// A file a step names (`logo.png`, `--logo=logo.png`, `subs.srt:en`) as the one beside the recipe,
+/// wherever the batch is started from; None where the word names no file there.
+fn beside(word: &str, dir: &str) -> Option<String> {
+    let (option, value) = match word.split_once('=') {
+        Some((o, v)) if o.starts_with("--") => (&word[..=o.len()], v),
+        _ => ("", word),
+    };
+    if value.is_empty() || value.starts_with('-') || value.contains('{') || isabs(value) {
+        return None;
+    }
+    let file = value.rsplit_once(':').map_or(value, |(head, _)| head);
+    let is_in = |base: &str| {
+        let is = |v: &str| !v.is_empty() && Path::new(&under(base, v)).is_file();
+        is(value) || is(file)
+    };
+    if is_in(dir) {
+        return Some(format!("{option}{}", under(dir, value)));
+    }
+    let here = std::env::current_dir().unwrap_or_default();
+    if is_in(&here.to_string_lossy()) {
+        die_hint(
+            format!(
+                "recipe: {value} is not beside the recipe, in {dir}; what a recipe names is read from there"
+            ),
+            format!(
+                "put the file beside the recipe, or name it whole: {}",
+                under(&here.to_string_lossy(), value)
+            ),
+        );
+    }
+    None
 }
 
 /// An item's output fields for its row.

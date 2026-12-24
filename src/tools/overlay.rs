@@ -108,7 +108,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--fade"],
             "fade",
-            Ty::Float,
+            Ty::Seconds,
             "fade-in duration in seconds (at --start or 0); the fade-out happens only at --end",
             Val::Float(0.0),
         ),

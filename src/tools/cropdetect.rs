@@ -28,7 +28,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--duration", "--seconds"],
             "seconds",
-            Ty::Float,
+            Ty::Seconds,
             "total duration in seconds of the footage sampled across the file (default 10)",
             Val::Float(10.0),
         ),

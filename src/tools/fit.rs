@@ -13,13 +13,14 @@ use crate::analysis::{
 use crate::args::{
     Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread, usage_error,
 };
+use crate::clock::ntsc_rate;
 use crate::color::validate_color;
 use crate::decision::source_rate;
 use crate::decision::{
     X264_PRESETS, aac_args, atempo_chain, cfr_args, default_output, delivered_rate,
     escape_filter_path, exact_rate, fmt_secs, frame_durations, frame_rate, grid_at_or_after,
-    length_output_t, line_matrix_filter, ntsc_rate, output_timecode_args_at, rate_text,
-    stream_starts, time_arg, truthy, video_args,
+    length_output_t, line_matrix_filter, output_timecode_args_at, rate_text, stream_starts,
+    time_arg, truthy, video_args,
 };
 use crate::emit::{emit, result_video};
 use crate::fitting::{
@@ -158,28 +159,28 @@ fn options() -> Vec<Opt> {
         opt(
             &["--zoom-start"],
             "zoom_start",
-            Ty::Float,
+            Ty::Seconds,
             "output second the move starts (default 0)",
             Val::None,
         ),
         opt(
             &["--zoom-duration"],
             "zoom_duration",
-            Ty::Float,
+            Ty::Seconds,
             "move length (default: to the end), end zoom held",
             Val::None,
         ),
         opt(
             &["--fade-in"],
             "fade_in",
-            Ty::Float,
+            Ty::Seconds,
             "fade the picture and the sound in from black over this many seconds at the start",
             Val::Float(0.0),
         ),
         opt(
             &["--fade-out"],
             "fade_out",
-            Ty::Float,
+            Ty::Seconds,
             "fade the picture and the sound out to black over this many seconds at the end",
             Val::Float(0.0),
         ),
@@ -1770,8 +1771,7 @@ pub fn main() {
         let mut c = cmd.clone();
         c.push(output.clone());
         run_ffmpeg(c, true);
-        meta["subtitle_streams"].as_i64().unwrap_or(0) != 0
-            || meta["data_streams"].as_i64().unwrap_or(0) != 0
+        crate::probe::other_streams(&meta)
     } else {
         run_keeping_subtitles_relabel(cmd, &output, relabel)
     };

@@ -29,6 +29,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import changes
 from words import help_now as now
 
 
@@ -3569,7 +3570,7 @@ def write_outcome(rc, stdout, stderr, d: Path):
         if isinstance(doc.get("commands"), list):
             doc["commands"] = [re.sub(r"^\S*ffmpeg ", "ffmpeg ", c) for c in doc["commands"]]
         o["doc"] = doc
-        if isinstance(doc.get("commands"), int):
+        if isinstance(doc.get("commands"), int) or "command_count" in doc:
             o["order"] = list(doc)[:6]  # --json-brief opens as the full document does
     else:
         o["stdout"] = _normalise(stdout, d)
@@ -4026,12 +4027,22 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
     cases = list(cases) + [(" ".join(argv).replace("\n", " "), argv) for argv in LATER_CASES.get(tool, [])]
     cases = sample([c for c in cases if only in c[0]])
     failures = 0
+    own = 0
     for i, (name, argv) in enumerate(cases):
+        asked = changes.call(tool, argv)
+        if asked is None and not py_twice:
+            own += 1
+            continue  # tests/changed.py has it
         results = {}
         sides = (("py", [sys.executable, str(py_tool)]),
                  ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)]))
+        asked = {"py": asked[0], "rs": asked[0 if py_twice else 1]} if asked else {"py": argv, "rs": argv}
+
+        def run(side, base, name, more=()):
+            o = run_write_case(base, asked[side] + list(more), work / name, fx)
+            return o if py_twice else changes.outcome(tool, o, new=side == "rs")
         for side, base in sides:
-            results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx)
+            results[side] = run(side, base, f"{tool}_{i:02d}_{side}")
         same = results["py"] == results["rs"]
         label = "same" if same else "DIFF"
         if not same and not py_twice and tool in REFERENCE_MAY_VARY and "NONDET" not in argv:
@@ -4041,14 +4052,13 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             # agrees and either side's two runs differ from each other, the picture is not
             # reproducible here and the case is compared as NONDET (all but frame hashes and byte
             # sizes). Two identical runs of each side that still disagree are a DIFF.
-            py2 = run_write_case(sides[0][1], argv, work / f"{tool}_{i:02d}_py2", fx)
-            rs2 = run_write_case(sides[1][1], argv, work / f"{tool}_{i:02d}_rs2", fx)
+            py2 = run("py", sides[0][1], f"{tool}_{i:02d}_py2")
+            rs2 = run("rs", sides[1][1], f"{tool}_{i:02d}_rs2")
             if any(a == b for a in (results["py"], py2) for b in (results["rs"], rs2)):
                 same, label = True, "same (on a second run)"
             elif py2 != results["py"] or rs2 != results["rs"]:
-                argv = argv + ["NONDET"]
                 for side, base in sides:
-                    results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}_nd", fx)
+                    results[side] = run(side, base, f"{tool}_{i:02d}_{side}_nd", ["NONDET"])
                 same = results["py"] == results["rs"]
                 label = "same (output varies)" if same else "DIFF"
             else:
@@ -4061,7 +4071,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:300])
-    return len(cases), failures
+    return len(cases) - own, failures
 
 
 # The analysis tools (cropdetect, scenes, check) write no media of their own (scenes' --sheet PNG
@@ -4856,12 +4866,15 @@ def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice
     cases = sample([c for c in common + ANALYSIS_CASES[tool] + later if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):
+        asked = changes.call(tool, argv)
+        if asked is None:
+            continue
         results = {}
-        sides = (("py", [sys.executable, str(py_tool)]),
-                 ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)]))
-        for side, base in sides:
-            results[side] = run_analysis_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx,
-                                              _mask_times if tool == "verify" else None)
+        sides = (("py", [sys.executable, str(py_tool)], asked[0]),
+                 ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)], asked[0 if py_twice else 1]))
+        for side, base, words in sides:
+            o = run_analysis_case(base, words, work / f"{tool}_{i:02d}_{side}", fx, _mask_times if tool == "verify" else None)
+            results[side] = o if py_twice else changes.outcome(tool, o, new=side == "rs")
         same = results["py"] == results["rs"]
         failures += not same
         print(f"{'same' if same else 'DIFF'}  {tool} {name}")

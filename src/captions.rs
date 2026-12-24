@@ -3,6 +3,7 @@
 //! wrap_variants/fit_size, and _common.fonts' --fonts-dir face lookup), for cue text in printable
 //! ASCII: a cue the port draws is refused before it reaches here when it holds anything else.
 
+use crate::clock::parse_time;
 use crate::py::repr;
 use crate::state::{DieOpts, die, die_with, info, note, parse_py_float, parse_py_int};
 use crate::text::wrap_text;
@@ -554,135 +555,6 @@ pub fn ass_font_name(name: &str) -> String {
 
 // ---- times -----------------------------------------------------------------------------------
 
-pub enum TimeErr {
-    /// MissingFpsError
-    MissingFps(String),
-    /// TimeFieldError (a minute or second of 60 or more)
-    Field(String),
-    /// any other ValueError
-    Bad(String),
-}
-
-impl TimeErr {
-    pub fn text(&self) -> &str {
-        match self {
-            TimeErr::MissingFps(s) | TimeErr::Field(s) | TimeErr::Bad(s) => s,
-        }
-    }
-}
-
-/// decision.ntsc_rate(fps)
-pub fn ntsc_rate(fps: f64) -> f64 {
-    let whole = crate::py::round_int(fps * 1.001);
-    if [24, 30, 48, 60, 120].contains(&whole)
-        && (fps - whole as f64 / 1.001).abs() < 0.01
-        && (fps - whole as f64).abs() > 0.01
-    {
-        return whole as f64 * 1000.0 / 1001.0;
-    }
-    fps
-}
-
-fn plain_field(p: &str) -> bool {
-    let t = p.trim_matches(ws);
-    let (a, b) = match t.split_once('.') {
-        Some((a, b)) => (a, Some(b)),
-        None => (t, None),
-    };
-    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
-    match b {
-        None => !a.is_empty() && digits(a),
-        Some(b) => digits(a) && digits(b) && (!a.is_empty() || !b.is_empty()),
-    }
-}
-
-/// decision.parse_time(value, fps, bounded)
-pub fn parse_time(value: &str, fps: Option<f64>, bounded: bool) -> Result<f64, TimeErr> {
-    let bad = |m: String| Err(TimeErr::Bad(m));
-    let mut v = value.trim_matches(ws).replace(',', ".");
-    let mut fps = fps;
-    if v.is_empty() {
-        return bad("empty time".into());
-    }
-    if v.contains('@') {
-        let (head, rate) = v.rsplit_once('@').unwrap();
-        let (head, rate) = (head.to_string(), rate.to_string());
-        if head.contains('@') {
-            return bad(format!("'{value}': only one @fps suffix is allowed"));
-        }
-        let Some(f) = parse_py_float(&rate) else {
-            return bad(format!(
-                "bad @fps suffix in '{value}' (expected a number such as @29.97)"
-            ));
-        };
-        if !f.is_finite() || f <= 0.0 {
-            return bad(format!(
-                "bad @fps suffix in '{value}': the rate must be a positive, finite number"
-            ));
-        }
-        if head.split(':').count() != 4 {
-            return bad(format!(
-                "'{value}': the @fps suffix belongs to an hh:mm:ss:ff timecode, not to seconds or mm:ss"
-            ));
-        }
-        v = head;
-        fps = Some(f);
-    }
-    let parts: Vec<&str> = v.split(':').collect();
-    if parts.len() > 1 && parts.iter().any(|p| !plain_field(p)) {
-        return bad(format!(
-            "'{value}': not a time (each field is a plain number)"
-        ));
-    }
-    if bounded
-        && parts.len() > 1
-        && parts.len() < 5
-        && parts.iter().enumerate().any(|(i, p)| {
-            (1..3).contains(&i) && parse_py_float(p).map(|x| x >= 60.0).unwrap_or(false)
-        })
-    {
-        return Err(TimeErr::Field(format!(
-            "'{value}': not a time (minutes and seconds are 0-59)"
-        )));
-    }
-    if parts.len() == 4 {
-        let Some(fps) = fps.filter(|f| *f > 0.0) else {
-            return Err(TimeErr::MissingFps(format!(
-                "'{value}' looks like an hh:mm:ss:ff SMPTE timecode, but no fps was given to convert its frame count to seconds (append @fps, e.g. {value}@29.97, or use seconds / mm:ss / hh:mm:ss.ms)"
-            )));
-        };
-        let f = parts[3];
-        if f.contains('.') {
-            return bad(format!("bad SMPTE timecode: {value}"));
-        }
-        let int = |s: &str| parse_py_int(s).unwrap_or(0);
-        let (frame, whole) = (int(f), crate::py::round_int(fps) as i128);
-        if !(0 <= frame && frame < whole) {
-            return bad(format!(
-                "bad SMPTE timecode '{value}': frame {frame} is out of range for {} fps (0-{})",
-                crate::py::g(fps),
-                whole - 1
-            ));
-        }
-        let total = (int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])) * whole + frame;
-        return Ok(total as f64 / ntsc_rate(fps));
-    }
-    if parts.len() > 3 {
-        return bad(format!("bad time: {value}"));
-    }
-    let mut total = 0.0;
-    for part in &parts {
-        match parse_py_float(part) {
-            Some(x) => total = total * 60.0 + x,
-            None => return bad(format!("'{value}': not a time")),
-        }
-    }
-    if !total.is_finite() {
-        return bad(format!("'{value}': not a time (it is not finite)"));
-    }
-    Ok(total)
-}
-
 /// A cue's time in the units of its file, to the nearest.
 pub fn py_round(x: f64) -> i128 {
     if !x.is_finite() {
@@ -699,18 +571,6 @@ pub fn fmt_srt_time(seconds: f64) -> String {
     let (m, rem) = (rem.div_euclid(60_000), rem.rem_euclid(60_000));
     let (sec, ms) = (rem.div_euclid(1000), rem.rem_euclid(1000));
     format!("{h:02}:{m:02}:{sec:02},{ms:03}")
-}
-
-/// fmt_smpte_time(seconds, fps): non-drop hh:mm:ss:ff, counted at parse_time()'s rate.
-pub fn fmt_smpte_time(seconds: f64, fps: f64) -> String {
-    let seconds = seconds.max(0.0);
-    let whole = (crate::py::round_int(fps) as i128).max(1); // --fps 0.4 was a modulo by zero
-    let total = crate::py::round_int(seconds * ntsc_rate(fps)) as i128;
-    let frame = total.rem_euclid(whole);
-    let secs = total.div_euclid(whole);
-    let (h, rem) = (secs.div_euclid(3600), secs.rem_euclid(3600));
-    let (m, sec) = (rem.div_euclid(60), rem.rem_euclid(60));
-    format!("{h:02}:{m:02}:{sec:02}:{frame:02}")
 }
 
 /// os.path.splitext(p)[0]

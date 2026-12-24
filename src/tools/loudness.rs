@@ -37,14 +37,6 @@ const STAT_KEYS: [&str; 5] = [
     "input_thresh",
     "target_offset",
 ];
-const MEASURED: [&str; 6] = [
-    "input_i",
-    "input_tp",
-    "input_lra",
-    "input_thresh",
-    "target_offset",
-    "silent",
-];
 const VERSION_TARGETS: [(&str, f64, f64); 3] = [
     ("streaming", -14.0, -1.0),
     ("ebu-r128", -23.0, -1.0),
@@ -275,19 +267,24 @@ fn kbps(value: &str) -> i64 {
     }
 }
 
-/// The `measured` block of a result: null for an input that does not exist yet, whose numbers stand in
-/// for the planned command's.
-fn pick(stats: &Map<String, Value>, keys: &[&str]) -> Value {
+/// What was measured, in numbers: null where there is none, for a silent track, one shorter than a
+/// loudness block, and an input a dry run did not find.
+fn numbers(stats: &Map<String, Value>) -> Map<String, Value> {
+    let known = !truthy(get(stats, "placeholder")) && !silent(stats);
+    let short = truthy(get(stats, "too_short"));
+    let number = |k: &str| {
+        let v = fl(get(stats, k));
+        (known && v.is_finite() && !(short && k != "input_tp")).then_some(v)
+    };
     let mut m = Map::new();
-    for k in keys {
-        let v = if truthy(get(stats, "placeholder")) {
-            Value::Null
-        } else {
-            get(stats, k).clone()
-        };
-        m.insert(k.to_string(), v);
+    m.insert("lufs".into(), json!(number("input_i")));
+    m.insert("tp".into(), json!(number("input_tp")));
+    m.insert("lra".into(), json!(number("input_lra")));
+    m.insert("silent".into(), json!(silent(stats)));
+    if short {
+        m.insert("too_short".into(), json!(true));
     }
-    Value::Object(m)
+    m
 }
 
 fn silent(a: &Map<String, Value>) -> bool {
@@ -413,14 +410,11 @@ fn normalize(
             );
         }
         return vec![
-            ("measured".into(), pick(stats, &MEASURED)),
+            ("measured".into(), Value::Object(numbers(stats))),
             (
-                "loudnorm_mode".into(),
-                if stands_in {
-                    Value::Null
-                } else {
-                    json!(loudnorm_mode(stats, lufs, tp_max, lra))
-                },
+                "result".into(),
+                json!({"lufs": null, "tp": null, "lra": null,
+                    "loudnorm_mode": (!stands_in).then(|| loudnorm_mode(stats, lufs, tp_max, lra))}),
             ),
         ];
     }
@@ -464,9 +458,7 @@ fn normalize(
             g(tp_max)
         ));
     }
-    let Value::Object(mut result) = pick(&after, &MEASURED) else {
-        unreachable!()
-    };
+    let mut result = numbers(&after);
     result.insert("tp_ceiling_used".into(), json!(round_to(ceiling, 2)));
     if !audio_ext || aac_ext || bitrate_pinned {
         result.insert("audio_bitrate_used".into(), json!(bitrate));
@@ -513,16 +505,15 @@ fn normalize(
     }
     let mut verification: Vec<Value> = if silent(&after) || too_short {
         vec![
-            json!({"step": "loudness", "ok": false, "target_lufs": lufs, "target_tp": tp_max,
-            "property": "loudness", "expected": {"lufs": lufs, "tp_max": tp_max},
-            "reason": format!("not_measured: the output has no integrated loudness ({})",
+            json!({"step": "loudness", "property": "loudness", "ok": null,
+            "expected": {"lufs": lufs, "tp_max": tp_max}, "measured": null,
+            "unmeasured": format!("the output has no integrated loudness ({})",
                 if silent(&after) { "silent" } else { "shorter than one 400 ms block" }),
             "provenance": "user_specified"}),
         ]
     } else {
         vec![json!({"step": "loudness",
             "ok": (out_i - lufs).abs() <= LUFS_TOLERANCE && out_tp <= tp_max + TP_TOLERANCE_DB,
-            "lufs": out_i, "tp": out_tp, "target_lufs": lufs, "target_tp": tp_max,
             "property": "loudness", "expected": {"lufs": lufs, "tp_max": tp_max},
             "measured": {"lufs": out_i, "tp": out_tp},
             "delta": {"lufs": round_to(out_i - lufs, 2), "tp": round_to(out_tp - tp_max, 2)},
@@ -540,15 +531,15 @@ fn normalize(
                 "provenance": "input_premeasurement"}));
         }
         _ => verification.push(
-            json!({"step": "duration", "property": "audio_duration", "ok": false,
-            "reason": format!("not_measured: the {} reports no duration",
+            json!({"step": "duration", "property": "audio_duration", "ok": null, "measured": null,
+            "unmeasured": format!("the {} reports no duration",
                 if in_audio.is_none() { "input" } else { "output" })}),
         ),
     }
     vec![
         ("result".into(), Value::Object(result)),
         ("dropped_non_av_streams".into(), json!(dropped)),
-        ("measured".into(), pick(stats, &MEASURED)),
+        ("measured".into(), Value::Object(numbers(stats))),
         (
             "targets".into(),
             json!({"lufs": lufs, "tp": tp_max, "lra": lra}),
@@ -566,7 +557,7 @@ fn refuse_too_short(stats: &Map<String, Value>) -> ! {
             py_str(get(stats, "input_tp"))
         ),
         None,
-        json!({"input_tp": get(stats, "input_tp")}),
+        json!({"tp": fl(get(stats, "input_tp"))}),
     )
 }
 
@@ -758,17 +749,15 @@ pub fn main() {
             py_str(get(&stats, "input_tp"))
         ));
         if measure_only {
-            let measured = json!({"silent": false, "too_short": true, "input_i": null,
-                                  "input_tp": get(&stats, "input_tp")});
-            print_measured(measured, more);
+            print_measured(Value::Object(numbers(&stats)), more);
             return;
         }
         refuse_too_short(&stats);
     }
     if silent(&stats) {
-        info("audio is silent (integrated loudness -inf); nothing to normalise");
+        info("audio is silent; nothing to normalise");
         if measure_only {
-            print_measured(json!({"silent": true, "input_i": "-inf"}), more);
+            print_measured(Value::Object(numbers(&stats)), more);
             return;
         }
         die(
@@ -784,7 +773,7 @@ pub fn main() {
         ));
     }
     if measure_only {
-        print_measured(pick(&stats, &STAT_KEYS), more);
+        print_measured(Value::Object(numbers(&stats)), more);
         return;
     }
     let doc = normalize(&args, &meta, &stats, lufs, tp, &target);

@@ -14,7 +14,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
-const VERSION: i64 = 1;
+/// The form of a plan. 4.x wrote 1, and its commands were made by other rules.
+pub const VERSION: i64 = 2;
 
 #[derive(Default)]
 struct Plan {
@@ -260,7 +261,7 @@ pub fn write(output: Option<&str>, extra: &[(String, Value)]) -> Option<String> 
     let of_result = |key: &str| extra.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut doc = json!({
-        "plan_version": VERSION, "created": utc_now(), "tool": tool, "argv": argv,
+        "plan_version": VERSION, "made_by": crate::VERSION, "created": utc_now(), "tool": tool, "argv": argv,
         "cwd": cwd.to_string_lossy(), "inputs": prints, "unbound_inputs": unbound(&commands),
         "commands": lines, "output": output.map(abspath), "verify": verify,
         "notes": of_result("notes").filter(|n| n.is_array()).unwrap_or_else(|| json!([])),

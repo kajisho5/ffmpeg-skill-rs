@@ -59,7 +59,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--min-scene"],
             "min_scene",
-            Ty::Float,
+            Ty::Seconds,
             "ignore cuts closer than this in seconds (default 1)",
             Val::Float(1.0),
         ),
@@ -74,14 +74,14 @@ fn options() -> Vec<Opt> {
         opt(
             &["--target"],
             "target",
-            Ty::Float,
+            Ty::Seconds,
             "with --highlights: total seconds the picks should add up to (trims long scenes)",
             Val::None,
         ),
         opt(
             &["--max-scene"],
             "max_scene",
-            Ty::Float,
+            Ty::Seconds,
             "cap a highlight range at this many seconds (default 15)",
             Val::Float(15.0),
         ),
@@ -96,7 +96,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--beat-step"],
             "beat_step",
-            Ty::Float,
+            Ty::Seconds,
             "envelope resolution in seconds for the onset pass with --beats (default 0.01)",
             Val::Float(0.01),
         ),
@@ -639,22 +639,14 @@ pub fn main() {
             let (lo, hi) = (lo.min(env.len()), hi.min(env.len()));
             if lo < hi { &env[lo..hi] } else { &[] }
         };
-        let energy = if seg.is_empty() {
-            0.0
-        } else {
-            seg.iter().fold(0.0, |x, y| x + y) / seg.len() as f64
-        };
-        let peak = seg
-            .iter()
-            .copied()
-            .fold(None, |m: Option<f64>, x| {
-                Some(m.map_or(x, |m| if x > m { x } else { m }))
-            })
-            .unwrap_or(0.0);
+        // null where there is no sound at all, which is not the same as silence
+        let heard = !seg.is_empty();
+        let energy = heard.then(|| seg.iter().sum::<f64>() / seg.len() as f64);
+        let peak = seg.iter().copied().reduce(|m, x| if x > m { x } else { m });
         scenes.push(
             json!({"index": scenes.len(), "start": round_to(s, 3), "end": round_to(e, 3),
-                           "duration": round_to(e - s, 3), "audio_rms": round_to(energy, 4),
-                           "audio_peak": round_to(peak, 4)}),
+                           "duration": round_to(e - s, 3), "audio_rms": energy.map(|e| round_to(e, 4)),
+                           "audio_peak": peak.map(|p| round_to(p, 4))}),
         );
     }
     let mut peaks: Vec<(f64, f64)> = vec![];
@@ -829,7 +821,7 @@ pub fn main() {
             if rank_by == "duration" {
                 sc["duration"].as_f64().unwrap()
             } else {
-                sc["audio_rms"].as_f64().unwrap()
+                sc["audio_rms"].as_f64().unwrap_or(0.0)
             }
         };
         ranked.sort_by(|x, y| {

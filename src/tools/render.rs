@@ -19,7 +19,8 @@
 use crate::analysis::{display_size, guard_sidecar, write_sidecar};
 use crate::args::{Opt, Parsed, Ty, Val, apply_common, choice, common, opt, parse_optional_input};
 use crate::brand::{load_brand, type_name};
-use crate::decision::{X264_PRESETS, parse_time, truthy};
+use crate::clock::read_time;
+use crate::decision::{X264_PRESETS, truthy};
 use crate::emit::{emit as emit_document, emit_none};
 use crate::fitting::{aspect_ratio, frame_size, json_repr};
 use crate::os::{SEP, getcwd as cwd};
@@ -28,8 +29,9 @@ use crate::platforms::{frame_and_safe, resolve};
 use crate::probe::{Role, probe};
 use crate::project::{
     Fill, check_snap_to, expand_templates, float_of, frame_from_preset, has_frame, input_files,
-    is_platform_preset, load_template, preset, reaches, rebase, repr60, starter, template_dest,
-    template_ext, template_limits, template_names, template_project, under, validate,
+    is_platform_preset, load_template, preset, reaches, rebase, repr60, settled, starter,
+    template_dest, template_ext, template_limits, template_names, template_project, under,
+    validate,
 };
 use crate::projectdiff::compare_plan;
 use crate::py::{
@@ -46,7 +48,7 @@ use crate::stage::{
     guidance_warns, option_args, py_text, run_check, stderr_records,
 };
 use crate::stagecache::{AUDIT_LOG, Cache, STAGE_ORDER, audit, owned_identity};
-use crate::state::{DieOpts, die, die_with, info, record_skip, refuse, st, warn};
+use crate::state::{DieOpts, die, die_with, info, record_skip, refuse, st};
 use crate::timeline;
 use crate::{compact, round_to};
 use serde_json::{Map, Value, json};
@@ -186,7 +188,7 @@ fn timecode_verdict(doc: &Value) -> &'static str {
     let has = |k: &str| {
         doc["source_carry"][k]
             .as_array()
-            .is_some_and(|l| l.iter().any(|x| x == "timecode"))
+            .is_some_and(|l| l.iter().any(|x| x == "timecode" || x["item"] == "timecode"))
     };
     if has("dropped") {
         "dropped"
@@ -674,22 +676,11 @@ fn export_options(ex: &Value, output: &str, loudness_stage: bool) -> Vec<String>
     }
     argv.extend(flags(ex, &[("crf", "--crf")]));
     let platform = is_platform_preset(&name);
-    let normalize = match &ex["normalize"] {
-        Value::Null if platform && !loudness_stage => {
-            warn(
-                &format!(
-                    "export: --normalize on by default for the {name} preset (set \"normalize\": false to skip)"
-                ),
-                "normalize_on_by_default",
-                vec![("preset", json!(name))],
-            );
-            true
-        }
+    let levels = match &ex["normalize"] {
+        Value::Null => !loudness_stage,
         v => truthy(v),
     };
-    if normalize {
-        argv.push("--normalize".into());
-    } else if platform {
+    if platform && !levels {
         argv.push("--no-normalize".into());
     }
     argv
@@ -848,7 +839,7 @@ fn fuse_blocker(proj: &Value, a: &Parsed, src: &str, preset_name: &str) -> Optio
         ("source_hdr", truthy(&v["bt2020_or_hdr"])),
         (
             "source_subtitle_or_data_streams",
-            truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"]),
+            crate::probe::other_streams(&meta),
         ),
         (
             "source_several_audio_tracks",
@@ -1262,7 +1253,7 @@ fn planned_clip_length(clip: &Value, src: &str, index: usize) -> f64 {
         length = meta["duration"].as_f64().filter(|d| *d != 0.0);
         fps = meta["video"]["fps"].as_f64().filter(|d| *d != 0.0);
     }
-    let time = |v: &Value| parse_time(&py_text(v), fps).ok();
+    let time = |v: &Value| read_time(&py_text(v), fps).ok();
     let bounds = (|| {
         let start = match &clip["in"] {
             Value::Null => 0.0,
@@ -1902,6 +1893,8 @@ pub fn main() {
     }
     let (proj, base) = load_project(&a);
     validate(&proj, timeline_to.is_some(), stop);
+    let written = proj.clone();
+    let proj = settled(&proj);
     if let Some(path) = write_project {
         let at = dirname(&realpath(&a.input));
         let mut inputs = vec![a.input.clone()];
@@ -1914,7 +1907,7 @@ pub fn main() {
         inputs.extend(input_files(&proj, &|p| under(&at, p)));
         guard_side(&path, &inputs, &[]);
         if !st().dry_run {
-            write_sidecar(&path, &(crate::pretty(&proj) + "\n"));
+            write_sidecar(&path, &(crate::pretty(&written) + "\n"));
         }
         info(&format!(
             "wrote {path}; edit it and run: ffmpeg-skill render {path}"
@@ -2228,11 +2221,7 @@ fn render(
     } else {
         vec![]
     };
-    let dest = if truthy(&proj["template"]) && truthy(&proj["check"]["platform"]) {
-        py_text(&proj["check"]["platform"])
-    } else {
-        String::new()
-    };
+    let dest = proj["platform"].as_str().unwrap_or("").to_string();
     let platform_args: Vec<String> = if has_frame(&dest) {
         vec!["--platform".into(), dest]
     } else {

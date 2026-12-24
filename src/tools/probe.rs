@@ -30,7 +30,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--keyframe-window"],
             "keyframe_window",
-            Ty::Float,
+            Ty::Seconds,
             "--keyframes-near: seconds either side of each time to read (default 5)",
             Val::Float(5.0),
         ),
@@ -39,7 +39,7 @@ fn options() -> Vec<Opt> {
     o
 }
 
-/// probe.py's probe(): the shared probe, a pending input's stub published as "not measured".
+/// One file, a pending input's stand-in said as what it is: nothing measured.
 fn probe(path: &str) -> Value {
     let mut r = crate::probe::probe(path, crate::probe::Role::Input);
     crate::probe::advise_if_interlaced(path, &r);
@@ -49,13 +49,26 @@ fn probe(path: &str) -> Value {
             "size_bytes",
             "video",
             "audio",
+            "audio_streams",
             "subtitle_streams",
-            "data_streams",
         ] {
             r[key] = Value::Null;
         }
     }
     r
+}
+
+/// A document of several files, or of one: its own keys beside `status`.
+fn completed(mut results: Vec<Value>) -> Value {
+    let mut doc = json!({"status": "completed"});
+    if results.len() != 1 {
+        doc["files"] = Value::Array(results);
+        return doc;
+    }
+    for (k, v) in results.remove(0).as_object().into_iter().flatten() {
+        doc[k] = v.clone();
+    }
+    doc
 }
 
 fn compact_line(r: &Value) -> String {
@@ -87,12 +100,15 @@ fn compact_line(r: &Value) -> String {
     if v.is_object() {
         line += &format!(
             " | {}x{} @ {}fps {} {}",
-            s(&v["width"]),
-            s(&v["height"]),
+            s(&v["display_width"]),
+            s(&v["display_height"]),
             s(&v["fps"]),
             s(&v["codec"]),
             s(&v["pix_fmt"])
         );
+        if v["display_width"] != v["width"] {
+            line += &format!(" (stored {}x{})", s(&v["width"]), s(&v["height"]));
+        }
         if v["variable_frame_rate_suspected"] == true {
             line += " (VFR?)";
         }
@@ -245,9 +261,7 @@ pub fn main() {
         print_field(&results, &field);
     } else if a.flag("compact") {
         results.iter().for_each(|r| println!("{}", compact_line(r)));
-    } else if results.len() == 1 {
-        println!("{}", pretty(&results[0]));
     } else {
-        println!("{}", pretty(&Value::Array(results)));
+        println!("{}", pretty(&completed(results)));
     }
 }

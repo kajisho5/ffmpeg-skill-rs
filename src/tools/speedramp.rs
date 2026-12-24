@@ -50,6 +50,7 @@ fn parse_segment(raw: &str) -> (f64, f64, f64) {
     let Some((start_s, end_s)) = span.rsplit_once('-') else {
         bad()
     };
+    let factor_s = factor_s.trim_end_matches(['x', 'X']);
     let Some(factor) = crate::state::parse_py_float(factor_s) else {
         bad()
     };
@@ -86,6 +87,7 @@ pub fn main() {
     let preset = a.str("preset").unwrap();
     let raw_segments = a.list("segments");
     let speed = a.str("speed");
+    let speed = speed.map(|s| s.trim_end_matches(['x', 'X']).to_string());
     let start_arg = a.str("start").filter(|s| !s.is_empty());
     let end_arg = a.str("end").filter(|s| !s.is_empty());
 
@@ -302,12 +304,11 @@ pub fn main() {
         py_str(&v["width"]),
         py_str(&v["height"])
     ));
-    let nz = |k: &str| truthy(&meta[k]);
     emit(
         &output,
         vec![(
             "dropped_non_av_streams".into(),
-            json!(nz("subtitle_streams") || nz("data_streams")),
+            json!(crate::probe::other_streams(&meta)),
         )],
     );
 }

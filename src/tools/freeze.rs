@@ -29,7 +29,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--duration", "--hold"],
             "hold",
-            Ty::Float,
+            Ty::Seconds,
             "the duration of the freeze: how long it lasts, in seconds",
             Val::None,
         ),
@@ -216,7 +216,7 @@ pub fn main() {
         );
         cmd.push(output.clone());
         run_ffmpeg(cmd, true);
-        truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"])
+        crate::probe::other_streams(&meta)
     } else {
         run_keeping_subtitles(cmd, &output)
     };

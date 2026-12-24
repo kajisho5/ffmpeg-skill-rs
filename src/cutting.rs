@@ -1487,7 +1487,7 @@ pub fn join_from_source(
     tmp: &str,
     low: Option<i64>,
 ) {
-    if truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"]) {
+    if crate::probe::other_streams(&meta) {
         g().dropped.push(dst.to_string());
     }
     let has_v = truthy(&meta["video"]) && !is_audio_output(dst);

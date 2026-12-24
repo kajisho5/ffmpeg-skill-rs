@@ -511,7 +511,7 @@ pub fn main() {
             ("audio".into(), json!(audio)),
             (
                 "dropped_non_av_streams".into(),
-                json!(truthy(&meta_a["subtitle_streams"]) || truthy(&meta_a["data_streams"])),
+                json!(crate::probe::other_streams(&meta_a)),
             ),
         ],
     );

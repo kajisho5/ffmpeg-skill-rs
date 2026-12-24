@@ -4,14 +4,14 @@
 //! and two picture passes). Every template of render asks for these rows.
 
 use crate::analysis::{run_analysis, sound_clock};
+use crate::checkrows::Rows;
 use crate::decision::truthy;
 use crate::py::g;
+use crate::round_to;
 use crate::runner::{classify_ffmpeg_failure, require_tool, run_quiet};
 use crate::state::{DieOpts, die_with, warn};
 use serde_json::{Value, json};
 
-/// row(name, status, value, expected, fix, reason)
-pub type Row<'a> = dyn FnMut(&str, &str, Value, &str, &str, &str) + 'a;
 type Spans = Vec<(f64, f64)>;
 
 const FLAT_STD: f64 = 4.0;
@@ -268,11 +268,11 @@ fn more(n: usize) -> &'static str {
     if n > 5 { " ..." } else { "" }
 }
 
-fn frame_timing(path: &str, v: &Value, origin: f64, row: &mut Row) {
+fn frame_timing(path: &str, v: &Value, origin: f64, row: &mut Rows) {
     let pts = presentation_times(path, v["start_time"].as_f64().unwrap_or(0.0));
     let want = "one frame every usual step (the median), no gap and no repeated time";
     if pts.len() == 1 {
-        return row(
+        return row.add(
             "frame timing",
             "PASS",
             json!("1 frame: no step to compare"),
@@ -286,7 +286,7 @@ fn frame_timing(path: &str, v: &Value, origin: f64, row: &mut Row) {
     sizes.sort_by(f64::total_cmp);
     let usual = sizes.get(sizes.len() / 2).copied().unwrap_or(0.0);
     if usual <= 1e-6 {
-        return row(
+        return row.add(
             "frame timing",
             "WARN",
             json!("could not measure"),
@@ -340,7 +340,7 @@ fn frame_timing(path: &str, v: &Value, origin: f64, row: &mut Row) {
         pts.len(),
         usual * 1000.0
     ));
-    row(
+    row.add(
         "frame timing",
         if repeated > 0 {
             "FAIL"
@@ -358,10 +358,11 @@ fn frame_timing(path: &str, v: &Value, origin: f64, row: &mut Row) {
         },
         "two frames at one time play as one, and in a gap the player holds the last frame",
     );
+    row.measured(odd.len(), json!({"max": 0}), "gaps");
 }
 
 /// The --content rows of `path`, `dur` its length (0 when it states none).
-pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
+pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Rows) {
     let v = &meta["video"];
     let (has_v, has_a) = (truthy(v), truthy(&meta["audio"]));
     if !has_v && !has_a {
@@ -403,7 +404,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
     if end == 0.0 {
         for (name, there) in [("black", has_v), ("frozen", has_v), ("silence", has_a)] {
             if there {
-                row(
+                row.add(
                     name,
                     "WARN",
                     json!("could not measure"),
@@ -426,7 +427,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
     };
     if has_v && end != 0.0 {
         let share = total(&black) / end;
-        row(
+        row.add(
             "black",
             grade(share, 0.10, 0.95),
             json!(format!("{:.0}% black{}", share * 100.0, at(&black, origin))),
@@ -434,13 +435,14 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             "ffmpeg-skill look --at a time in the black spans listed; trim them with ffmpeg-skill cut or re-export from the master",
             "an all-black or mostly black picture is usually a failed render or a missing clip",
         );
+        row.measured(round_to(share, 4), json!({"max": 0.10}), "share");
         let longest = frozen
             .iter()
             .map(|(s, e)| e - s)
             .fold(None, |m: Option<f64>, x| Some(m.map_or(x, |m| m.max(x))))
             .unwrap_or(0.0);
         let limit = (0.30 * end).max(3.0);
-        row(
+        row.add(
             "frozen",
             grade(longest, limit, 0.95 * end),
             json!(format!("longest {longest:.1}s{}", at(&frozen, origin))),
@@ -448,11 +450,16 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             "ffmpeg-skill look --at a time in the frozen spans listed: a still title card is fine, a stuck decode is not",
             "a picture that never changes is usually a stuck frame, not the edit",
         );
+        row.measured(
+            round_to(longest, 3),
+            json!({"max": round_to(limit, 3)}),
+            "s",
+        );
     }
     if has_v {
         let want = format!("spread >= {} (not one flat colour)", g(FLAT_STD));
         match first_frame(path) {
-            None => row(
+            None => row.add(
                 "first frame",
                 "WARN",
                 json!("could not measure"),
@@ -462,7 +469,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             ),
             Some((mean, spread)) => {
                 let flat = spread < FLAT_STD;
-                row(
+                row.add(
                     "first frame",
                     if flat { "WARN" } else { "PASS" },
                     json!(format!("luma {mean:.0}, spread {spread:.1}")),
@@ -474,11 +481,12 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                     },
                     "a feed shows the first frame before anything plays, and a flat one reads as a broken upload",
                 );
+                row.measured(round_to(spread, 2), json!({"min": FLAT_STD}), "levels");
             }
         }
         let want = "no single frame unlike both its neighbours";
         match flashes(path) {
-            None => row(
+            None => row.add(
                 "flashes",
                 "WARN",
                 json!("could not measure"),
@@ -497,7 +505,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                         .collect();
                     value.push_str(&format!(": {}{}", shown.join(", "), more(f.len())));
                 }
-                row(
+                row.add(
                     "flashes",
                     if f.is_empty() { "PASS" } else { "WARN" },
                     json!(value),
@@ -509,13 +517,14 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                     },
                     "one frame that matches neither neighbour is usually a frame left over at a cut, or a decode glitch",
                 );
+                row.measured(f.len(), json!({"max": 0}), "frames");
             }
         }
         frame_timing(path, v, origin, row);
     }
     if has_a && end != 0.0 {
         let share = total(&silence) / end;
-        row(
+        row.add(
             "silence",
             grade(share, 0.50, 0.95),
             json!(format!(
@@ -527,6 +536,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             "ffmpeg-skill silence to cut the gaps, or ffmpeg-skill audio --replace when the track is empty",
             "most of the running time has no audible sound",
         );
+        row.measured(round_to(share, 4), json!({"max": 0.50}), "share");
     }
     if has_a {
         let mut value = gaps.len().to_string();
@@ -538,7 +548,7 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
                 .collect();
             value.push_str(&format!(": {}{}", shown.join(", "), more(gaps.len())));
         }
-        row(
+        row.add(
             "dropouts",
             if gaps.is_empty() { "PASS" } else { "WARN" },
             json!(value),
@@ -550,5 +560,6 @@ pub fn rows(path: &str, meta: &Value, dur: f64, row: &mut Row) {
             },
             "a short stretch of digital silence in the middle of the sound is usually lost audio at a join or a glitched decode",
         );
+        row.measured(gaps.len(), json!({"max": 0}), "gaps");
     }
 }

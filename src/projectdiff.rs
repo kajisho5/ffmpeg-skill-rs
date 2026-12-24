@@ -3,10 +3,13 @@
 //! --expect-removed; an edit no span states is refused before the first stage. Ported from
 //! render.py's derive_scope() and compare_plan().
 
+use crate::clock::read_time;
 use crate::cuetimes::{cue_time, cue_times_match};
-use crate::decision::{parse_time, truthy};
+use crate::decision::truthy;
 use crate::probe::{Role, probe};
-use crate::project::{brand_asset_files, float_of, is_platform_preset, rebase, under, validate};
+use crate::project::{
+    brand_asset_files, float_of, is_platform_preset, rebase, settled, under, validate,
+};
 use crate::pyjson::read_json;
 use crate::round_to;
 use crate::runner::{absent_word, abspath, dirname, realpath};
@@ -45,9 +48,9 @@ fn differs(a: &Value, b: &Value) -> bool {
     fp(a) != fp(b)
 }
 
-/// parse_time(str(value)), or None for a ValueError.
+/// A project's time in seconds.
 fn secs(v: &Value) -> Option<f64> {
-    parse_time(&py_text(v), None).ok()
+    read_time(&py_text(v), None).ok()
 }
 
 fn r6(x: f64) -> f64 {
@@ -307,11 +310,9 @@ fn derive(old: &Value, new: &Value, end: f64) -> Scope {
             continue;
         }
         let sides: &[&str] = match key {
-            "brand" | "template" => &["picture"],
+            "brand" | "platform" => &["picture"],
             "audio" | "loudness" => &["sound"],
             "export" => &["picture", "sound"],
-            // a template's captions and layers are placed for its check.platform
-            "check" if truthy(&old["template"]) || truthy(&new["template"]) => &["picture"],
             _ => continue,
         };
         s.whole(key, sides, end);
@@ -409,7 +410,7 @@ pub fn compare_plan(path: &str, new: &Value) -> Value {
     }
     validate(&old, false, None);
     let base = dirname(&realpath(path));
-    let old = rebase(&old, &base);
+    let old = rebase(&settled(&old), &base);
     let reference = if truthy(&old["output"]) {
         py_text(&old["output"])
     } else {

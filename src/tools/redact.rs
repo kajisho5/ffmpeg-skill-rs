@@ -7,14 +7,16 @@
 //! tests/compare.py runs both on the same inputs and compares the results.
 
 use crate::analysis::{display_size, square_pixels, square_pixels_note};
-use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread};
+use crate::args::{
+    Opt, Ty, Val, apply_common, choice, common, opt, parse, refuse_unread, replaced,
+};
 use crate::decision::{
     X264_PRESETS, aac_args, boxblur_chroma_radius, cfr_args, cfr_at_input, default_output,
     fmt_secs, overlay_format, truthy, video_args, with_cfr,
 };
 use crate::emit::{emit, result_video};
 use crate::probe::{Role, probe};
-use crate::py::{py_str, repr};
+use crate::py::py_str;
 use crate::runner::{ffmpeg_base, run_keeping_subtitles};
 use crate::state::{die, info, note};
 use serde_json::json;
@@ -88,39 +90,33 @@ fn options() -> Vec<Opt> {
     o
 }
 
-/// re.fullmatch(r"\d+([:,x]\d+){3}", s): the four numbers, each as (value, the text Python's int
-/// prints). Python's int has no bound; a number past 30 digits is held at 10^30 here, which every
-/// comparison below (with a frame's size) reads the same, and printed as written.
-fn rect_numbers(s: &str) -> Option<Vec<(i128, String)>> {
+/// The four numbers of 4.x's `--rect`, as they were written.
+fn rect_numbers(s: &str) -> Option<Vec<String>> {
     let parts: Vec<&str> = s.split([':', ',', 'x']).collect();
-    if parts.len() != 4
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()))
-    {
-        return None;
-    }
-    Some(
-        parts
-            .iter()
-            .map(|p| {
-                let digits = p.trim_start_matches('0');
-                let text = if digits.is_empty() { "0" } else { digits };
-                let v = if text.len() > 30 {
-                    // the parity is the last digit's; 10^30 is even, so keep it
-                    10i128.pow(30) + i128::from(text.ends_with(['1', '3', '5', '7', '9']))
-                } else {
-                    text.parse().unwrap()
-                };
-                (v, text.to_string())
-            })
-            .collect(),
-    )
+    let number = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    (parts.len() == 4 && parts.iter().all(number))
+        .then(|| parts.iter().map(|p| p.to_string()).collect())
 }
 
 pub fn main() {
     let opts = options();
     let mut a = parse(TOOL, &opts);
+    if let Some(rect) = a.str("rect") {
+        let named = ["x", "y", "width", "height"];
+        let own = named.iter().any(|d| a.given.contains(d));
+        let words = rect_numbers(&rect).filter(|_| !own).map(|numbers| {
+            let options = named.iter().map(|d| format!("--{d}"));
+            let both = options.zip(numbers).flat_map(|(o, n)| [o, n]);
+            both.collect::<Vec<String>>()
+        });
+        replaced(
+            TOOL,
+            &opts,
+            "--rect",
+            "four numbers do not say which is which: give --x --y --width --height (4.x read X:Y:W:H here, and W:H:X:Y in crop and fit)",
+            words.as_deref(),
+        );
+    }
     a.vals.insert("crf", Val::Int(18));
     apply_common(TOOL, &opts, &mut a);
     let crf = a.int("crf").unwrap_or(18) as i64;
@@ -137,36 +133,10 @@ pub fn main() {
     );
 
     let num = |d: &str| a.int(d).map(|v| (v, v.to_string()));
-    let (mut x, mut y, mut w, mut h) = (num("x"), num("y"), num("width"), num("height"));
-    if let Some(rect) = a.str("rect") {
-        let given: Vec<&str> = [("--x", &x), ("--y", &y), ("--width", &w), ("--height", &h)]
-            .iter()
-            .filter(|(_, v)| v.is_some())
-            .map(|(k, _)| *k)
-            .collect();
-        if let Some(first) = given.first() {
-            die(format!(
-                "--rect and {first} both give the rectangle; pass one form"
-            ));
-        }
-        let Some(nums) = rect_numbers(&rect) else {
-            die(format!(
-                "give the rectangle as --rect X:Y:W:H (four whole numbers), got {}",
-                repr(&rect)
-            ))
-        };
-        let mut it = nums.into_iter().map(Some);
-        (x, y, w, h) = (
-            it.next().unwrap(),
-            it.next().unwrap(),
-            it.next().unwrap(),
-            it.next().unwrap(),
-        );
-    }
-    let (Some((x, xs)), Some((y, ys)), Some((w, ws)), Some((h, hs))) = (x, y, w, h) else {
-        die(
-            "give the rectangle as --rect X:Y:W:H (four whole numbers) or as --x --y --width --height",
-        )
+    let (Some((x, xs)), Some((y, ys)), Some((w, ws)), Some((h, hs))) =
+        (num("x"), num("y"), num("width"), num("height"))
+    else {
+        die("give the rectangle: --x --y --width --height, in pixels of the picture as it is shown")
     };
     if x < 0 || y < 0 {
         die(format!("--x/--y must be >= 0, got x={xs} y={ys}"));

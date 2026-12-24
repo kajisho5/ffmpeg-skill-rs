@@ -89,7 +89,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--duration"],
             "duration",
-            Ty::Float,
+            Ty::Seconds,
             "hook: seconds the opening card stays up (default 3)",
             Val::Float(3.0),
         ),

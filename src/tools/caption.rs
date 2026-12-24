@@ -16,6 +16,7 @@ use crate::args::{Opt, Ty, Val, apply_common, choice, common, opt, parse_opts, r
 use crate::brand::{brand_caption_style, color_hex, load_brand, text_of, unusable};
 use crate::captions::*;
 use crate::chars::{detect_script, emoji_clusters, has_emoji, script_in_text};
+use crate::clock::{fmt_smpte_time, ntsc_rate, parse_time};
 use crate::color::{drawn_chain, rgb_chain_to_bt709};
 use crate::cuetimes::{
     CueTimeErr, cue_time, cue_times_match, digit, drop_frame_clock_at, skip_ws, ws,
@@ -230,14 +231,14 @@ fn options() -> Vec<Opt> {
         opt(
             &["--auto-seconds"],
             "auto_seconds",
-            Ty::Float,
+            Ty::Seconds,
             "duration for cues without timing, > 0 (default 3)",
             Val::Float(3.0),
         ),
         opt(
             &["--gap"],
             "gap",
-            Ty::Float,
+            Ty::Seconds,
             "gap after auto-timed cues in seconds",
             Val::Float(0.0),
         ),
@@ -342,7 +343,7 @@ fn options() -> Vec<Opt> {
         opt(
             &["--min-duration"],
             "min_duration",
-            Ty::Float,
+            Ty::Seconds,
             "shortest time a cue stays on screen in seconds, never past the next cue or the end of the picture (default 1.0)",
             Val::Float(1.0),
         ),
@@ -3206,11 +3207,8 @@ pub fn main() {
                 );
             }
         }
-        let existing_subs = meta["subtitle_streams"].as_i64().unwrap_or(0) as usize;
-        let details = meta["subtitle_stream_details"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        let details = crate::probe::subtitles(&meta);
+        let existing_subs = details.len();
         let detail = |i: usize| details.get(i).cloned().unwrap_or(json!({}));
         let existing_codecs: Vec<String> = (0..existing_subs)
             .map(|i| detail(i)["codec"].as_str().unwrap_or("").to_string())
@@ -3464,7 +3462,7 @@ pub fn main() {
         }
         run_ffmpeg(cmd, true);
         let result = probe(&output, Role::Output);
-        if let Some(written) = result["subtitle_stream_details"].as_array()
+        if let Some(written) = result["subtitle_streams"].as_array()
             && written.len() == tracks.len()
         {
             for (t, d) in tracks.iter_mut().zip(written) {

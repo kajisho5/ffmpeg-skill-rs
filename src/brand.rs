@@ -50,10 +50,8 @@ fn keys(block: &str) -> Vec<&'static str> {
             "logo_opacity",
             "safe_margin",
             "caption",
-            "styles",
             "lang",
             "emoji_assets",
-            "loudness",
         ],
         "colors" => vec![
             "primary",
@@ -73,7 +71,6 @@ fn keys(block: &str) -> Vec<&'static str> {
             "outline",
             "box",
             "color",
-            "colour",
             "font",
             "emoji_assets",
         ],
@@ -81,6 +78,14 @@ fn keys(block: &str) -> Vec<&'static str> {
     k.sort();
     k
 }
+
+/// Read, and named in no list: a second name of `caption`, of `color`, and what no tool reads.
+const OLD_KEYS: [(&str, &str); 4] = [
+    ("", "styles"),
+    ("", "loudness"),
+    ("caption", "colour"),
+    ("styles.caption", "colour"),
+];
 
 /// type(value).__name__ of a JSON value.
 pub fn type_name(v: &Value) -> &'static str {
@@ -110,7 +115,7 @@ fn check_brand_keys(data: &Map<String, Value>, path: &str) {
     for (block, obj) in blocks {
         let known = keys(block);
         for key in obj.keys() {
-            if known.contains(&key.as_str()) {
+            if known.contains(&key.as_str()) || OLD_KEYS.contains(&(block, key)) {
                 continue;
             }
             let wher = if block.is_empty() {
@@ -136,6 +141,22 @@ fn check_brand_keys(data: &Map<String, Value>, path: &str) {
                     known.join(", ")
                 )),
             );
+        }
+    }
+    let caption = data.get("caption");
+    let old = [
+        (data.contains_key("styles"), "styles.caption", "caption"),
+        (
+            caption.is_some_and(|c| c.get("colour").is_some()),
+            "caption.colour",
+            "caption.color",
+        ),
+    ];
+    for (there, was, is) in old {
+        if there {
+            note(format!(
+                "brand file {path}: \"{was}\" is read as \"{is}\", its one name now"
+            ));
         }
     }
     if data.contains_key("loudness") {

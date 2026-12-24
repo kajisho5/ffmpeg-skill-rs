@@ -13,10 +13,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// The ffmpeg-skill release this port matches (the tag CI pins) and its contract version.
-pub const SKILL_VERSION: &str = "4.40.43";
-pub const CONTRACT_VERSION: &str = "2.0";
-
 /// hashlib.sha1(data).hexdigest(): a change detector, not a secret.
 pub fn sha1_hex(data: &[u8]) -> String {
     let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
@@ -305,7 +301,7 @@ impl Cache {
         let mut payload = json!({"stage": stage, "tool": format!("{script}.py"), "args": args, "inputs": hashed,
             "child": child, "codec": null, "ext": crate::py::path_suffix(dest),
             "hw": [chip, asked], "ffmpeg": self.ffmpeg,
-            "skill": SKILL_VERSION, "contract": CONTRACT_VERSION});
+            "made_by": crate::VERSION});
         if !house.is_empty() {
             payload["encode_policy"] = json!(house);
         }
@@ -481,7 +477,7 @@ impl Cache {
                 let _ = f.set_modified(t);
             }
             let size = std::fs::metadata(&art).map_or(0, |m| m.len());
-            let entry = json!({"stage": stage, "ffmpeg": self.ffmpeg, "skill": SKILL_VERSION,
+            let entry = json!({"stage": stage, "ffmpeg": self.ffmpeg, "made_by": crate::VERSION,
                 "created": created, "size": size, "seconds": crate::round_to(seconds, 2),
                 "artifact": name, "result": stage_result(doc)});
             crate::os::write_text(&side, crate::pretty(&entry)).map_err(|e| os_error(&e, &side))

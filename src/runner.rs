@@ -3178,13 +3178,9 @@ pub fn child_args() -> Vec<String> {
     a
 }
 
-/// child_limit(): the wall-clock ceiling of one sibling run, 4x the per-call --timeout plus 60 s.
+/// How long one tool started from here may go on: four FFmpeg runs of --timeout, and a minute.
 pub fn child_limit() -> Option<f64> {
-    child_limit_of(st().timeout)
-}
-
-/// child_limit(per_call)
-pub fn child_limit_of(t: f64) -> Option<f64> {
+    let t = st().timeout;
     if t == 0.0 || t.is_nan() || t > crate::state::MAX_TIMEOUT {
         return None;
     }
@@ -3414,10 +3410,7 @@ pub fn default_selection_maps(meta: &Value, dst: &str) -> Vec<String> {
         return vec![];
     }
     let mut maps = probed_maps(meta);
-    let subs = meta["subtitle_stream_details"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let subs = crate::probe::subtitles(&meta);
     let codec = subs
         .first()
         .and_then(|s| s["codec"].as_str())

@@ -177,24 +177,12 @@ fn sheet_b64(path: &str) -> (Option<String>, Why) {
 
 /// loudness(path): lufs/tp/lra rounded to 0.1, or why there is no measurement.
 fn loudness(path: &str) -> (Option<[f64; 3]>, Why) {
-    // without --json it prints the numbers themselves
-    let mut args = vec![file_arg(path), "--measure-only".into()];
+    let mut args = vec![file_arg(path), "--measure-only".into(), "--json".into()];
     args.extend(child_args());
     let (code, stdout, stderr) = run_tool("loudness", &args);
     let d = parse_doc(&stdout);
-    let num = |v: &Value| -> Option<f64> {
-        match v {
-            Value::String(s) => crate::state::parse_py_float(s),
-            Value::Number(n) => n.as_f64(),
-            _ => None,
-        }
-    };
-    let got = (|| {
-        let i = num(&d["input_i"])?;
-        let tp = num(&d["input_tp"])?;
-        let lra = num(&d["input_lra"])?;
-        Some([round_to(i, 1), round_to(tp, 1), round_to(lra, 1)])
-    })();
+    let number = |k: &str| Some(round_to(d["measured"][k].as_f64()?, 1));
+    let got = (|| Some([number("lufs")?, number("tp")?, number("lra")?]))();
     match got {
         Some(v) => (Some(v), vec![]),
         None => {
@@ -494,7 +482,7 @@ fn pack_report(pack: &str, title: Option<String>, output: Option<String>, as_jso
         .collect();
     emit_none_with(
         vec![
-            ("report".into(), json!(output)),
+            ("output".into(), json!(output)),
             ("pack".into(), json!(pack_rows)),
             ("check".into(), Value::Null),
             (
@@ -778,7 +766,7 @@ pub fn main() {
     steps.extend(verification);
     emit_none_with(
         vec![
-            ("report".into(), json!(output)),
+            ("output".into(), json!(output)),
             ("check".into(), chk.unwrap_or(Value::Null)),
             (
                 "verification".into(),

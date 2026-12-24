@@ -2,6 +2,7 @@
 //! take it, and the corrected command line.
 
 use crate::helps::{help, options, shared_naming, tools_naming};
+use crate::old::hidden;
 use crate::py::cmdline;
 use editing::near::close_matches;
 
@@ -42,10 +43,10 @@ fn mentions(text: &str, word: &str) -> bool {
         })
 }
 
-/// A number written with its unit (-30dB, 0.8s, 1080px) as the number alone.
+/// A number written with its unit (-30dB, 1080px) as the number alone, where the option did not know it.
 fn without_unit(a: &str) -> &str {
     let low = a.to_ascii_lowercase();
-    for unit in ["db", "ms", "px", "s", "%"] {
+    for unit in ["db", "px", "%"] {
         let Some(head) = low.strip_suffix(unit) else {
             continue;
         };
@@ -68,15 +69,26 @@ fn long_flag(a: &str) -> bool {
     a.starts_with("--") && a.as_bytes().get(2).is_some_and(u8::is_ascii_lowercase)
 }
 
-/// The lines added to argparse's `message` for this call; `parses` says whether the tool's parser
-/// takes a corrected line, so `try:` never offers one that fails its own usage check.
+/// The lines added to argparse's `message` for this call. `own` is every option of the running parser,
+/// and `parses` says whether it takes a corrected line, so `try:` never offers one that fails its own
+/// usage check.
 pub fn teach(
     tool: &str,
+    own: &[&str],
     argv: &[String],
     message: &str,
     parses: &dyn Fn(&[String]) -> bool,
 ) -> String {
-    let acts = options(tool);
+    // what the running parser takes and the generated list has not is 5.0's own
+    let mut known: Vec<&str> = options(tool).to_vec();
+    for name in own.iter().filter(|n| n.starts_with("--")) {
+        if !known.contains(name) {
+            known.push(name);
+        }
+    }
+    let mut acts = known.clone();
+    acts.retain(|o| !hidden(tool, o));
+    let acts = &acts[..];
     let mut tips = String::new();
     // what each mistake is corrected to; None where no single answer is left
     let mut fix: Vec<(String, Option<String>)> = vec![];
@@ -87,7 +99,7 @@ pub fn teach(
             continue;
         }
         seen.push(flag);
-        if acts.iter().any(|o| o.starts_with(flag)) {
+        if known.iter().any(|o| o.starts_with(flag)) {
             continue;
         }
         let word = if flag.len() > 5 && flag != "--from" {
@@ -118,7 +130,8 @@ pub fn teach(
             .take(2)
             .map(|o| o.to_string())
             .collect();
-        let tools = tools_naming(flag);
+        let mut tools = tools_naming(flag).to_vec();
+        tools.retain(|t| !hidden(t, flag));
         tips.push_str(&format!("\n{flag} is not an option of this tool"));
         if !near.is_empty() {
             tips.push_str(&format!("; did you mean {}?", near.join(" or ")));
@@ -171,6 +184,8 @@ pub fn teach(
         };
         let b = match fix.iter().find(|(k, _)| k == name) {
             Some((_, Some(v))) => format!("{v}{rest}"),
+            // 3dB where a time goes is another thing meant, not the number 3
+            _ if message.contains(" is not a time") => a.to_string(),
             _ => without_unit(a).to_string(),
         };
         changed |= b != *a;

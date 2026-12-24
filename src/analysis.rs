@@ -770,6 +770,23 @@ pub fn loudnorm_json(stderr: &str) -> Option<Value> {
     None
 }
 
+/// The integrated loudness and the true peak of a file's first audio track, -inf for silence; None
+/// where FFmpeg measured nothing.
+pub fn measure_loudness(path: &str) -> Option<(f64, f64)> {
+    let mut cmd = vec![require_tool("ffmpeg")];
+    cmd.extend(["-hide_banner", "-nostdin", "-i"].map(String::from));
+    cmd.push(path.to_string());
+    cmd.extend(["-map", "0:a:0", "-vn", "-af"].map(String::from));
+    cmd.push("loudnorm=I=-14:TP=-1:LRA=11:print_format=json".into());
+    cmd.extend(["-f", "null", "-"].map(String::from));
+    let found = loudnorm_json(&run_analysis(cmd, false, true).stderr)?;
+    let number = |k: &str| match &found[k] {
+        Value::String(s) => crate::state::parse_py_float(s),
+        v => v.as_f64(),
+    };
+    Some((number("input_i")?, number("input_tp")?))
+}
+
 /// loudness.py's measuring pass: the first audio track through loudnorm at I/TP/LRA (written as
 /// Python's str() of a float), listed in `commands` with `record`; the run and the summary it
 /// printed, if any.

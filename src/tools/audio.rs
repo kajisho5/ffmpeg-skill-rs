@@ -12,6 +12,7 @@
 use crate::analysis::{dry_run_input_pending, own_length, probe_soft, py_splitlines, sound_clock};
 use crate::args::{
     Opt, Parsed, Ty, Val, apply_common, choice, common_plain, opt, parse_opts, refuse_unread,
+    replaced,
 };
 use crate::decision::{
     KEEP_TOP_BAND, LOSSLESS_AUDIO_EXT, PAD_SOUND_FROM_ZERO, audio_codec_for, conform_filter,
@@ -159,6 +160,14 @@ fn f(names: &[&'static str], dest: &'static str, help: &'static str, d: Option<f
     )
 }
 
+/// f() for a time.
+fn secs(names: &[&'static str], dest: &'static str, help: &'static str, d: Option<f64>) -> Opt {
+    Opt {
+        ty: Ty::Seconds,
+        ..f(names, dest, help, d)
+    }
+}
+
 fn flag(names: &[&'static str], dest: &'static str) -> Opt {
     opt(names, dest, Ty::Flag, "", Val::Bool(false))
 }
@@ -179,11 +188,12 @@ fn options() -> Vec<Opt> {
         s(&["-o", "--output"], "output"),
         flag(&["--denoise"], "denoise"),
         f(
-            &["--denoise-strength"],
-            "denoise_strength",
-            "afftdn noise floor in dB below full scale, 20..60 (default 25; ffmpeg accepts nf -80..-20, and tn=1 then tracks the floor from this starting point)",
-            Some(25.0),
+            &["--denoise-floor"],
+            "denoise_floor",
+            "the level under which sound is noise, in dB, -60..-20 (default -25; nearer to 0 takes more away; the level is followed from there as the sound goes on)",
+            Some(-25.0),
         ),
+        f(&["--denoise-strength"], "denoise_strength", "", None),
         Opt {
             choices: Some(vec!["light", "medium", "strong"]),
             ..opt(&["--voice"], "voice", Ty::Optional("medium"), "", Val::None)
@@ -208,7 +218,7 @@ fn options() -> Vec<Opt> {
             &["main", "music", "effects"],
         ),
         s(&["--music"], "music"),
-        f(
+        secs(
             &["--music-start"],
             "music_start",
             "start the music at SECONDS on the output timeline, 0..100000 seconds; must be within the main sound (default 0)",
@@ -246,7 +256,7 @@ fn options() -> Vec<Opt> {
             Some(400.0),
         ),
         s(&["--effects"], "effects"),
-        f(
+        secs(
             &["--effects-start"],
             "effects_start",
             "start the effects at SECONDS on the output timeline, 0..100000 seconds; must be within the main sound (default 0)",
@@ -271,14 +281,14 @@ fn options() -> Vec<Opt> {
             None,
         ),
         flag(&["--music-loop"], "music_loop"),
-        f(&["--fade-in"], "fade_in", "seconds", Some(0.0)),
-        f(
+        secs(&["--fade-in"], "fade_in", "seconds", Some(0.0)),
+        secs(
             &["--fade-out"],
             "fade_out",
             "seconds; fades the whole final mix (voice included)",
             Some(0.0),
         ),
-        f(
+        secs(
             &["--music-fade-out"],
             "music_fade_out",
             "seconds; fades only the music bed at the end, voice untouched",
@@ -531,8 +541,13 @@ impl A<'_> {
     }
 }
 
-/// voice_chain(level, denoise_strength)
-fn voice_chain(level: &str, strength: Option<f64>) -> String {
+/// afftdn, started at this level of noise and following it.
+fn denoise_filter(floor: f64) -> String {
+    format!("afftdn=nf={}:tn=1", g(floor))
+}
+
+/// The filters of --voice at one of its levels, with --denoise's own in the place of the one it has.
+fn voice_chain(level: &str, floor: Option<f64>) -> String {
     let medium = format!(
         "highpass=f=80,deesser=i=0.4,{VOICE_DENOISE},acompressor=threshold=-18dB:ratio=3:attack=5:release=80:makeup=2"
     );
@@ -544,8 +559,8 @@ fn voice_chain(level: &str, strength: Option<f64>) -> String {
         ),
         _ => medium,
     };
-    let Some(s) = strength else { return chain };
-    let stage = format!("afftdn=nf=-{}:tn=1", g(s));
+    let Some(floor) = floor else { return chain };
+    let stage = denoise_filter(floor);
     if chain.contains(VOICE_DENOISE) {
         return chain.replace(VOICE_DENOISE, &stage);
     }
@@ -1807,6 +1822,18 @@ pub fn main() {
     let opts = options();
     let mut p = parse_opts(TOOL, &opts, true, &[]);
     crate::args::one_of(TOOL, &opts, &p, &["stereo", "mono"], false);
+    if let Some(n) = p.float("denoise_strength") {
+        let floor = (20.0..=60.0)
+            .contains(&n)
+            .then(|| ["--denoise-floor".to_string(), g(-n)]);
+        replaced(
+            TOOL,
+            &opts,
+            "--denoise-strength",
+            "a higher number took less away; --denoise-floor says the level under which sound is noise, in dB, -60..-20",
+            floor.as_ref().map(|w| &w[..]),
+        );
+    }
     apply_common(TOOL, &opts, &mut p);
     let a = A {
         p: &p,
@@ -1856,7 +1883,7 @@ pub fn main() {
     for d in ["effects_start", "effects_volume"] {
         reads.push((d, a.truthy("effects"), "with --effects FILE".into()));
     }
-    reads.push(("denoise_strength", a.b("denoise"), "with --denoise".into()));
+    reads.push(("denoise_floor", a.b("denoise"), "with --denoise".into()));
     let env_given = a.truthy("gain_envelope") || a.truthy("gain_point");
     for d in ["gain_interpolation", "gain_envelope_target"] {
         reads.push((
@@ -2253,9 +2280,9 @@ pub fn main() {
     let mut post_limit: Vec<String> = vec![];
     let voice = a.s("voice");
     let denoise = a.b("denoise");
-    let strength = a.f0("denoise_strength");
+    let floor = a.f0("denoise_floor");
     if let Some(v) = &voice {
-        let mut chain = voice_chain(v, if denoise { Some(strength) } else { None });
+        let mut chain = voice_chain(v, denoise.then_some(floor));
         let tail = format!(",{VOICE_LIMITER}");
         if limit_after_mix && chain.ends_with(&tail) {
             chain.truncate(chain.len() - tail.len());
@@ -2263,7 +2290,7 @@ pub fn main() {
         }
         fx.push(chain);
     } else if denoise {
-        fx.push(format!("afftdn=nf=-{}:tn=1", g(strength)));
+        fx.push(denoise_filter(floor));
     }
     let mut eq_bands: Vec<Map<String, Value>> = vec![];
     let mut eq_curve: Option<Value> = None;
@@ -2682,8 +2709,7 @@ pub fn main() {
     if !keep_video {
         cmd.push("-shortest".into());
     }
-    let side_streams =
-        has_video && (truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"]));
+    let side_streams = has_video && (crate::probe::other_streams(&meta));
     let write = |cmd: &Vec<String>| -> bool {
         if keep_video {
             return run_keeping_subtitles(cmd.clone(), &output);

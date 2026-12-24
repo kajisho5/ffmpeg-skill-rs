@@ -168,12 +168,24 @@ pub fn execute(plan: &Value, path: &str) -> ! {
         digest: std::fs::read(path).ok().map(|b| sha256_hex(&b)),
     };
     let version = &plan["plan_version"];
-    if version.as_f64() != Some(1.0) && version != &json!(true) {
+    let now = crate::planfile::VERSION;
+    if version.as_f64() != Some(now as f64) {
+        let old = version.as_f64() == Some(1.0) || version == &json!(true);
+        let mut again = vec!["ffmpeg-skill".to_string(), py_text(&plan["tool"])];
+        let words = plan["argv"].as_array().into_iter().flatten();
+        again.extend(words.map(py_text));
+        again.extend(["--plan".into(), path.to_string()]);
+        let again = format!("make it again: {}", crate::py::cmdline(&again));
         ctx.reject(
             "plan_version_unsupported",
-            format!("{path}: plan_version {} is not 1", json_repr(version)),
-            None,
-            json!({"plan_version": version, "supported": [1]}),
+            match old {
+                true => format!(
+                    "{path} was made by ffmpeg-skill 4.x, which did some things another way; make a new plan"
+                ),
+                false => format!("{path}: plan_version {} is not {now}", json_repr(version)),
+            },
+            (old && plan["tool"].is_string()).then_some(again.as_str()),
+            json!({"plan_version": version, "supported": [now]}),
         );
     }
     for (field, shape) in [

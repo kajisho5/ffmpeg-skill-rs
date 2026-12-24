@@ -6,9 +6,10 @@
 
 use crate::analysis::display_size;
 use crate::brand::{number_of, type_name};
+use crate::clock::{TimeErr, read_time};
 use crate::decision::{
-    Frac, TimeError, drop_frame, exact_rate_opt, frac_of_f64, frame_window, limit_denominator,
-    parse_time, start_tc_frames, stream_starts, tc_label, tc_text, truthy,
+    Frac, drop_frame, exact_rate_opt, frac_of_f64, frame_window, limit_denominator,
+    start_tc_frames, stream_starts, tc_label, tc_text, truthy,
 };
 use crate::fitting::{aspect_ratio, frame_size, g_prec, json_repr};
 use crate::platforms::{frame_and_safe, resolve};
@@ -220,11 +221,11 @@ fn number(value: &Value, what: &str, low: Option<f64>, inclusive: bool) -> Res<f
 }
 
 fn seconds(value: &Value, what: &str, fps: Option<f64>) -> Res<f64> {
-    match parse_time(&py_text(value), fps) {
+    match read_time(&py_text(value), fps) {
         Ok(s) if s.is_finite() => Ok(s),
         Ok(_) => Err(format!("{what}: {} is not a time", json_repr(value))),
-        Err(TimeError::MissingFps(m)) => Err(format!("{what}: {m}")),
-        Err(TimeError::Bad(m)) => Err(format!(
+        Err(TimeErr::MissingFps(m)) => Err(format!("{what}: {m}")),
+        Err(TimeErr::Bad(m) | TimeErr::Field(m)) => Err(format!(
             "{what}: {m} (use seconds, mm:ss, hh:mm:ss.ms, or hh:mm:ss:ff at the source's fps or with an explicit @fps suffix)"
         )),
     }
@@ -702,14 +703,7 @@ pub fn build<'a>(
         probes,
         rel,
         brand,
-        template_platform: if truthy(&proj["template"])
-            && proj["check"].is_object()
-            && truthy(&proj["check"]["platform"])
-        {
-            py_text(&proj["check"]["platform"])
-        } else {
-            String::new()
-        },
+        template_platform: proj["platform"].as_str().unwrap_or("").to_string(),
     })
 }
 

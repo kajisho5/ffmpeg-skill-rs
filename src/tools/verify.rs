@@ -41,14 +41,14 @@ fn options() -> Vec<Opt> {
         opt(
             &["--duration", "--seconds"],
             "seconds",
-            Ty::Float,
+            Ty::Seconds,
             "length of the test cut taken from each file (default 6)",
             Val::Float(6.0),
         ),
         opt(
             &["--timeout"],
             "timeout",
-            Ty::Float,
+            Ty::Seconds,
             "per-step timeout in seconds (default 600; 0 = no limit, as everywhere else)",
             Val::Float(600.0),
         ),
@@ -355,7 +355,9 @@ pub fn main() {
         return crate::pacing_cut::check(&a);
     }
     if crate::planfile::asked() {
-        die("verify does not support --plan: its steps run for real (it ignores --dry-run too)");
+        die(
+            "ffmpeg-skill verify does not support --plan: its steps run for real (it ignores --dry-run too)",
+        );
     }
     let ignored_dry_run = st().dry_run;
     if ignored_dry_run {

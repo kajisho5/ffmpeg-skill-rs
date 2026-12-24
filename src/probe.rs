@@ -496,12 +496,25 @@ pub fn refuse_denied_input(path: &str) {
     }
 }
 
+/// Whether a file holds more than picture and sound: subtitles, data, attached files.
+pub fn other_streams(meta: &Value) -> bool {
+    !subtitles(meta).is_empty() || meta["stream_counts"]["data"].as_u64().unwrap_or(0) > 0
+}
+
+/// A file's subtitle streams, in its own order.
+pub fn subtitles(meta: &Value) -> Vec<Value> {
+    meta["subtitle_streams"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The dry-run stand-in for a file not written yet: every measurement 0, "not measured".
 fn dry_run_stub(path: &str) -> Value {
     json!({"file": path, "dry_run": true, "format": null, "duration": 0.0, "size_bytes": 0, "bitrate": null,
            "video": {"codec": null, "width": 0, "height": 0, "fps": 0.0, "pix_fmt": null, "hdr": false, "bt2020_or_hdr": false,
                      "color_transfer": null, "color_primaries": null, "rotation": 0, "variable_frame_rate_suspected": false, "field_order": null},
-           "audio": {"codec": null, "channels": 0, "sample_rate": 0}, "subtitle_streams": 0, "data_streams": 0})
+           "audio": {"codec": null, "channels": 0, "sample_rate": 0}, "audio_streams": [], "subtitle_streams": []})
 }
 
 /// ffprobe's -show_format -show_streams -show_chapters for a file, kept while the file is the same.
@@ -724,15 +737,17 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         "bitrate": to_int(&fmt["bit_rate"]),
         "video": null,
         "audio": null,
-        "subtitle_streams": subs.len(),
-        "data_streams": data,
-        "stream_counts": {"video": streams.iter().filter(|s| s["codec_type"] == "video" && !attached(s)).count(), "audio": audios.len()},
+        "audio_streams": audios.iter().enumerate().map(|(n, s)| json!({
+            "index": n, "codec": s["codec_name"], "channels": to_int(&s["channels"]), "channel_layout": s["channel_layout"],
+            "sample_rate": to_int(&s["sample_rate"]), "language": s["tags"]["language"], "title": s["tags"]["title"]})).collect::<Vec<_>>(),
+        "subtitle_streams": subs.iter().enumerate().map(|(n, s)| json!({
+            "index": n, "codec": s["codec_name"], "language": s["tags"]["language"], "title": s["tags"]["title"],
+            "default": s["disposition"]["default"].as_i64().unwrap_or(0) != 0})).collect::<Vec<_>>(),
+        "stream_counts": {"video": streams.iter().filter(|s| s["codec_type"] == "video" && !attached(s)).count(),
+            "audio": audios.len(), "subtitle": subs.len(), "data": data},
         "chapters": chapters,
         "tags": tags,
         "timecode": start_timecode(&streams, &fmt, video),
-        "subtitle_stream_details": subs.iter().enumerate().map(|(n, s)| json!({
-            "index": n, "codec": s["codec_name"], "language": s["tags"]["language"], "title": s["tags"]["title"],
-            "default": s["disposition"]["default"].as_i64().unwrap_or(0) != 0})).collect::<Vec<_>>(),
     });
     if let Some(v) = video {
         let r_rate = fraction(v["r_frame_rate"].as_str().unwrap_or(""));
@@ -814,20 +829,16 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         } else {
             Value::Null
         };
-        let display_aspect = match v["display_aspect_ratio"].as_str() {
-            Some(s) if !s.is_empty() => json!(s),
-            _ => aspect_string(w, h),
-        };
         out["video"] = json!({
             "codec": v["codec_name"], "profile": v["profile"], "width": w, "height": h,
-            "display_aspect": display_aspect,
+            "display_width": null, "display_height": null, "display_aspect": null,
             "sample_aspect_ratio": sar_string(v["sample_aspect_ratio"].as_str()),
             "fps": fps.map(|f| crate::round_to(f, 3)),
             "r_frame_rate": v["r_frame_rate"], "avg_frame_rate": v["avg_frame_rate"],
             "variable_frame_rate_suspected": vfr,
             "pix_fmt": v["pix_fmt"], "bit_depth": bit_depth(pix),
             "field_order": v["field_order"],
-            "hdr": hdr_signal, "hdr_signal": hdr_signal, "bt2020_or_hdr": hdr,
+            "hdr": hdr_signal, "bt2020_or_hdr": hdr,
             "hdr_format": hdr_format, "dolby_vision": dovi,
             "hdr10_static": if trc == "smpte2084" { hdr10_static(path, v) } else { Value::Null },
             "color_space": v["color_space"], "color_primaries": v["color_primaries"],
@@ -836,6 +847,20 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
             "duration": to_float(&v["duration"]), "tagged_duration": tag_seconds(&v["tags"]["DURATION"]),
             "start_time": to_float(&v["start_time"]), "bitrate": to_int(&v["bit_rate"]),
         });
+        // what a player shows: a phone held upright stores its picture lying down
+        let (dw, dh) = crate::analysis::display_size(&out["video"]);
+        if dw != 0 && dh != 0 {
+            let turned = rotation.rem_euclid(180) == 90;
+            let stated = v["display_aspect_ratio"].as_str().filter(|s| !s.is_empty());
+            let shown = &mut out["video"];
+            shown["display_width"] = json!(dw);
+            shown["display_height"] = json!(dh);
+            shown["display_aspect"] = match stated.and_then(|s| s.split_once(':')) {
+                Some((a, b)) if turned => json!(format!("{b}:{a}")),
+                Some((a, b)) => json!(format!("{a}:{b}")),
+                None => aspect_string(Some(dw), Some(dh)),
+            };
+        }
     }
     if let Some(au) = audio {
         out["audio"] = json!({
@@ -844,9 +869,6 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
             "duration": to_float(&au["duration"]), "start_time": to_float(&au["start_time"]),
             "tagged_duration": tag_seconds(&au["tags"]["DURATION"]),
         });
-        out["audio_streams"] = json!(audios.iter().enumerate().map(|(n, s)| json!({
-            "index": n, "codec": s["codec_name"], "channels": to_int(&s["channels"]), "channel_layout": s["channel_layout"],
-            "sample_rate": to_int(&s["sample_rate"]), "language": s["tags"]["language"], "title": s["tags"]["title"]})).collect::<Vec<_>>());
     }
     if matches!(fmt["format_name"].as_str(), Some("nut" | "flv" | "mpegts")) {
         // NUT and FLV state no stream length, MPEG-TS one from a PES timestamp before the sound's end
@@ -922,6 +944,7 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
     let carry = json!({
         "subtitles": subs.len(),
         "chapters": raw_chapters.len(),
+        "data": streams.iter().filter(|s| s["codec_type"] == "data" && s["codec_tag_string"] != "tmcd" && s["codec_tag_string"] != "text").count(),
         "cover_art": streams.iter().filter(|s| s["codec_type"] == "video" && attached(s)).count(),
         "attachments": streams.iter().filter(|s| s["codec_type"] == "attachment").count(),
         "video_streams": streams.iter().filter(|s| s["codec_type"] == "video" && !attached(s)).count(),

@@ -4,8 +4,10 @@
 //! differ from it, graded against what the edit declared. render --compare-project is graded by it.
 
 use crate::analysis::{display_size, run_analysis, square_pixels};
-use crate::contentcheck::{Row, frame_time, presentation_times};
-use crate::decision::{escape_filter_path, parse_time, truthy, whole_numbers};
+use crate::checkrows::Rows;
+use crate::clock::read_time;
+use crate::contentcheck::{frame_time, presentation_times};
+use crate::decision::{escape_filter_path, truthy, whole_numbers};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_float, repr};
 use crate::round_to;
@@ -62,7 +64,7 @@ fn declarations(values: &[String], flag: &str) -> Vec<Declared> {
         let times = span
             .split_once('-')
             .filter(|(a, b)| !a.is_empty() && !b.is_empty())
-            .and_then(|(a, b)| Some((parse_time(a, None).ok()?, parse_time(b, None).ok()?)));
+            .and_then(|(a, b)| Some((read_time(a, None).ok()?, read_time(b, None).ok()?)));
         let Some((start, end)) = times else {
             die(format!(
                 "{flag} takes START-END (seconds or H:MM:SS){} or none; got {}",
@@ -291,12 +293,12 @@ pub fn similarity(
     reference: &str,
     meta: &Value,
     notes: &mut Vec<String>,
-    row: &mut Row,
+    row: &mut Rows,
 ) {
     let v = &meta["video"];
     let rv = &probe(reference, Role::Input)["video"];
     if !truthy(v) || !truthy(rv) {
-        return row(
+        return row.add(
             "similarity",
             "WARN",
             json!("not compared"),
@@ -307,7 +309,7 @@ pub fn similarity(
     }
     let (a, b) = (display_size(v), display_size(rv));
     if a != b {
-        return row(
+        return row.add(
             "similarity",
             "WARN",
             json!(format!(
@@ -321,7 +323,7 @@ pub fn similarity(
     }
     let want = format!("mean SSIM >= {}", g(SSIM_WARN));
     let Some(s) = compare_pictures(path, reference, (&square_pixels(v), &square_pixels(rv))) else {
-        return row(
+        return row.add(
             "similarity",
             "WARN",
             json!("could not measure"),
@@ -344,7 +346,7 @@ pub fn similarity(
         Some(p) => format!("{:.1} dB", p.parse::<f64>().unwrap_or(f64::NAN)),
     };
     let low = s.ssim < SSIM_WARN;
-    row(
+    row.add(
         "similarity",
         if low { "WARN" } else { "PASS" },
         json!(format!(
@@ -359,6 +361,7 @@ pub fn similarity(
         },
         "the picture differs visibly from the reference somewhere",
     );
+    row.measured(s.ssim, json!({"min": SSIM_WARN}), "SSIM");
     let nout = count(v, pts.len());
     let nref = count(rv, 0).or_else(|| count(rv, presentation_times(reference, start(rv)).len()));
     if let (Some(nout), Some(nref)) = (nout, nref)
@@ -490,13 +493,13 @@ fn span_text(d: &Value) -> String {
 }
 
 /// A row that says why nothing could be compared: a FAIL, never a WARN or a PASS.
-fn not_compared(row: &mut Row, name: &str, why: &str, want: &str, fix: &str) {
+fn not_compared(row: &mut Rows, name: &str, why: &str, want: &str, fix: &str) {
     let what = if name == "change_scope" {
         "picture"
     } else {
         "sound"
     };
-    row(
+    row.add(
         name,
         "FAIL",
         json!(format!("not compared: {why}")),
@@ -516,7 +519,7 @@ pub fn picture_scope(
     ask: &Asked,
     meta: &Value,
     notes: &mut Vec<String>,
-    row: &mut Row,
+    row: &mut Rows,
 ) -> Option<Value> {
     const NAME: &str = "change_scope";
     let declared = ask.picture.as_ref()?;
@@ -738,7 +741,7 @@ pub fn picture_scope(
             r[1],
             r[1] + r[3]
         );
-        row(
+        row.add(
             NAME,
             "FAIL",
             json!(outside_text(&place, undeclared.len() - 1, &idle, &floor)),
@@ -746,6 +749,7 @@ pub fn picture_scope(
             &format!("{look}{}", g(num(&first["start"]))),
             "the picture changed where the edit was not meant to reach",
         );
+        row.measured(undeclared.len(), json!({"max": 0}), "spans");
     } else {
         inside_row(
             row,
@@ -782,7 +786,7 @@ fn outside_text(place: &str, more: usize, idle: &str, floor: &str) -> String {
 /// The row of a change that stayed inside what was declared.
 #[allow(clippy::too_many_arguments)]
 fn inside_row(
-    row: &mut Row,
+    row: &mut Rows,
     name: &str,
     observed: &[Value],
     declared: usize,
@@ -793,7 +797,7 @@ fn inside_row(
     (nothing, unit, n): (&str, &str, usize),
 ) {
     if !idle.is_empty() {
-        return row(
+        return row.add(
             name,
             "WARN",
             json!(format!("{idle} ({floor})")),
@@ -823,7 +827,7 @@ fn inside_row(
     } else {
         nothing.to_string()
     };
-    row(
+    row.add(
         name,
         if differ.is_empty() { "PASS" } else { "WARN" },
         json!(format!("{value} ({floor}, {n} {unit})")),
@@ -835,6 +839,7 @@ fn inside_row(
         },
         &format!("the two files are not encoded alike: {differ}"),
     );
+    row.measured(0, json!({"max": 0}), "spans");
 }
 
 struct Windows {
@@ -948,7 +953,7 @@ pub fn sound_scope(
     ask: &Asked,
     meta: &Value,
     notes: &mut Vec<String>,
-    row: &mut Row,
+    row: &mut Rows,
 ) -> Option<Value> {
     const NAME: &str = "audio_change_scope";
     let declared = ask.sound.as_ref()?;
@@ -1109,7 +1114,7 @@ pub fn sound_scope(
             plural(n),
             g(AUDIO_WINDOW)
         );
-        row(
+        row.add(
             NAME,
             "FAIL",
             json!(outside_text(&place, undeclared.len() - 1, &idle, &floor)),
@@ -1121,6 +1126,7 @@ pub fn sound_scope(
             ),
             "the sound changed where the edit was not meant to reach",
         );
+        row.measured(undeclared.len(), json!({"max": 0}), "spans");
     } else {
         inside_row(
             row,

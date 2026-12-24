@@ -140,8 +140,7 @@ pub fn main() {
         let mut cmd = with_mapped_chapters(cmd, &meta, |t| t + lead, None);
         cmd.push(output.clone());
         run_ffmpeg(cmd, true);
-        let n = |k: &str| meta[k].as_i64().unwrap_or(0);
-        n("subtitle_streams") != 0 || n("data_streams") != 0
+        crate::probe::other_streams(&meta)
     } else {
         declare_time_map("clipped");
         run_keeping_subtitles(cmd, &output)
