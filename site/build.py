@@ -5,7 +5,7 @@
 
 In page.html `[[English||Japanese]]` is a text in both languages and `{{name}}` is filled in here. Numbers come from
 benchmarks/results (the newest file with three ways in it), so the page cannot say what was not measured.
-clip.json is what `make short` found in the clip on the first screen, media/editor.html the page it wrote with --page.
+The times against 4.x come from benchmarks/speed.json. media/editor.html is the page `make short` wrote with --page.
 The block about Velisa is the one the website has had, word for word; its logo stays where it is, in site/brand of the
 main repository.
 """
@@ -20,73 +20,21 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 HOME = "https://kajisho5.github.io/ffmpeg-skill/"
 
-# what is shown, what somebody says (in English, in Japanese), and what the agent adds to the call
+# what somebody says (in English, in Japanese), what is added to the call, and the call
 WISHES = [
-    ("upright", "make it upright", "縦長にして", "--frame 9:16", {}),
-    ("captions", "put captions on it", "字幕をつけて", "--captions auto", {}),
-    ("cut", "take out seconds 2 to 4", "2秒から4秒を抜いて", "--cut 2-4", {"not": "join"}),
-    ("title", 'call it "Sunday"', "題を「Sunday」にして", '--title "Sunday"', {}),
-    ("logo", "add our logo", "ロゴを入れて", "--logo logo.png", {}),
-    ("pauses", "take the pauses out", "間を詰めて", "--no-pauses", {}),
-    ("blur", "fill the sides with a blur", "余白をぼかしで埋めて", "--fit blur", {"needs": "upright"}),
-    ("fast", "make it twice as fast", "2倍の速さにして", "--speed 2", {}),
-    ("grey", "make it black and white", "白黒にして", "--grayscale", {}),
-    ("loud", "set it as loud as the apps want", "音量をアプリの基準に合わせて", "--lufs -14", {}),
-    ("join", "add b.mp4 after it", "後ろに b.mp4 をつないで", "", {"in": " b.mp4"}),
-    ("turn", "turn it by 90 degrees", "90度回して", "--rotate 90", {}),
-    ("fade", "fade in and out", "始めと終わりをフェードにして", "--fade 1", {}),
-    ("music", "put this song under it", "この曲を下に流して", "--music song.mp3", {}),
-    ("small", "keep it under 10 MB", "10 MB以下にして", "--max-mb 10", {}),
-    ("last", "keep only the last 5 seconds", "最後の5秒だけにして", "--last 5", {"not": "join"}),
+    ("example-1", "Cut the pauses, make it vertical, add captions", "間を詰めて、縦にして、字幕を付けて", "", "ffmpeg-skill make short talk.mp4"),
+    ("example-2", "Put her in front of the harbour", "この人を港の前に立たせて", "--behind harbour.mp4", "ffmpeg-skill edit her.mp4 -o out.mp4 --behind harbour.mp4"),
+    ("example-3", "It looks grey. Give it some colour", "くすんでいるから、色を出して", "--saturation +120%", "ffmpeg-skill edit grey.mp4 -o out.mp4 --contrast +55% --saturation +120%"),
+    ("example-4", "Make one film of these, and call it The boat", "これを1本にまとめて、題は The boat", '--title "The boat"', 'ffmpeg-skill edit 1.mp4 2.mp4 3.mp4 4.mp4 5.mp4 6.mp4 7.mp4 8.mp4 -o out.mp4 --title "The boat"'),
 ]
-CHOSEN = ("upright", "captions", "logo")
-
-SAY = {
-    "en": {"copied": "Copied", "select": "Press copy", "pause": "Pause", "play": "Play", "mute": "Sound off", "loud": "Sound on",
-           "out": "N s taken out", "quiet": "nobody speaks", "comma": ", ", "and": " and ", "ask": "Take talk.mp4, N.",
-           "nothing": "Take talk.mp4, and …", "editor": "The editor"},
-    "ja": {"copied": "コピー済み", "select": "選択中", "pause": "止める", "play": "再生", "mute": "音を消す", "loud": "音を出す",
-           "out": "N秒を取った", "quiet": "だれも話していない", "comma": "、", "and": "、", "ask": "talk.mp4 を、N。",
-           "nothing": "talk.mp4 を、……", "editor": "編集画面"},
-}
-
-
-def bars(heights, kept=lambda i: True, width=10):
-    """A sound, drawn: one bar for each height out of 100."""
-    n = len(heights)
-    dull = lambda i: "" if kept(i) else ' class="dull"'  # noqa: E731
-    out = "".join(f'<rect x="{i * 16 + (16 - width) / 2:g}" y="{50 - h / 2:g}" width="{width}" height="{h:g}" rx="4"{dull(i)}/>' for i, h in enumerate(heights))
-    return f'<svg viewBox="0 0 {n * 16} 100" aria-hidden="true">{out}</svg>'
-
-
-def drawn(name, wave):
-    """The wishes that are heard and not seen, and one that is a size."""
-    talk = [max(5, 1.5 * max(wave[i:i + 6])) for i in range(150, 246, 8)]
-    if name == "pauses":
-        parts = [40, 66, 34, 5, 5, 5, 5, 58, 78, 46, 5, 5, 5, 62, 36]
-        return bars(parts, lambda i: parts[i] > 5)
-    if name == "loud":
-        return bars([min(94, h) for h in talk])
-    if name == "music":
-        return bars([24, 40, 30, 52, 34, 62, 44, 70, 40, 56, 30, 46, 26], lambda i: i % 2 == 1)
-    if name == "small":
-        return "<strong>10 <small>MB</small></strong>"
-    if name == "last":
-        return bars([44, 60, 38, 52, 66, 40, 58, 34, 62, 48, 56, 40], lambda i: i >= 8)
-    return ""
-
-
-def tiles(lang, root, wave):
-    out = []
-    for name, en, ja, option, more in WISHES:
-        said = en if lang == "en" else ja
-        clip = HERE / "media" / f"{name}.mp4"
-        see = (f'<video muted loop playsinline preload="none" poster="{root}media/{name}.jpg" src="{root}media/{name}.mp4" tabindex="-1"></video>'
-               if clip.exists() else drawn(name, wave))
-        data = "".join(f' data-{k}="{html.escape(v)}"' for k, v in {"is": name, "say": said, "add": option, **more}.items() if v)
-        out.append(f'<button class="tile" type="button" aria-pressed="{str(name in CHOSEN).lower()}"{data}><span class="see">{see}</span>'
-                   f'<span class="words">{html.escape(said[0].upper() + said[1:])}<code>{html.escape(option or "talk.mp4 b.mp4")}</code></span></button>')
-    return "\n".join(out)
+SPEED = [  # the job in speed.json, and what it is called
+    ("cut, vertical, captions and loudness together", "Cut, vertical, captions and loudness", "カット・縦型・字幕・音量をまとめて"),
+    ("loudness set", "Loudness", "音量をそろえる"),
+    ("pauses out", "Pauses out", "間を詰める"),
+    ("vertical for Shorts", "Vertical for Shorts", "ショート用の縦型"),
+    ("30 s out of it, to the frame", "30 seconds, to the frame", "30秒を1コマ単位で切り出す"),
+    ("captions on the picture", "Captions on the picture", "字幕を画面に載せる"),
+]
 
 
 def minutes(s, lang):
@@ -105,40 +53,48 @@ def measured():
 
 def numbers(lang):
     d = measured()
-    ways = list(d["average"].items())
-    names = {"en": ["FFmpeg<br>alone", "ffmpeg-skill<br>4.40", "ffmpeg-skill<br>5.0"], "ja": ["FFmpeg<br>だけ", "ffmpeg-skill<br>4.40", "ffmpeg-skill<br>5.0"]}[lang]
+    ways = [d["average"][k] for k in ("ffmpeg-skill 5.0", "ffmpeg alone", "ffmpeg-skill 4.40")]
+    names = ["ffmpeg-skill 5", "FFmpeg alone" if lang == "en" else "FFmpegだけ", "ffmpeg-skill 4.40"]
     asked = 24 * len(next(iter(d["runs"].values())))
     rows = [
-        (("What the agent writes", "tokens for 24 requests") if lang == "en" else ("AIが書く量", "24件分のトークン"), [a["tokens_written"] for _, a in ways], lambda v: f"{v:,}"),
-        (("How long it takes", "minutes for 24 requests") if lang == "en" else ("かかる時間", "24件分、分:秒"), [a["seconds"] for _, a in ways], lambda v: minutes(v, lang)),
-        (("What comes out wrong", f"files, of {asked}") if lang == "en" else ("できなかった数", f"{asked}件のうち"), [asked - a["right_of_72"] for _, a in ways], str),
+        ("right_of_72", str, (f"of {asked}", "came out right") if lang == "en" else (f"/ {asked}件", "正しくできた数")),
+        ("tokens_written", "{:,}".format, ("tokens", "is what the agent wrote for all 24") if lang == "en" else ("トークン", "24件でAIが書いた量")),
+        ("seconds", lambda v: minutes(v, lang), ("minutes", "is what all 24 took") if lang == "en" else ("（分:秒）", "24件にかかった時間")),
     ]
     out = []
-    for (title, unit), values, text in rows:
-        top = max(values)
-        mine = ["", "", ' class="mine"']
-        cols = "".join(f'<div{mine[i]}><b>{text(v)}</b><i style="--h:{v / top:.4f};--k:{i}"></i><span>{names[i]}</span></div>' for i, v in enumerate(values))
-        out.append(f'<div class="pile"><h3>{title}<small>{unit}</small></h3><div class="cols">{cols}</div></div>')
-    head = ["", "right", "tokens written", "time", "commands"] if lang == "en" else ["", "正解", "書いたトークン", "時間", "コマンド"]
-    body = "".join("<tr><th scope=\"row\">" + names[i].replace("<br>", " ") + f'</th><td>{a["right_of_72"]} / {asked}</td><td>{a["tokens_written"]:,}</td><td>{minutes(a["seconds"], lang)}</td>'
-                   f'<td>{a["shell_calls"]:.0f}</td></tr>' for i, (_, a) in enumerate(ways))
-    table = "<table><thead><tr>" + "".join(f'<th scope="col">{h}</th>' for h in head) + f"</tr></thead><tbody>{body}</tbody></table>"
+    for key, text, (unit, what) in rows:
+        v = [w[key] for w in ways]
+        top = asked if key == "right_of_72" else max(v)
+        bars = "".join(f'<div class="r{"" if i else " me"}"><span>{names[i]}</span><span>{text(n)}</span><u style="--w:{100 * n / top:.1f}%"></u></div>' for i, n in enumerate(v))
+        out.append(f"<div><h3>{text(v[0])}<small>{unit}</small></h3><p>{what}</p>{bars}</div>")
     y, m, day = d["date"].split("-")
-    return "\n".join(out), table, d["date"] if lang == "en" else f"{y}年{int(m)}月{int(day)}日"
+    return "\n".join(out), d["date"] if lang == "en" else f"{y}年{int(m)}月{int(day)}日"
+
+
+def speed(lang):
+    rows = {r["job"]: r for r in json.loads((ROOT / "benchmarks" / "speed.json").read_text(encoding="utf-8"))}
+    out = []
+    for job, en, ja in SPEED:
+        (four, five), calls = rows[job]["seconds"], rows[job]["calls"][0]
+        s, x = (" s", " times") if lang == "en" else ("秒", "倍")
+        more = "" if calls == 1 else f"<small>{calls} calls</small>" if lang == "en" else f"<small>{calls}回</small>"
+        out.append(f'<tr><th scope="row">{en if lang == "en" else ja}</th><td>{four:.1f}{s}{more}</td><td class="me">{five:.1f}{s}</td><td>{four / five:.1f}{x}</td></tr>')
+    return "".join(out)
 
 
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "_site"
     out.mkdir(parents=True, exist_ok=True)
     page, script = (HERE / "page.html").read_text(encoding="utf-8"), (HERE / "page.js").read_text(encoding="utf-8").strip()
-    clip = json.loads((HERE / "clip.json").read_text(encoding="utf-8"))
+    editor = HERE / "media" / "editor.html"
     for lang in ("en", "ja"):
-        root, piles = "" if lang == "en" else "../", numbers(lang)
-        editor = HERE / "media" / "editor.html"
-        data = {**clip, "say": SAY[lang], "editor": f"{root}media/editor.html", **({"ja": "ja/"} if lang == "en" else {})}
-        fill = {"home": HOME, "root": root, "other": "ja/" if lang == "en" else "../", "tiles": tiles(lang, root, clip["wave"]), "piles": piles[0], "table": piles[1],
-                "date": piles[2], "editor_mb": f"{editor.stat().st_size / 1e6:.1f}" if editor.exists() else "?", "script": script,
-                "data": json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")}
+        root, (three, date) = "" if lang == "en" else "../", numbers(lang)
+        said = [en if lang == "en" else ja for _, en, ja, _, _ in WISHES]
+        asks = "".join(f'<button type="button" aria-pressed="{str(i == 1).lower()}" data-call="{html.escape(w[4])}">{said[i]}</button>' for i, w in enumerate(WISHES))
+        on, hidden = ' class="on"', ' aria-hidden="true"'
+        shots = "".join(f'<img src="{root}media/{w[0]}.jpg" width="1200" height="675" alt="{html.escape(said[i])}"{on if i == 1 else hidden}>' for i, w in enumerate(WISHES))
+        fill = {"home": HOME, "root": root, "other": "ja/" if lang == "en" else "../", "asks": asks, "shots": shots, "first": html.escape(WISHES[1][4]), "three": three,
+                "speed": speed(lang), "date": date, "editor_mb": f"{editor.stat().st_size / 1e6:.1f}", "script": script}
         text = re.sub(r"\[\[(.*?)\|\|(.*?)\]\]", lambda m: m[1 if lang == "en" else 2], page, flags=re.S)
         text = re.sub(r"\{\{(\w+)\}\}", lambda m: fill[m[1]], text)
         to = out / ("index.html" if lang == "en" else "ja/index.html")
@@ -147,6 +103,8 @@ def main():
     if out != HERE:
         for d in ("fonts", "media", "brand"):
             shutil.copytree(HERE / d, out / d, dirs_exist_ok=True)
+        for w in WISHES:
+            shutil.copy(ROOT / "brand" / f"{w[0]}.jpg", out / "media")
         shutil.copy(ROOT / "brand" / "social-preview.png", out / "brand" / "social-preview.png")
 
 
