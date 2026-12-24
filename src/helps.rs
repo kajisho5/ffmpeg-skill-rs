@@ -408,7 +408,7 @@ pub fn help(tool: &str, option: &str) -> Option<&'static str> {
         ("export", "--allow-long") => "do not trim to the platform's max duration",
         ("export", "--crf") => "override CRF",
         ("export", "--repair") => "--preset copy only: remux a damaged file -- timestamps regenerated, corrupt packets dropped, negative timestamps shifted to zero -- and count the decode errors and timestamp warnings before and after",
-        ("export", "--duration") => "keep only this much from the start. Without it nothing is cut: a video longer than the place takes is said, and left whole",
+        ("export", "--duration") => "keep only this much from the start, > 0. Without it nothing is cut: a video longer than the place takes is said, and left whole",
         ("export", "--max-mb") => "the max size of the file: fit it under MB megabytes (MiB), a two-pass x264 encode at the video bitrate the running time leaves after the audio, measured afterwards (H.264 presets; not with --crf or --hw)",
         ("export", "--gif-fps") => "--preset gif: frame rate, 0.1..50 (default 12) (0.0005..1000000)",
         ("export", "--gif-dither") => "--preset gif: dither (default bayer; the others suit footage)",

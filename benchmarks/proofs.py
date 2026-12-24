@@ -76,10 +76,28 @@ def words(clip, lang, model={}):
     return [(w.start, w.end, w.word) for s in parts for w in s.words]
 
 
-def late(captions, heard):
-    """How far each caption's start is from the first of its words, as the other listener timed it."""
+def rests(clip, least=0.15, below=-32):
+    """Where nobody speaks in a clip at -14 LUFS: (from, to), by the level of each twentieth of a second."""
+    p, _ = run(["ffmpeg", "-v", "error", "-i", clip, "-af", "aresample=16000,asetnsamples=n=800,astats=metadata=1:reset=1:measure_perchannel=none:"
+                "measure_overall=RMS_level,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-", "-f", "null", "-"])
+    quiet = [level == "-inf" or float(level) < below for level in re.findall(r"RMS_level=(-?[\d.]+|-inf)", p.stdout)]
+    out, since = [], None
+    for i, q in enumerate([*quiet, False]):
+        if q and since is None:
+            since = i
+        elif not q and since is not None:
+            if (i - since) * 0.05 >= least:
+                out.append((round(since * 0.05, 2), round(i * 0.05, 2)))
+            since = None
+    return out
+
+
+def late(captions, heard, quiet):
+    """How far each caption's start is from the first of its words, as the other listener timed it. It often lets a word
+    begin in the rest before it; a word that a rest runs through begins where the rest ends."""
     plain = lambda t: re.sub(r"[\W_]+", "", t.lower())  # noqa: E731
-    letters = [(s, c) for s, _, w in heard for c in plain(w)]
+    begins = lambda s, e: max([s, *(b for a, b in quiet if a >= s - 0.05 and b < e)])  # noqa: E731
+    letters = [(begins(s, e), c) for s, e, w in heard for c in plain(w)]
     said, at, out = "".join(c for _, c in letters), 0, []
     for start, _, text in captions:
         found = next((p for n in (8, 5, 3) if (p := said.find(plain(text)[:n], at)) >= 0), None)
@@ -92,8 +110,7 @@ def late(captions, heard):
 def sound(clip):
     """Loudness, and the longest stretch without a sound in the finished clip."""
     level = run(["ffmpeg", "-hide_banner", "-nostats", "-i", clip, "-af", "ebur128", "-f", "null", "-"])[0].stderr
-    rests = run(["ffmpeg", "-hide_banner", "-nostats", "-i", clip, "-af", "silencedetect=noise=-38dB:d=0.3", "-f", "null", "-"])[0].stderr
-    return float(re.findall(r"I:\s+(-?[\d.]+) LUFS", level)[-1]), max(map(float, re.findall(r"silence_duration: ([\d.]+)", rests)), default=0.0)
+    return float(re.findall(r"I:\s+(-?[\d.]+) LUFS", level)[-1]), max((round(b - a, 2) for a, b in rests(clip)), default=0.0)
 
 
 def measured(f, *args):
@@ -115,7 +132,7 @@ def talks(a):
         size = f"{d['probe']['video']['width']}x{d['probe']['video']['height']}"
         encodes = sum("libx264" in c for c in d["commands"])
         found, heard = measured(faces, clip), measured(words, clip, lang)
-        apart = late(d["captions"], heard) if isinstance(heard, list) else heard
+        apart = late(d["captions"], heard, rests(clip)) if isinstance(heard, list) else heard
         lufs, rest = sound(clip)
         ok = (d["passed"] and size == "1080x1920" and encodes == 1 and isinstance(found, tuple) and found[0] == found[1] and isinstance(apart, list)
               and len(apart) >= 0.75 * len(d["captions"]) and all(abs(x) <= 0.15 for x in apart) and abs(lufs + 14) <= 1 and rest <= 0.6)

@@ -505,7 +505,9 @@ fn encoder_report(doc: &mut Map<String, Value>) {
     // a rough copy is one whose encoder was hurried, not every run --fast was given to
     let hurried = doc.get("encode").and_then(|e| e["preset"].as_str());
     let hurried = hurried.is_some_and(|p| p == "veryfast" || p.parse::<u8>().is_ok());
-    if fast && hurried {
+    let rows = doc.get("results").and_then(Value::as_array);
+    let in_steps = rows.is_some_and(|all| all.iter().any(|r| r["preview"] == true));
+    if fast && (hurried || in_steps) {
         doc.insert("preview".into(), json!(true));
     }
     if gpu.concerned() {

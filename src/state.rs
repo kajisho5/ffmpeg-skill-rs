@@ -339,9 +339,8 @@ pub fn leave() -> ! {
     std::process::exit(0)
 }
 
-/// What die() prints, without ending the run: its exit code (batch goes on after an item whose
-/// project it may not read).
-pub fn say_failure(kind: &str, msg: impl Into<String>, opts: DieOpts) -> i32 {
+/// What die() prints; the exit code.
+fn say_failure(kind: &str, msg: impl Into<String>, opts: DieOpts) -> i32 {
     failure(kind, msg.into(), opts, true)
 }
 

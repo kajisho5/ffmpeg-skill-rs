@@ -3506,8 +3506,8 @@ def make_write_fixtures(fx: Path) -> None:
 
 
 def plan_text(text: str) -> str:
-    """A plan without what two runs of one call differ in: when it was made, the times of its inputs, where
-    this machine's ffmpeg is."""
+    """A plan without what two runs of one call differ in: when it was made and by which version, the times of its
+    inputs, where this machine's ffmpeg is."""
     try:
         plan = json.loads(text)
     except ValueError:
@@ -3518,6 +3518,8 @@ def plan_text(text: str) -> str:
         return text
     plan = json.loads(text, parse_int=float)
     plan["created"] = "<when>"
+    plan["plan_version"] = "<whose>"
+    plan.pop("made_by", None)
     for source in plan.get("inputs") or []:
         source["mtime_ns"] = "<mtime>"
     plan["commands"] = [re.sub(r"^(\[dry-run\] )?\S*ffmpeg ", r"\1ffmpeg ", c) for c in plan.get("commands") or []]

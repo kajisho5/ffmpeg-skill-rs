@@ -393,7 +393,7 @@ _EVERY = {
     "join --list": "--list <d>/in/list.txt -o O.mp4", "look": "I --at 0.2 -o O.png", "loop": "I --times 2 -o O.mp4", "loudness": "I -o O.mp4",
     "metadata": "I --title x -o O.mp4", "metadata chapters": "I --chapters <d>/in/ch.txt -o O.mp4", "multicam": "I <d>/in/b.mov --auto 1 -o O.mp4",
     "overlay": "I --image <d>/in/logo.png -o O.mp4", "overlay text": "I --text Hi -o O.mp4", "pad": "I --end 0.2 -o O.mp4", "probe": "I",
-    "proxy": "I -o O.mp4", "redact": "I --rect 0:0:20:20 -o O.mp4", "report": "--after I -o O.html", "reverse": "I -o O.mp4", "scenes": "I --sheet O.png",
+    "proxy": "I -o O.mp4", "redact": "I --x 0 --y 0 --width 20 --height 20 -o O.mp4", "report": "--after I -o O.html", "reverse": "I -o O.mp4", "scenes": "I --sheet O.png",
     "scenes edl": "I --highlights 1 --edl O.edl", "sequence": "--dir <d>/in/frames --pattern *.png -o O.mp4", "silence": "I -o O.mp4", "silence edl": "I --edl O.edl",
     "speedramp": "I --speed 2 --start 0.2 --end 0.5 -o O.mp4", "sphere": "I -o O.mp4", "stabilize": "I -o O.mp4", "straighten": "I --angle 2 -o O.mp4",
     "sync": "I <d>/in/b.mov --trim-second -o O.mp4", "waveform": "I -o O.mp4", "waveform stills": "I --at 0.2 -o O.png",
@@ -700,7 +700,8 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
                 o["said"][:n] = sorted(o["said"][:n])
         o["files"] = _files(d)
         o["outside"] = sorted(n for n in o["files"] if n.startswith("outside/") and n not in had)
-        seen.append(o if new is None else changes.batched(o, new))
+        tool = next((a[5:] for a in run if a.startswith("TOOL:")), "batch")
+        seen.append(o if new is None else changes.batched(o, new, tool))
     return seen
 
 
@@ -712,7 +713,7 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
     for name, text in TEXTS.items():
         (fx / name).write_text(text, encoding="utf-8")
     py_base, rs_base = [sys.executable, str(py_tool)], [str(rs_tool)]
-    cases = [c for c in (CASES if cases is None else cases) if only in c[0]]
+    cases = [c for c in (CASES if cases is None else cases) if only in c[0] and (py_twice or not changes.OWN_BATCHES.search(c[0]))]
     failures = 0
     for i, (name, files, tree, argv) in enumerate(cases):
         def side(who):

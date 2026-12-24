@@ -3081,7 +3081,13 @@ pub fn no_room(e: &std::io::Error) -> ! {
 /// A folder the caller named, made with the ones above it.
 pub fn make_folder(path: &str) {
     if let Err(e) = std::fs::create_dir_all(path) {
-        let why = crate::pyjson::os_error(&e, path);
+        use std::io::ErrorKind::{AlreadyExists, NotADirectory};
+        if matches!(e.kind(), AlreadyExists | NotADirectory) {
+            die(format!(
+                "{path} cannot be a folder: a file has that name, or one on the way to it"
+            ));
+        }
+        let why = crate::pyjson::os_call_error(&e, path);
         die(format!("the folder cannot be made: {why}"));
     }
 }

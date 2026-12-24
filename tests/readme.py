@@ -20,7 +20,9 @@ BEGIN, END = "<!-- tools: written by tests/readme.py from src/usage.rs -->", "<!
 def about():
     text = (ROOT / "src" / "usage.rs").read_text(encoding="utf-8")
     rows = re.findall(r'^    \("([a-z ]+)", "((?:[^"\\]|\\.)*)"\),$', text.split("pub const ABOUT")[1].split("];")[0], re.M)
-    tools = re.findall(r'^    \("([a-z]+)", [a-z_#]+::main\),$', (ROOT / "src" / "tools" / "mod.rs").read_text(encoding="utf-8"), re.M)
+    tools = re.findall(r'^    "([a-z]+)" [a-z_]+,$', (ROOT / "src" / "tools" / "mod.rs").read_text(encoding="utf-8"), re.M)
+    if len(tools) < 40:
+        sys.exit(f"src/tools/mod.rs: only {len(tools)} tools could be read from it")
     said = dict(rows)
     return [(t, said[t]) for t in tools]
 

@@ -44,20 +44,18 @@ Kept, because removing them helps no caller: `crop`, the second spellings of opt
 Not planned: merging tools (no routing failure was found that a merge would fix), and a new unit
 for `caption --font-size`.
 
-## Order
+## Order, and where it stands (2026-12-24)
 
-1. **Finish the port** (done): every tool with every mode, and the fixes released in 4.x since v4.40.43.
-2. **Every operating system**: the code that only builds on Unix, then builds and the comparison
-   on Linux, macOS and Windows. One program with a subcommand per tool replaces one per tool
-   (41 files, 69 MB together).
-3. **The surface**: `contract --json`, the MCP server, `doctor`, the review page, the installer and
-   the packages. Up to here every result equals 4.x's.
-4. **The breaking changes**, here only. From this step the Python version is no longer the
-   reference: each change has its own test, and `tests/compare.py` lists it as an expected
-   difference.
-5. **Conditions and one-call jobs** (1 and 2 above).
-6. **Review everything**, once all of the above is in: several readers go through all code and
-   wording, a second reader checks every finding, and the confirmed ones are fixed.
+1. **Finish the port**: done. Every tool with every mode, and the fixes released in 4.x since v4.40.43.
+2. **Every operating system**: it builds for Linux, macOS and Windows, one program with a subcommand per
+   tool. The comparison on macOS and Windows waits for CI.
+3. **The surface**: done. `tools --json`, the MCP server, `doctor`, the review page, the installer and the npm
+   package.
+4. **The breaking changes**: done, each with its own test. `tests/compare.py` reads 4.x through them.
+5. **Conditions and one-call jobs**: done as `edit`, `make short` and the limits `check` takes. A file of
+   conditions (`check --want`) was left out: the same limits are options, and nothing asked for more.
+6. **Review everything**: several readers go through all code and wording, a second reader checks every
+   finding, and the confirmed ones are fixed.
 7. **Measure, then release.** Measuring comes after the review's fixes, so what is measured is what
    ships.
 
@@ -69,7 +67,16 @@ for `caption --font-size`.
 - No confirmed finding of the full review is open, unless the owner decided to leave it.
 - A page lists each breaking change with the old call and the new one.
 
-## Not decided yet
+## Moving into ffmpeg-skill
 
-- How a plugin installed from git, without npm, gets the program.
-- Which processors besides x64 and arm64 are built for.
+5.0 becomes `main` of kajisho5/ffmpeg-skill, so the name on npm, the links, the stars and the website stay.
+
+1. The last 4.x is kept on a branch of its own, `4.x`, for fixes.
+2. One pull request puts this tree in the place of the Python one. From 4.x stay: `CHANGELOG.md`, `PRIVACY.md`,
+   `CODE_OF_CONDUCT.md`, the footage, the pictures the website uses, and the manifests of the plugin markets
+   with 5.0's text.
+3. The release job builds five programs (Linux x64 and arm64, macOS arm64 and x64, Windows x64, which Windows on
+   ARM runs too), runs the tests on the system each is for, packs them with `npm/build.py`, publishes to npm and
+   attaches the same programs with their checksums to the GitHub release. Whole or not at all.
+4. A plugin installed from git, without npm, holds only the page `skill/SKILL.md`: it starts the program as
+   `npx -y ffmpeg-skill`.

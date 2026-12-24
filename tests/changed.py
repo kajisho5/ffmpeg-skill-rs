@@ -130,6 +130,8 @@ def a_track_without_a_sound_in_it_is_said(run):
 
 @case
 def a_long_video_is_not_cut_to_a_place(run):
+    for none in ("0", "-1"):
+        assert "> 0" in run(f"export a.mp4 --preset reels --duration {none} -o o.mp4", fails=1)["error"]["message"]
     doc = run("export long.mp4 -o o.mp4 --preset reels --no-scale")
     assert abs(doc["probe"]["duration"] - 95) < 0.2, doc["probe"]["duration"]
     over = [w for w in doc["diagnostics"]["warnings"] if w["code"] == "length_over_limit"]
@@ -351,6 +353,40 @@ def every_tool_can_be_read_by_a_program(run):
     assert of["--start"]["takes"] == "time" and of["--accurate"]["takes"] == "nothing" and "--keep-hevc" not in of, of["--start"]
     assert all(o["help"] for t in tools.values() for o in t["options"] if o["names"][0] not in ("--help",)), \
         [(n, o["names"]) for n, t in tools.items() for o in t["options"] if not o["help"]]
+
+
+@case
+def a_batch_answers_what_it_cannot_do(run):
+    """4.x met these with a traceback; and a batch in a hurry says which files are rough."""
+    (run.at / "bin1").mkdir()
+    shutil.copy(run.at / "b.mp4", run.at / "bin1" / "b.mp4")
+    (run.at / "taken").write_text("x")
+    recipe = lambda **r: (run.at / "r1.json").write_text(json.dumps(r))  # noqa: E731
+    step = ["fit.py", "{in}", "-o", "{out}", "--width", "160"]
+    recipe(steps=[step])
+    assert "a file has that name" in run("batch bin1 --recipe r1.json --work taken", fails=1)["error"]["message"]
+    recipe(steps=[step], glob=".")
+    assert "names no file" in run("batch bin1 --recipe r1.json", fails=1)["error"]["message"]
+    for clips in (None, 3, "abc", ["x"], [None]):
+        (run.at / "p1.json").write_text(json.dumps({"clips": clips, "output": "x.mp4"}))
+        recipe(project="p1.json")
+        d = run("batch bin1 --recipe r1.json", fails=1)
+        assert "clips" in json.dumps(d) and "INTERNAL" not in json.dumps(d), (clips, d)
+    (run.at / "away").mkdir()
+    (run.at / "away" / "p1.json").write_text('{"clips": [{}], "output": "x.mp4"}')
+    recipe(project=str(run.at / "away" / "p1.json"))
+    roots = {"FFMPEG_SKILL_ROOTS": f"{run.at / 'bin1'}:{run.at / 'r1.json'}"}
+    d = run("batch bin1 --recipe r1.json", fails=1, env=roots)  # one document, and it says why
+    assert "outside the directories" in d["results"][0]["error"]["message"], d["results"]
+    recipe(steps=[step])
+    d = run("batch bin1 --recipe r1.json --fast")
+    assert d["preview"] is True and d["results"][0]["preview"] is True, d
+    assert "preview" not in run("batch bin1 --recipe r1.json")
+    # a file of the processor is not served to a call that asks for the graphics chip, nor one house's to another
+    assert run("batch bin1 --recipe r1.json")["results"][0].get("cached") is True
+    d = run("batch bin1 --recipe r1.json --hw")
+    assert not d["results"][0].get("cached") and d["hw"]["requested"] is True and "hw" in d["results"][0], d
+    assert not run("batch bin1 --recipe r1.json", env={"FFMPEG_SKILL_ENCODE": "quality=30"})["results"][0].get("cached")
 
 
 def main() -> int:

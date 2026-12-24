@@ -112,7 +112,7 @@ _OWN = (
      "a clip whose silence is meant, e.g. a planned pause, by its path or its number from 0 (repeatable): always joined,"),
     # export --duration
     ("keep only the first S seconds, > 0 (a preset's own maximum still applies)",
-     "keep only this much from the start. Without it nothing is cut: a video longer than the place takes is said, and left whole"),
+     "keep only this much from the start, > 0. Without it nothing is cut: a video longer than the place takes is said, and left whole"),
     # caption and graphics: colours by name
     ("text colour RRGGBB (default FFFFFF or brand text colour)", "text colour, a name or RRGGBB (default white, or the brand's text colour)"),
     ("outline colour RRGGBB", "outline colour, a name or RRGGBB"),

@@ -18,6 +18,7 @@ use crate::bounds::{
 };
 use crate::decision::truthy;
 use crate::emit::emit_none_with;
+use crate::gpu;
 use crate::planrun::TOOLS;
 use crate::project::rebase;
 use crate::py::{g, path_join, path_name, path_stem, path_str, repr};
@@ -30,7 +31,7 @@ use crate::signals;
 use crate::stage::{py_text, shortened};
 use crate::stagecache::{audit, file_key, owned_identity};
 use crate::state::{
-    DieOpts, die, die_with, info, note, record_skip, remove_temp_dirs, say_failure, shown, st, warn,
+    DieOpts, die, die_with, info, note, record_skip, remove_temp_dirs, shown, st, warn,
 };
 use crate::{pretty, round_to};
 use serde_json::{Map, Value, json};
@@ -47,8 +48,6 @@ const WITHOUT_OUT: &str = "step_writes_without_out";
 enum Fail {
     /// its row's `error`
     Item(Value),
-    /// a refusal already printed, with its exit code (the reference's SystemExit)
-    Exit(i32),
     /// a file of the batch's own that could not be written
     Storage(String),
     /// the running step was stopped by a signal
@@ -200,8 +199,8 @@ fn cached_output_changed(hit: &Value, recipe: &Value) -> Option<Value> {
     })
 }
 
-/// steps_encoder_report(steps): the last encoder a step ran, a later stream copy left out. (The
-/// GPU facts it also carries are only there under --hw.)
+/// steps_encoder_report(steps): the last encoder a step ran, a later stream copy left out, and what the
+/// steps said of the graphics chip.
 fn encoder_report(row: &mut Value, docs: &[(String, Value)]) {
     let (mut enc, mut encode) = (Value::Null, Value::Null);
     for (_, doc) in docs {
@@ -211,10 +210,17 @@ fn encoder_report(row: &mut Value, docs: &[(String, Value)]) {
             encode = doc["encode"].clone();
         }
     }
+    let chip = gpu::of_steps(docs, enc.as_str(), dry());
     if !enc.is_null() {
         row["encoder"] = enc;
         if truthy(&encode) {
             row["encode"] = encode;
+        }
+    }
+    if let Some((hw, quality)) = chip {
+        row["hw"] = hw;
+        if !quality.is_empty() {
+            row["notes"] = json!(quality);
         }
     }
 }
@@ -445,13 +451,9 @@ impl Batch {
             )
         };
         if let Some((reason, msg, details)) = outside_refusal(&path, false) {
-            // the reference's own refusal: printed as a document of its own, then the item failed
-            let opts = DieOpts {
-                reason: Some(reason.into()),
-                details: Some(details),
-                ..Default::default()
-            };
-            return Err(Fail::Exit(say_failure("input", msg, opts)));
+            return Err(Fail::Item(
+                json!({"step": null, "tool": "render", "kind": "input", "reason": reason, "message": msg, "details": details}),
+            ));
         }
         let mut proj = match read_json(&path) {
             Ok(p) => p,
@@ -657,6 +659,9 @@ impl Batch {
             }
         }
         row["verified"] = json!(ok && !dry() && !docs.is_empty() && unverified.is_empty());
+        if docs.iter().any(|(_, d)| d["preview"] == true) {
+            row["preview"] = json!(true);
+        }
         if !unverified.is_empty() && !dry() {
             row["unverified"] = json!(unverified);
         }
@@ -728,8 +733,9 @@ impl Batch {
 
     fn pass_key(&self) -> String {
         format!(
-            "{}{}",
+            "{}{}{}",
             recipe_key(&self.recipe),
+            gpu::cache_word(),
             side_inputs_key(&self.recipe)
         )
     }
@@ -798,10 +804,6 @@ impl Batch {
     fn failed_row(&self, src: &str, f: &Fail) -> Row {
         let error = match f {
             Fail::Item(e) => e.clone(),
-            Fail::Exit(code) => {
-                json!({"step": null, "tool": null, "exception": "SystemExit", "exit_code": code,
-                "message": format!("the item stopped with exit code {code}; its message is on stderr")})
-            }
             Fail::Storage(why) => {
                 let said = format!("the item's own files cannot be kept: {why}");
                 json!({"step": null, "tool": null, "kind": "output", "message": shortened(&said, 300)})
@@ -1188,7 +1190,6 @@ impl Batch {
 fn raised_text(f: &Fail) -> String {
     match f {
         Fail::Item(e) => py_text(&e["message"]),
-        Fail::Exit(code) => code.to_string(),
         Fail::Storage(why) => why.clone(),
         Fail::Interrupted => String::new(),
     }
@@ -1541,6 +1542,9 @@ fn line_of(r: &Row) -> String {
 }
 
 fn report(b: Batch, results: Vec<Row>, jobs: i128, requested: i128, started: Instant) {
+    for r in &results {
+        st().gpu.absorb(&path_name(&py_text(&r["file"])), r);
+    }
     let done = results.iter().filter(|r| r["ok"] == true).count();
     let total = results.len();
     info(&format!(

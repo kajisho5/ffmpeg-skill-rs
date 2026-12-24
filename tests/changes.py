@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 # the places whose own length 4.x cut a longer video at
-CUT_AT = ("reels", "x", "tiktok", "shorts", "linkedin")
+CUT_AT = ("reels", "x", "tiktok", "shorts", "linkedin", "ig", "instagram", "twitter", "youtube-shorts", "yt-shorts")
 
 
 def _value(argv, *names):
@@ -45,6 +45,8 @@ def call(tool, argv, name=""):
         return None  # no JSON
     if tool == "fit" and ((at := _value(new, "--aspect")) and max(map(len, at[1].split(":"))) > 30 or name == "a number with its unit"):
         return None
+    if tool == "export" and "--allow-long" in argv and (at := _value(old, "--preset")) and at[1] not in CUT_AT:
+        return None  # it is taken and does nothing
     if tool == "export" and (at := _value(old, "--preset")) and at[1] in CUT_AT and "--allow-long" not in old:
         old.append("--allow-long")
     if tool == "check" and not any(a.startswith("--platform") for a in argv):
@@ -142,9 +144,26 @@ def rendered(o, new, tool="render"):
     return o
 
 
-def batched(o, new):
-    """A batch's outcome. Its text: 4.x named an output for a file that has none, and no reason."""
-    o = rendered(o, new, "batch")
+# what a batch is asked for that 4.x met with a traceback, or that means something else now: tests/changed.py has it
+OWN_BATCHES = re.compile(r"a work directory that is a file|an output_dir that is a file|glob \"\.\"|--timeout that runs out|"
+                         r"a project whose clips? (is|are) |a step that names no \{out\}, text|roots: a project outside")
+
+
+def batched(o, new, tool="batch"):
+    """A batch's outcome, or that of another tool in its place. Its text: 4.x named an output for a file that has none,
+    and no reason."""
+    if tool == "probe" and isinstance(o.get("doc"), dict):
+        o = dict(o, doc=probed(json.dumps(o["doc"]), new))
+        tool = "batch"
+    o = rendered(o, new, tool)
+    for name, rows in o["files"].items():
+        if name.endswith(".ffskill_cache.json") and isinstance(rows, list):  # what is kept says what would have been written
+            for _, row in (r for r in rows if isinstance(r, list) and len(r) == 2 and isinstance(r[1], dict)):
+                if row.get("ok") is not True or row.get("written") is False:
+                    row["output"] = None
+    if new:  # each row says that it is a preview, 4.x said it of all of them
+        for r in (o.get("doc") or {}).get("results") or [] if isinstance(o.get("doc"), dict) else []:
+            r.pop("preview", None)
     if isinstance(o.get("stdout"), str):
         text = re.sub(r"^(OK   .*?)(?: ->)? \(no output: the steps only read it\)", r"\1 -> nothing", o["stdout"], flags=re.M)
         if new:
@@ -279,7 +298,7 @@ def _either(text):
     text = re.sub(r"colour must be six hex digits RRGGBB \(e\.g\. FFD200 or #ffd200\), got ('.*?'); colour names are not accepted here", r"\1 is no colour", text)
     text = re.sub(r"('.*?') is no colour( \(did you mean \w+\?\))?: give a name \(yellow, navy\) or six hex digits \(FFD200, #ffd200\)", r"\1 is no colour", text)
     text = re.sub(r"(nor six or eight hex digits; use a name such as) \w+", r"\1 white", text)
-    text = re.sub(r"\b(\d+) of \d+ (\w+ )?checks failed", r"\1 \2checks failed", text)  # the shown ones do not count
+    text = re.sub(r"\b(\d+) of \d+ (\w+ )?checks failed", r"\1 checks failed", text)  # the shown ones do not count
     if "invalid choice: " in text:  # a number's choices, which newer Pythons quote and older ones do not
         text = re.sub(r"'(-?\d+)'", r"\1", text)
     return re.sub(r"(plan_version '?)\d('?) is not \d", r"\1N\2 is not M", text)
@@ -319,6 +338,12 @@ def _both(tool, d, new):
             d.pop(k, None)
     if "skill" in d and "stage" in d:
         del d["skill"]
+    if new and isinstance(d.get("notes"), list):  # an old key of a brand file is read, and named
+        kept = [n for n in d["notes"] if "its one name now" not in str(n)]
+        if kept != d["notes"]:
+            d["notes"] = kept
+            if not kept:
+                del d["notes"]
     if isinstance(d.get("diagnostics"), dict) and d["diagnostics"].get("warnings") == []:
         d["diagnostics"] = {k: v for k, v in d["diagnostics"].items() if k != "warnings"}
         if not d["diagnostics"]:
@@ -332,6 +357,11 @@ def _both(tool, d, new):
             d["display_aspect"] = "<as shown>"  # 4.x said the stored picture's
     if "step" in d and "unmeasured" in d:
         d["unmeasured"] = "<why>"
+    if tool in ("export", "render", "batch") and isinstance(d.get("verification"), list):  # what a place takes is said, not verified
+        d["verification"] = [s for s in d["verification"]
+                             if not (isinstance(s, dict) and s.get("step") == "duration" and "max" in (s.get("expected") or {}))]
+    if new and (tool == "join" or tool == "export" and str(d.get("output")).endswith(".gif")):
+        d.pop("source_carry", None)  # 4.x did not say what a GIF or several clips in a row lose
     carry = d.get("source_carry")
     if isinstance(carry, dict):
         gone = [x["item"] if isinstance(x, dict) else x for x in carry["dropped"]]
@@ -377,6 +407,8 @@ def document(tool, value, new=False):
                 d.pop(k)
         if "data_streams" in d and "subtitle_streams" in d:  # a file that is not there yet
             d["audio_streams"] = d.pop("data_streams")
+        if d.get("encoder") == "copy":
+            d.pop("preview", None)  # nothing was encoded, so nothing in a hurry
         d.pop("dropped_non_av_streams", None)
         d.pop("non_av_streams", None)
         if isinstance(d.get("commands"), int) and "status" in d:
@@ -397,7 +429,7 @@ def document(tool, value, new=False):
                 d["unmeasured"] = {"lufs": "too_short" if d.pop("too_short", False) else "unreadable"}
             for k in ("lufs", "tp"):
                 d[k] = None if d.get(k) == "-inf" else d.get(k)
-        if tool == "batch" and "file" in d and "output" in d and (d.get("ok") is not True or d.get("written") is False):
+        if tool in ("batch", "render") and {"file", "output", "ok"} <= set(d) and (d["ok"] is not True or d.get("written") is False):
             d["output"] = None
     elif tool in ("sync", "multicam") and "sources" in d and "reference" in d:
         _aligned(d)
@@ -427,9 +459,6 @@ def _within_length(d):
         d["notes"] = [n for n in d.get("notes", []) if n not in over]
         if not d["notes"]:
             del d["notes"]
-    if isinstance(d.get("verification"), list):
-        d["verification"] = [s for s in d["verification"]
-                             if not (s.get("step") == "duration" and "max" in (s.get("expected") or {}))]
 
 
 def _table(text):
@@ -463,8 +492,10 @@ def outcome(tool, o, new=False):
     if tool == "check" and isinstance(o.get("stdout"), str):
         o["stdout"] = _table(o["stdout"])
     if "sidecars" in o:
-        plan_of = re.compile(r'"plan_version": [\d.]+,(\s*"made_by": "[^"]*",)?')
-        o["sidecars"] = {k: plan_of.sub("", v) for k, v in o["sidecars"].items()}
+        o["sidecars"] = {k: re.sub(r'"sequence_frames_sha256": "[0-9a-f]{64}"', '"sequence_frames_sha256": ""', v)
+                         for k, v in o["sidecars"].items()}
+        if not new:
+            o["sidecars"] = {k: _sayings(tool, v) if '"tool": ' in v else v for k, v in o["sidecars"].items()}
     if tool in ("redact", "audio", "join", "export"):  # a plan holds the call as it was given
         o["sidecars"] = {k: re.sub(r'"argv": \[[^\]]*\]', '"argv": []', v) for k, v in o.get("sidecars", {}).items()}
     if "order" in o:

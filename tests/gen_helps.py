@@ -38,6 +38,19 @@ runpy.run_path(os.path.join(root, "scripts", tool + ".py"), run_name="__main__")
 """
 
 
+# args.rs reads two things from a help text: the range a number may have, and whether nothing is a value
+SPAN = re.compile(r"-?\d+(?:\.\d+)?\.\.-?\d+(?:\.\d+)?|> 0(?!\w)")
+
+
+def in_our_words(tool: str, names: list, text: str) -> str:
+    """The help as 5.0 says it. What the program reads from it has to be in the new words as well."""
+    said = help_now(text)
+    read = lambda t: ((SPAN.search(t) or [None])[0], "empty" in t)  # noqa: E731
+    if read(said) != read(text):
+        sys.exit(f"tests/words.py: {tool} {names[0]}: the program reads {read(text)} from its help, and {read(said)} from the new words")
+    return said
+
+
 def rust_str(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)
 
@@ -60,7 +73,7 @@ def generate(py: Path) -> str:
         longs[tool] = [n for names, _ in read for n in names if n.startswith("--")]
         for names, text in read:
             pattern = " | ".join(rust_str(n) for n in names)
-            lines.append(f"        ({rust_str(tool)}, {pattern}) => {rust_str(help_now(text))},")
+            lines.append(f"        ({rust_str(tool)}, {pattern}) => {rust_str(in_our_words(tool, names, text))},")
     lines += ["        _ => return None,", "    })", "}", ""]
     lines += ["/// Every long option a tool's parser holds, in the parser's order (the answer to a mistyped one is",
               "/// looked for in them).",

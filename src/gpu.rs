@@ -87,6 +87,43 @@ fn house_words() -> String {
     std::env::var(HOUSE).unwrap_or_default().trim().to_string()
 }
 
+/// The same as a word at the end of a batch's key; nothing where every step encodes on the CPU.
+pub fn cache_word() -> String {
+    let (on, forced, house) = cache_facts();
+    // the variable alone leaves export's delivery presets on the CPU; --hw puts them on the chip
+    let chip = match (on, forced) {
+        (false, _) => "",
+        (true, true) => ":hw",
+        (true, false) => ":hw-env",
+    };
+    match house.is_empty() {
+        true => chip.into(),
+        false => format!("{chip}:encode={house}"),
+    }
+}
+
+/// What the steps that made one file said of the chip: the file's own `hw`, and the notes on its quality.
+pub fn of_steps(
+    docs: &[(String, Value)],
+    encoder: Option<&str>,
+    dry: bool,
+) -> Option<(Value, Vec<String>)> {
+    let mut g = Gpu::default();
+    for (name, doc) in docs {
+        g.absorb(name, doc);
+    }
+    if g.steps.is_empty() {
+        return None;
+    }
+    let mut quality: Vec<String> = vec![];
+    for note in g.steps.iter().filter_map(|s| s.quality.clone()) {
+        if !quality.contains(&note) {
+            quality.push(note);
+        }
+    }
+    Some((g.report(encoder, dry), quality))
+}
+
 /// The part of a cache's key the steps' encoders hang on: a file of the chip is not the CPU's bytes.
 pub fn cache_facts() -> (bool, bool, String) {
     let (on, forced) = environment();
