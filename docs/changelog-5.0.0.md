@@ -1,0 +1,52 @@
+## 5.0.0
+
+One program in place of 41 scripts, and nothing to install but FFmpeg. You say what should change, your agent makes one
+call, and the file is measured after it is written. Everything 5.0 does another way than 4.x, call by call, is in
+[docs/changes-5.0.md](docs/changes-5.0.md).
+
+### Added
+
+- `edit`: any number of wishes in one call and one encode: parts, joins, shape, captions, title, text, logo, sound, speed,
+  size, fades, chapters. Captions, chapters and tags move with every cut.
+- `make short`: somebody talking becomes an upright clip: pauses and ums out, the face kept in the frame, words lit up as
+  they are said, loudness set. Too long for the place, it lists the sentences by number to choose from.
+- `edit --behind PHOTO_OR_VIDEO` puts somebody out of a green or blue screen before something else.
+- `edit --smaller` finds the strength at which a picture starts to suffer, and stays one step before it.
+- `review` is an editor in the browser: strike a word and the picture is cut there. `make short --page` writes it as one
+  file that can be sent to somebody.
+- `prove "ffmpeg ..."` says what an FFmpeg command of your own would make, before it touches a file.
+- `look --strip` draws a whole video as one picture and names the moments at which something changes.
+- `setup`, `setup speech` and `doctor`. Speech is heard by the program itself; no other engine is needed.
+- Several agents can hear, correct and caption one video, or work through one folder, at the same time
+  (`caption --split`, `--part`, `--merge`).
+- Subtitles that are in the picture already are found, and left out of a cropped frame (#902).
+
+### Changed
+
+- Quicker, on 65 seconds of 1920x1080 talk and four cores: cut, vertical, captions and loudness together 105.9 s → 22.1 s;
+  loudness 21.1 s → 4.1 s; pauses out 48.4 s → 19.8 s; captions 65.8 s → 36.1 s. A title or a word corrected in a clip of
+  `make short`: 22 s → 8 s (`benchmarks/speed.py`).
+- What an agent reads first is 6,183 characters, down from 15,475. The 24 everyday requests of `benchmarks/tasks.py` take
+  6,157 written tokens, down from 24,666, and come out right 72 times of 72, up from 67.
+- The MCP server is `ffmpeg-skill mcp`: four tools, plain schemas (#948), one form of a call (#853).
+- Results say one fact once, as a number, and `null` with a reason where something was not measured.
+- An option whose old value would silently mean something else is refused with the new call written out: `redact --rect`,
+  `audio --denoise-strength`, `join --allow-silent N`.
+- `check` judges only what you state or the place you name. `export` no longer cuts a video to a place's length by itself.
+- A tool asked for by another name (`blur`, `slowmo`, `pip`) answers with the call that does it.
+
+### Fixed
+
+- `fit --aspect 9:16` gives 1080x1920 instead of a small picture with bars (#860, #936).
+- A second sound track that is left out is named by every command (#935, #939).
+- A mono cutaway in a 5.1 video is heard where it is placed (#947).
+- `render --init` and `--write-project` write nothing in a dry run (#942); six more from #940.
+- Thai, Hindi and other stacked scripts are shaped in every caption (#879); emoji are drawn in colour.
+- Beats: other tempos that fit are named (#887, #895). GIF: frame rate, dither and palette size (#889, #892).
+- Chapters follow a change of speed; interlaced and 10-bit sources are named (#696, #894).
+
+### Removed
+
+- Python. The scripts, `scripts/_contract.py` and `mcp/server.py` are gone: `ffmpeg-skill NAME`, `ffmpeg-skill tools --json`
+  and `ffmpeg-skill mcp` take their place.
+- Other speech engines (`--engine` is taken and not used) and their environment variables.

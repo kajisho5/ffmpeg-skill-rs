@@ -3531,6 +3531,10 @@ def _normalise(value, d: Path):
     a file's mtime, the absolute ffmpeg path at the head of a command, a pid in a staging name, and
     ffmpeg's context addresses."""
     if isinstance(value, dict):
+        # 5.0 names the files that a run which failed had written already
+        if value.get("status") == "failed" and isinstance(value.get("notes"), list):
+            notes = [n for n in value["notes"] if not str(n).endswith("was written before this went wrong, and is not checked")]
+            value = {k: v for k, v in {**value, "notes": notes}.items() if k != "notes" or notes}
         return {k: ("<mtime>" if k == "mtime_ns" else _normalise(v, d)) for k, v in value.items()}
     if isinstance(value, list):
         return [_normalise(v, d) for v in value]
