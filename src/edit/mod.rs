@@ -6,6 +6,7 @@ mod about;
 mod letters;
 pub mod out;
 mod picture;
+mod smaller;
 mod sound;
 mod wish;
 mod work;
@@ -286,7 +287,21 @@ fn make(
         say(&mut c, &["-r", &rate, "-frames:v", &frames]);
         c
     };
-    let crf = Quality::Crf(w.crf.unwrap_or(if w.smaller { 26 } else { 18 }));
+    let mut crf = w.crf.unwrap_or(if w.smaller { 26 } else { 18 });
+    if w.smaller && w.crf.is_none() && w.most_bytes.is_none() && !st().dry_run {
+        ffskill::state::going_on("trying how small it can get before it shows ...");
+        if let Some(found) = smaller::strength(work, &preset, dir) {
+            crf = found.strength;
+            let broke = found.tried.keys().find(|q| **q > crf);
+            work.did.push(match broke {
+                Some(q) => format!(
+                    "as small as it gets before it shows (strength {crf}, {q} was too much)"
+                ),
+                None => format!("as small as it gets (strength {crf}), and nothing shows"),
+            });
+        }
+    }
+    let crf = Quality::Crf(crf);
     let Some(most) = w.most_bytes else {
         return finish(encode(&crf, &preset, &track), work);
     };

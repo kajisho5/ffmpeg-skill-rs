@@ -244,7 +244,7 @@ pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
     (&["--sound-delay", "--audio-delay", "--audio-offset"], "delay", One, "the sound so many seconds later, or earlier: 0.2, -0.2"),
     (&["--for", "--platform"], "place", One, "where it goes: reels, shorts, tiktok, x, linkedin, youtube. Sets frame, loudness and the longest it may be"),
     (&["--max-mb", "--max-size", "--under", "--target-size", "--size-limit"], "most_mb", One, "no bigger than this: 10, 900KB"),
-    (&["--smaller", "--compress"], "smaller", No, "a smaller file that still looks good, about a third of the usual size"),
+    (&["--smaller", "--compress"], "smaller", No, "as small as it gets before it shows: every video is tried at several strengths first"),
     (&["--as", "--format"], "ext", One, "what to make when there is no -o: mp4, webm, gif, jpg, mp3, ..."),
     (&["--at", "--time"], "at", One, "for a picture: the moment to take"),
     (&["--chapters"], "chapters", One, "\"0:00 Intro, 0:20 Talk\", or a file with one on each line"),

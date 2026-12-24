@@ -16,23 +16,23 @@ pub struct Film<W: Write + Seek> {
     pictures: Vec<(u64, u32, u32)>,
 }
 
-fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub(crate) fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut a = ((body.len() + 8) as u32).to_be_bytes().to_vec();
     a.extend(kind);
     a.extend(body);
     a
 }
 
-fn atoms(kind: &[u8; 4], inside: &[Vec<u8>]) -> Vec<u8> {
+pub(crate) fn atoms(kind: &[u8; 4], inside: &[Vec<u8>]) -> Vec<u8> {
     atom(kind, &inside.concat())
 }
 
 /// 32-bit numbers, one after the other.
-fn numbers(n: &[u32]) -> Vec<u8> {
+pub(crate) fn numbers(n: &[u32]) -> Vec<u8> {
     n.iter().flat_map(|v| v.to_be_bytes()).collect()
 }
 
-const UNTURNED: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
+pub(crate) const UNTURNED: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 
 impl<W: Write + Seek> Film<W> {
     /// `rate`: the frame rate of the video this will lie over, as a fraction.

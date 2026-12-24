@@ -117,16 +117,11 @@ pub fn picture(output: &str, quality: &Quality, preset: &str) -> Vec<String> {
         a.extend(args(&["-pix_fmt", "yuv420p"]));
         return a;
     }
-    let mut a = args(&[
-        "-c:v",
-        "libx264",
-        "-preset",
-        preset,
-        "-profile:v",
-        "high",
-        "-pix_fmt",
-        "yuv420p",
-    ]);
+    let mut a = args(&["-c:v", "libx264", "-preset", preset, "-pix_fmt", "yuv420p"]);
+    // 0 loses nothing, which is more than this profile allows
+    if !matches!(quality, Quality::Crf(0)) {
+        a.extend(args(&["-profile:v", "high"]));
+    }
     match quality {
         Quality::Crf(n) => a.extend(["-crf".into(), (*n).min(51).to_string()]),
         Quality::Bits(b) => a.extend([
