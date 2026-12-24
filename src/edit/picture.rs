@@ -110,11 +110,8 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
     } else {
         format!(",settb=AVTB,setpts=PTS/{}-2", w.speed)
     };
-    let pace = if w.speed == 1.0 && f.rate == src.rate {
-        String::new()
-    } else {
-        format!("fps={}:start_time=0,", rate(f.rate))
-    };
+    // also where nothing changes: FFmpeg 7.1 forgets the rate at `setpts`, and `tpad` then holds no picture
+    let pace = format!("fps={}:start_time=0,", rate(f.rate));
     let head = format!(
         "{head}{slower},{pace}tpad=stop_mode=clone:stop_duration=2,trim=end_frame={},",
         p.frames

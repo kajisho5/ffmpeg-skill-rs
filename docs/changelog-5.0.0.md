@@ -18,7 +18,9 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 - `look --strip` draws a whole video as one picture and names the moments at which something changes.
 - `setup`, `setup speech` and `doctor`. Speech is heard by the program itself; no other engine is needed.
 - Several agents can hear, correct and caption one video, or work through one folder, at the same time
-  (`caption --split`, `--part`, `--merge`).
+  (`caption --split`, `--part`, `--merge`). 15 minutes of talk, 224 captions put into another language by one small model:
+  99 s for one agent, 74 s for two, 55 s for four; all captions there and no time changed. Hearing the 15 minutes takes
+  110 s on four cores whoever asks, and is done once.
 - Subtitles that are in the picture already are found, and left out of a cropped frame (#902).
 
 ### Changed
