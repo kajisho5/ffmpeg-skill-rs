@@ -61,6 +61,30 @@ impl Lock {
     }
 
     pub fn acquire(output: &str) -> Result<Lock, Held> {
+        Lock::attempt(output, true)
+    }
+
+    /// The lock of a file only this program reads. While another run holds it this one waits: None when
+    /// `there` says that what the other was making is there. A run never waits for itself.
+    pub fn wait(file: &str, there: impl Fn() -> bool, waiting: impl FnOnce()) -> Option<Lock> {
+        let mut waiting = Some(waiting);
+        loop {
+            match Lock::attempt(file, false) {
+                Ok(lock) => return (!there()).then_some(lock),
+                Err(who) if who.2["pid"] == json!(std::process::id()) => return Some(Lock(None)),
+                Err(_) => {}
+            }
+            if there() {
+                return None;
+            }
+            if let Some(say) = waiting.take() {
+                say();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn attempt(output: &str, say: bool) -> Result<Lock, Held> {
         if output == "-" || output.starts_with("pipe:") || output.starts_with('-') {
             return Ok(Lock(None));
         }
@@ -77,15 +101,19 @@ impl Lock {
         match create(&path) {
             Ok((file, until)) => return held(file, until),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(_) if !say => return Ok(Lock(None)),
             Err(e) => return Ok(without(&path, &abs, &e)),
         }
         let mut who = holder(&path);
         if who.stale {
             match take_over(&path, who) {
                 Over::Taken(file, until, was) => {
-                    say_taken(&path, &abs, &was);
+                    if say {
+                        say_taken(&path, &abs, &was);
+                    }
                     return held(file, until);
                 }
+                Over::Without(_) if !say => return Ok(Lock(None)),
                 Over::Without(e) => return Ok(without(&path, &abs, &e)),
                 Over::Not(now) => who = now,
             }

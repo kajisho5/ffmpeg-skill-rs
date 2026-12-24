@@ -5,11 +5,14 @@
 use crate::analysis::{PROBED_VIDEO, seek_args};
 use crate::runner::{limit_for, require_tool, stream_child, timed_out};
 pub use editing::facts::{Look, Seen};
-use senses::faces::{Finder, sizes};
+use senses::faces::{Face, Finder, sizes};
 use senses::written::Watcher;
+use std::sync::{Mutex, mpsc};
 
 /// How different two pictures are before it is another shot (scdet's own default is 10).
 const ANOTHER_SHOT: f64 = 10.0;
+/// Pictures that are looked at at the same time, at most.
+const EYES: usize = 8;
 
 /// Between two times of a file, `rate` looks a second. `shown`: the size the picture is shown at.
 pub fn look(finder: &Finder, path: &str, shown: (i64, i64), from: f64, to: f64, rate: f64) -> Seen {
@@ -58,14 +61,42 @@ pub fn look(finder: &Finder, path: &str, shown: (i64, i64), from: f64, to: f64, 
     let limit = limit_for(&cmd);
     let mut watcher = Watcher::new(sw, sh);
     let mut grey = vec![0u8; sw * sh];
-    let ran = stream_child(&cmd, pw * ph * 3, limit, |picture| {
-        for (g, p) in grey.chunks_exact_mut(sw).zip(picture.chunks_exact(pw * 3)) {
-            for (g, c) in g.iter_mut().zip(p.as_chunks::<3>().0) {
-                *g = ((29 * c[0] as u32 + 150 * c[1] as u32 + 77 * c[2] as u32) >> 8) as u8;
+    // a face in one picture does not depend on the picture before it, so as many are looked at as there
+    // are cores; only the subtitles are followed from one picture to the next
+    let eyes = std::thread::available_parallelism().map_or(1, |n| n.get().min(EYES));
+    let (hand, pictures) = mpsc::sync_channel::<(usize, Vec<u8>)>(eyes);
+    let pictures = Mutex::new(pictures);
+    let mut found: Vec<(usize, Vec<Face>)> = vec![];
+    let ran = std::thread::scope(|s| {
+        let looking = || {
+            let eye = finder.eye();
+            let mut own = vec![];
+            let next = || pictures.lock().ok()?.recv().ok();
+            while let Some((i, picture)) = next() {
+                own.push((i, eye.faces(&picture, pw, ph)));
             }
+            own
+        };
+        let looking: Vec<_> = (0..eyes).map(|_| s.spawn(looking)).collect();
+        let mut n = 0;
+        let ran = stream_child(&cmd, pw * ph * 3, limit, |picture| {
+            for (g, p) in grey.chunks_exact_mut(sw).zip(picture.chunks_exact(pw * 3)) {
+                for (g, c) in g.iter_mut().zip(p.as_chunks::<3>().0) {
+                    *g = ((29 * c[0] as u32 + 150 * c[1] as u32 + 77 * c[2] as u32) >> 8) as u8;
+                }
+            }
+            watcher.look(&grey);
+            n += 1;
+            hand.send((n - 1, picture)).is_ok()
+        });
+        drop(hand);
+        for l in looking {
+            found.extend(l.join().unwrap_or_default());
         }
-        watcher.look(&grey);
-        let mut faces = finder.faces(&picture, pw, ph);
+        ran
+    });
+    found.sort_by_key(|f| f.0);
+    for (i, mut faces) in found {
         for f in &mut faces {
             // from parts of the padded picture to parts of the picture itself
             (f.x, f.w) = (f.x * kx, f.w * kx);
@@ -74,12 +105,9 @@ pub fn look(finder: &Finder, path: &str, shown: (i64, i64), from: f64, to: f64, 
                 *m = (m.0 * kx, m.1 * ky);
             }
         }
-        seen.looks.push(Look {
-            t: from + seen.looks.len() as f64 / rate,
-            faces,
-        });
-        true
-    });
+        let t = from + i as f64 / rate;
+        seen.looks.push(Look { t, faces });
+    }
     let Some(ran) = ran else {
         timed_out(&cmd, limit.unwrap_or(0.0));
     };

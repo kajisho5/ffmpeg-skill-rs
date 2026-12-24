@@ -48,6 +48,8 @@ use crate::text_tables::SHAPING_SCRIPTS;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
+mod parts;
+
 const TOOL: &str = "caption";
 const POSITIONS: [&str; 7] = [
     "bottom",
@@ -182,6 +184,13 @@ pub fn options() -> Vec<Opt> {
     let mut o = vec![
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         choice(&["--mode"], "mode", &["burn", "mux"], "burn"),
+        opt(
+            &["--soft", "--mux"],
+            "soft",
+            Ty::Flag,
+            "the same as --mode mux: a track that can be switched on and off",
+            Val::Bool(false),
+        ),
         opt(
             &["--audio-stream"],
             "audio_stream",
@@ -389,6 +398,7 @@ pub fn options() -> Vec<Opt> {
         opt(&["--write-ass"], "write_ass", Ty::Str, "", Val::None),
         choice(&["--preset"], "preset", &X264_PRESETS, "medium"),
     ];
+    o.extend(parts::options());
     o.extend(common(18));
     o
 }
@@ -2359,8 +2369,12 @@ pub fn main() {
     let crf = a.int("crf").unwrap_or(18) as i64;
     let preset = a.str("preset").unwrap();
     let input: Option<String> = Some(a.input.clone()).filter(|i| !i.is_empty());
-    let mode = a.str("mode").unwrap();
+    let mode = match a.flag("soft") {
+        true => "mux".into(),
+        false => a.str("mode").unwrap(),
+    };
     let nonempty = |k: &str| a.str(k).filter(|s| !s.is_empty());
+    let parts = parts::asked(&a, input.as_deref());
 
     let brand_path = nonempty("brand");
     let has_brand = brand_path.is_some();
@@ -2574,9 +2588,12 @@ pub fn main() {
     let srt_list = a.list("srt");
     let text_arg = nonempty("text");
     let transcribe = a.flag("transcribe");
-    // the cues this run makes itself, from a text or from what is said
-    let own_cues = transcribe || text_arg.is_some();
-    if srt_list.is_empty() && ass_arg.is_none() && !own_cues {
+    let merging = parts.as_ref().is_some_and(|p| p.merge);
+    // the cues this run makes itself, from a text or from what is said, or puts together
+    let own_cues = transcribe || text_arg.is_some() || merging;
+    // a subtitle file and nothing else
+    let alone = own_cues && nonempty("output").is_some_and(|o| o.to_lowercase().ends_with(".srt"));
+    if srt_list.is_empty() && ass_arg.is_none() && !own_cues && parts.is_none() {
         die("give one of --srt, --ass, --text or --transcribe");
     }
     let max_lines = a.int("max_lines").unwrap_or(2) as i64;
@@ -2663,7 +2680,7 @@ pub fn main() {
                 "pick the file that carries the sound, or write the cues with --text",
             );
         }
-        if !mux {
+        if !mux && !alone && (parts.is_none() || merging) {
             require_filter(
                 if ass_arg.is_some() || animate != "none" || karaoke {
                     "ass"
@@ -2903,6 +2920,30 @@ pub fn main() {
         }
     }
     let mut srt_path = srt_first.clone();
+    let (model, engine) = (nonempty("model"), nonempty("engine"));
+    let ask = heard::Ask {
+        stream: audio_stream,
+        language: language.as_deref(),
+        model: model.as_deref(),
+        engine: engine.as_deref(),
+        fillers: false,
+        within: None,
+        names: &[],
+        otherwise: "write the cues by hand with --text",
+    };
+    let mut merged = None;
+    if let (Some(p), Some(inp)) = (&parts, &input) {
+        let video = parts::Video {
+            path: inp,
+            seconds: meta["duration"].as_f64().unwrap_or(0.0),
+            sound: truthy(&meta["audio"]),
+            stream: audio_stream,
+        };
+        if !p.merge {
+            parts::split(p, &c, &video, srt_first.as_deref(), &ask);
+        }
+        merged = Some(parts::merge(p, &video));
+    }
 
     let mut claims = Claims { claimed: vec![] };
     let side_inputs = |text: &Option<String>, ass: &Option<String>| -> Vec<String> {
@@ -2927,7 +2968,9 @@ pub fn main() {
     if transcribe && input.is_none() {
         die("--transcribe needs the input video");
     }
-    if transcribe {
+    if alone {
+        up_front.push((output_flag.clone().unwrap(), "SRT"));
+    } else if transcribe || merging {
         up_front.push((
             write_srt_flag.clone().unwrap_or_else(|| {
                 format!("{}.srt", splitext_root(planned_out.as_deref().unwrap()))
@@ -2942,7 +2985,7 @@ pub fn main() {
         };
         up_front.push((p, "SRT"));
     }
-    if let Some(inp) = &input {
+    if let Some(inp) = input.as_ref().filter(|_| !alone) {
         let po = planned_out.clone().unwrap();
         if (c.animate != "none" || c.karaoke) && ass_arg.is_none() {
             up_front.push((
@@ -2975,15 +3018,6 @@ pub fn main() {
     if transcribe {
         let inp = input.as_deref().unwrap();
         let path = up_front[0].0.clone();
-        let (model, engine) = (nonempty("model"), nonempty("engine"));
-        let ask = heard::Ask {
-            stream: audio_stream,
-            language: language.as_deref(),
-            model: model.as_deref(),
-            engine: engine.as_deref(),
-            fillers: false,
-            otherwise: "write the cues by hand with --text",
-        };
         if dry {
             heard::listener(&ask);
             info(&format!(
@@ -3002,6 +3036,15 @@ pub fn main() {
             info(&format!("wrote {path} ({} cues)", cues.len()));
             transcription = Some(heard.facts());
         }
+        srt_path = Some(path);
+    } else if let Some(m) = &merged {
+        let path = up_front[0].0.clone();
+        c.language.get_or_insert(m.language.clone());
+        cues = c.lay_out(&m.cues).0;
+        if !dry {
+            write_srt(&cues, &path);
+        }
+        info(&format!("wrote {path} ({} cues)", cues.len()));
         srt_path = Some(path);
     } else if let Some(t) = &text_arg {
         let video = &meta["video"];
@@ -3025,11 +3068,7 @@ pub fn main() {
                 DieOpts::default(),
             );
         }
-        let path = match (&write_srt_flag, &input) {
-            (Some(w), _) => w.clone(),
-            (None, Some(_)) => format!("{}.srt", splitext_root(planned_out.as_deref().unwrap())),
-            (None, None) => format!("{}.srt", splitext_root(t)),
-        };
+        let path = up_front[0].0.clone();
         srt_path = Some(path.clone());
         if !dry {
             write_srt(&cues, &path);
@@ -3044,17 +3083,19 @@ pub fn main() {
             None => String::new(),
         };
         info(&format!("wrote {path} ({} cues{tc})", cues.len()));
-        if input.is_none() {
-            // the cues were not drawn on anything
-            emit(
-                &path,
-                vec![
-                    ("caption".into(), Value::Object(c.caption_stats.clone())),
-                    ("unverified".into(), json!([])),
-                ],
-            );
-            crate::state::leave();
-        }
+    }
+    if let Some(path) = srt_path
+        .as_deref()
+        .filter(|_| own_cues && (alone || input.is_none()))
+    {
+        // the cues are not drawn on anything
+        let mut doc: Vec<(String, Value)> =
+            vec![("caption".into(), Value::Object(c.caption_stats.clone()))];
+        doc.extend(transcription.map(|t| ("transcription".into(), t)));
+        doc.extend(merged.map(|m| ("parts".into(), m.facts)));
+        doc.push(("unverified".into(), json!([])));
+        emit(path, doc);
+        crate::state::leave();
     }
     let Some(inp) = input.clone() else {
         die("input video is required unless you only use --text/--write-srt");
@@ -3484,6 +3525,8 @@ pub fn main() {
         if !notes.is_empty() {
             extra.push(("notes".into(), json!(notes)));
         }
+        extra.extend(transcription.map(|t| ("transcription".into(), t)));
+        extra.extend(merged.map(|m| ("parts".into(), m.facts)));
         emit(&output, extra);
         return;
     }
@@ -3950,6 +3993,9 @@ pub fn main() {
     }
     if let Some(facts) = transcription {
         extra.push(("transcription".into(), facts));
+    }
+    if let Some(m) = merged {
+        extra.push(("parts".into(), m.facts));
     }
     if let Some(plan) = emoji_plan {
         extra.push((

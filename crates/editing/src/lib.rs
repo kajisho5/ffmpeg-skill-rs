@@ -14,6 +14,7 @@ pub mod near;
 pub mod pace;
 pub mod page;
 pub mod pages;
+pub mod parts;
 pub mod places;
 pub mod plan;
 pub mod sentences;

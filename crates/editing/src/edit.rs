@@ -47,6 +47,8 @@ pub struct Edit {
     /// What the word said at a moment should have been. Empty: it is said but not written.
     pub fix: Vec<(f64, String)>,
     pub pauses: bool,
+    /// Leave every "um" in.
+    pub ums: bool,
     pub captions: bool,
     pub old_captions: Old,
     pub style: String,
@@ -74,6 +76,7 @@ impl Default for Edit {
             cut: vec![],
             fix: vec![],
             pauses: false,
+            ums: false,
             captions: true,
             old_captions: Old::Auto,
             style: "bold".into(),
@@ -219,6 +222,7 @@ impl Edit {
         put("cut", !self.cut.is_empty(), json!(self.cut));
         put("fix", !self.fix.is_empty(), json!(self.fix));
         put("pauses", self.pauses, json!(true));
+        put("ums", self.ums, json!(true));
         put("captions", !self.captions, json!(false));
         put(
             "old_captions",
@@ -274,6 +278,7 @@ impl Edit {
                         .ok_or_else(wrong)?;
                 }
                 "pauses" => e.pauses = yes()?,
+                "ums" => e.ums = yes()?,
                 "captions" => e.captions = yes()?,
                 "old_captions" => {
                     let name = text()?;
@@ -301,7 +306,7 @@ impl Edit {
                 }
                 "lufs" => e.lufs = number()?,
                 _ => {
-                    const KNOWN: [&str; 18] = [
+                    const KNOWN: [&str; 19] = [
                         "for",
                         "frame",
                         "max_seconds",
@@ -310,6 +315,7 @@ impl Edit {
                         "cut",
                         "fix",
                         "pauses",
+                        "ums",
                         "captions",
                         "old_captions",
                         "style",

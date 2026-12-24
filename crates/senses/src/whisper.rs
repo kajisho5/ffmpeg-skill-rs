@@ -10,12 +10,14 @@ use crate::voice;
 use editing::breaks;
 pub use editing::facts::Word;
 use editing::pace;
-use rten::{Model, NodeId, Value, ValueOrView};
+use rten::{Model, NodeId, RunOptions, ThreadPool, Value, ValueOrView};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
 use serde_json::Value as Json;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, mpsc};
 
 /// The files a model's folder holds.
 pub const FILES: [&str; 5] = [
@@ -34,11 +36,32 @@ const LONG_SILENCE: f64 = 4.0;
 const MARGIN: f64 = 0.2;
 /// Tokens one window can hold (whisper's own limit is 224).
 const MOST_TOKENS: usize = 220;
+/// Windows that are heard at the same time, at most: each needs about 300 MB while it is.
+const AT_ONCE: usize = 4;
 
 #[derive(Clone, Debug, Default)]
 pub struct Heard {
     pub language: String,
     pub words: Vec<Word>,
+}
+
+/// What is listened to.
+#[derive(Clone, Copy)]
+pub struct Track<'a> {
+    /// 16 kHz, one channel.
+    pub pcm: &'a [f32],
+    /// Where somebody speaks in it: [`voice::chances`].
+    pub chances: &'a [f32],
+    /// The windows outside this stretch are left out. What is heard in the others is what is heard in
+    /// them when all of it is listened to, and the times stay those of the track.
+    pub within: Option<(f64, f64)>,
+}
+
+impl Track<'_> {
+    /// The windows it is listened to in, the silence between them left out.
+    pub fn windows(&self) -> Vec<(f64, f64)> {
+        windows(self.chances, self.pcm.len() as f64 / RATE)
+    }
 }
 
 /// How to listen, beyond the language.
@@ -212,9 +235,9 @@ fn walk(m: &[f32], rows: usize, columns: usize) -> Vec<usize> {
     begins
 }
 
-/// The windows to listen to: whole stretches of speech put together up to [`WINDOW`] seconds. A
-/// stretch longer than that is divided where the voice is weakest.
-fn windows(chances: &[f32], seconds: f64) -> Vec<(f64, f64)> {
+/// Whole stretches of speech put together up to [`WINDOW`] seconds, with a silence between two of them. A
+/// stretch longer than that is divided where the voice is weakest, and then there is none.
+pub fn stretches(chances: &[f32]) -> Vec<(f64, f64)> {
     let step = voice::STEP as f64 / RATE;
     let mut parts = vec![];
     for (mut a, b) in voice::spans(chances, 0.25, 0.1) {
@@ -239,6 +262,12 @@ fn windows(chances: &[f32], seconds: f64) -> Vec<(f64, f64)> {
             _ => out.push((a, b)),
         }
     }
+    out
+}
+
+/// The windows to listen to: the [`stretches`], each with a little of the silence round it.
+fn windows(chances: &[f32], seconds: f64) -> Vec<(f64, f64)> {
+    let out = stretches(chances);
     let n = out.len();
     (0..n)
         .map(|i| {
@@ -404,6 +433,7 @@ impl Listener {
         sound: &Value,
         memory: Option<&[Value]>,
         wanted: &[NodeId],
+        on: &RunOptions,
     ) -> Result<Vec<Value>, String> {
         let id = |n: &str| self.decoder.node_id(n).map_err(|e| format!("{n}: {e}"));
         let mut inputs: Vec<(NodeId, ValueOrView)> = vec![
@@ -430,14 +460,14 @@ impl Listener {
             ));
         }
         self.decoder
-            .run(inputs, wanted, None)
+            .run(inputs, wanted, Some(on.clone()))
             .map_err(|e| format!("decoder: {e}"))
     }
 
-    fn encode(&self, mel: Vec<f32>) -> Result<Value, String> {
+    fn encode(&self, mel: Vec<f32>, on: &RunOptions) -> Result<Value, String> {
         let mel = NdTensor::from_data([1, self.bands, COLUMNS], mel);
         self.encoder
-            .run_one(mel.view().into(), None)
+            .run_one(mel.view().into(), Some(on.clone()))
             .map_err(|e| format!("encoder: {e}"))
     }
 
@@ -445,7 +475,14 @@ impl Listener {
     fn language_chances(&self, sound: &Value) -> Result<Vec<f32>, String> {
         let logits = self.decoder.node_id("logits").map_err(|e| e.to_string())?;
         let (_, row) = end_rows(
-            self.turn(&[self.start], sound, None, &[logits])?.remove(0),
+            self.turn(
+                &[self.start],
+                sound,
+                None,
+                &[logits],
+                &RunOptions::default(),
+            )?
+            .remove(0),
             0,
         )?;
         let of: Vec<f32> = self
@@ -463,6 +500,7 @@ impl Listener {
         language: i32,
         leaning: &Leaning,
         voiced: &[bool],
+        on: &RunOptions,
     ) -> Result<Tokens, String> {
         let columns = voiced.len();
         let id = |n: &str| self.decoder.node_id(n).map_err(|e| format!("{n}: {e}"));
@@ -491,7 +529,7 @@ impl Listener {
         loop {
             let first = memory.is_empty();
             let mut out = self
-                .turn(&say, sound, (!first).then_some(&memory[..]), &wanted)?
+                .turn(&say, sound, (!first).then_some(&memory[..]), &wanted, on)?
                 .into_iter();
             let at = if first { begins } else { 0 };
             let (opening, mut row) = end_rows(out.next().ok_or("no logits")?, at)?;
@@ -670,56 +708,67 @@ impl Listener {
         language: Option<&str>,
         told: impl FnMut(f64, &[Word]),
     ) -> Result<Heard, String> {
-        self.listen_so(pcm, language, |_| Manner::default(), told)
+        let track = Track {
+            pcm,
+            chances: &voice::chances(pcm),
+            within: None,
+        };
+        self.listen_so(track, language, |_| Manner::default(), told)
     }
 
     /// [`Listener::listen`] in the manner `how` gives for the language, once that is known.
     pub fn listen_so(
         &self,
-        pcm: &[f32],
+        track: Track,
         language: Option<&str>,
         how: impl Fn(&str) -> Manner,
         mut told: impl FnMut(f64, &[Word]),
     ) -> Result<Heard, String> {
-        let chances = voice::chances(pcm);
-        let parts = windows(&chances, pcm.len() as f64 / RATE);
-        let speaking = voice::sure(&chances);
-        let mut heard = Heard {
-            language: language.unwrap_or("").to_string(),
-            words: vec![],
+        let (pcm, chances) = (track.pcm, track.chances);
+        let mut parts = track.windows();
+        let first = parts.first().copied();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        // the last digits of a sum depend on how many cores work on it: a window gets as many when only
+        // a part of the track is listened to, and what is heard in it is the same to the thousandth
+        let side_by_side = parts.len().clamp(1, cores.min(AT_ONCE));
+        if let Some((from, to)) = track.within {
+            parts.retain(|w| (from..to).contains(&((w.0 + w.1) / 2.0)));
+        }
+        let speaking = voice::sure(chances);
+        let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());
+        let part = |from: f64, to: f64| &pcm[sample(from)..sample(to)];
+        // the first window of the track tells the language, whichever are listened to
+        let mut opening = None;
+        let (language, code) = match (language, first) {
+            (Some(l), _) => {
+                let known = self.languages.iter().find(|(k, _)| k == l).cloned();
+                known.ok_or_else(|| format!("this model does not know the language {l:?}"))?
+            }
+            (None, Some((from, to))) => {
+                let mel = log_mel(part(from, to), self.bands);
+                let sound = self.encode(mel, &RunOptions::default())?;
+                let c = self.language_chances(&sound)?;
+                opening = Some(sound).filter(|_| parts.first() == Some(&(from, to)));
+                self.languages[best(&c)].clone()
+            }
+            (None, None) => Default::default(),
         };
-        let mut code = match language {
-            Some(l) => Some(
-                self.languages
-                    .iter()
-                    .find(|(k, _)| k == l)
-                    .ok_or_else(|| format!("this model does not know the language {l:?}"))?
-                    .1,
-            ),
-            None => None,
-        };
-        let mut leaning: Option<Leaning> = None;
-        // where the sound changes, to find the ends of an "um"
-        let mut changes: Vec<f32> = vec![];
-        let mut wanted: Vec<String> = vec![];
-        let mut hear = |from: f64, to: f64| -> Result<Vec<Word>, String> {
-            let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());
-            let part = &pcm[sample(from)..sample(to)];
+        let opening = Mutex::new(opening);
+        let manner = how(&language);
+        let wanted: Vec<String> = manner.rather.iter().map(|w| plain(w)).collect();
+        let leaning = self.leaning(&manner);
+        type Turns = (f64, Vec<f32>);
+        // the words of a stretch, and where the sound changes in it, to find the ends of an "um"
+        let hear = |from: f64, to: f64, known: Option<Value>, on: &RunOptions| {
+            let part = part(from, to);
             let mel = log_mel(part, self.bands);
-            let turns = pace::changes((part.len() / HOP).min(COLUMNS), self.bands, |band, t| {
-                mel[band * COLUMNS + t]
-            });
-            let sound = self.encode(mel)?;
-            let lang = match code {
-                Some(c) => c,
-                None => {
-                    let c = self.language_chances(&sound)?;
-                    let i = best(&c);
-                    heard.language = self.languages[i].0.clone();
-                    code = Some(self.languages[i].1);
-                    self.languages[i].1
-                }
+            let turns = match wanted.is_empty() {
+                true => vec![],
+                false => pace::changes((part.len() / HOP).min(COLUMNS), self.bands, |band, t| {
+                    mel[band * COLUMNS + t]
+                }),
             };
+            let sound = known.map_or_else(|| self.encode(mel, on), Ok)?;
             let columns = (part.len() / HOP / 2).clamp(1, COLUMNS / 2);
             let voiced: Vec<bool> = (0..columns)
                 .map(|c| {
@@ -728,42 +777,84 @@ impl Listener {
                     (a..=b).any(|i| speaking.get(i) == Some(&true))
                 })
                 .collect();
-            let leaning = leaning.get_or_insert_with(|| {
-                let manner = how(&heard.language);
-                wanted = manner.rather.iter().map(|w| plain(w)).collect();
-                self.leaning(&manner)
-            });
-            if !wanted.is_empty() {
-                let first = (from * 100.0).round() as usize;
-                changes.resize(changes.len().max(first + turns.len()), 0.0);
-                changes[first..first + turns.len()].copy_from_slice(&turns);
-            }
-            let tokens = self.decode(&sound, lang, leaning, &voiced)?;
-            let mut words = self.words(&tokens, &heard.language);
+            let tokens = self.decode(&sound, code, &leaning, &voiced, on)?;
+            let mut words = self.words(&tokens, &language);
             for w in &mut words {
                 w.start += from;
                 w.end = (w.end + from).min(to);
             }
-            Ok(words)
+            Ok::<_, String>((words, (from, turns)))
         };
-        let mut all: Vec<Word> = vec![];
-        for (from, to) in parts {
-            let mut words = hear(from, to)?;
+        let window = |i: usize, on: &RunOptions| -> Result<(Vec<Word>, Vec<Turns>), String> {
+            let (from, to) = parts[i];
+            let known = opening
+                .lock()
+                .ok()
+                .filter(|_| i == 0)
+                .and_then(|mut o| o.take());
+            let (mut words, turns) = hear(from, to, known, on)?;
+            let mut turns = vec![turns];
             // the model sometimes passes over a sentence or two: what it said nothing about, although
             // somebody speaks, it is asked about on its own
             for (a, b) in skipped(&speaking, &words, from, to) {
-                let more = hear(a, b)?;
+                let (more, t) = hear(a, b, None, on)?;
                 let at = words
                     .iter()
                     .position(|w| w.start >= a)
                     .unwrap_or(words.len());
                 words.splice(at..at, more);
+                turns.push(t);
             }
-            all.extend(words);
-            told(to, &all);
-        }
-        heard.words = all;
-        let said = pace::speech(pcm, &chances, &heard.words);
+            Ok((words, turns))
+        };
+        // every window stands alone, so several are heard at the same time: a word follows from the word
+        // before it, and one window alone keeps only one core busy most of the time
+        let at_once = parts.len().min(side_by_side);
+        let next = AtomicUsize::new(0);
+        let mut all: Vec<Word> = vec![];
+        let mut changes: Vec<f32> = vec![];
+        let (tell, listened) = mpsc::channel();
+        std::thread::scope(|s| {
+            for _ in 0..at_once {
+                let (tell, next, window, windows) = (tell.clone(), &next, &window, parts.len());
+                s.spawn(move || {
+                    let mut on = RunOptions::default();
+                    if side_by_side > 1 {
+                        let own = ThreadPool::with_num_threads(cores / side_by_side);
+                        on = on.with_thread_pool(Some(Arc::new(own)));
+                    }
+                    loop {
+                        let i = next.fetch_add(1, Relaxed);
+                        if i >= windows || tell.send((i, window(i, &on))).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            drop(tell);
+            let listened = listened; // gone with an early return, and then nobody goes on
+            let mut waiting: Vec<_> = parts.iter().map(|_| None).collect();
+            let mut done = 0;
+            for (i, got) in listened {
+                waiting[i] = Some(got?);
+                while let Some((words, turns)) = waiting.get_mut(done).and_then(Option::take) {
+                    for (from, t) in turns.into_iter().filter(|t| !t.1.is_empty()) {
+                        let first = (from * 100.0).round() as usize;
+                        changes.resize(changes.len().max(first + t.len()), 0.0);
+                        changes[first..first + t.len()].copy_from_slice(&t);
+                    }
+                    all.extend(words);
+                    told(parts[done].1, &all);
+                    done += 1;
+                }
+            }
+            Ok::<_, String>(())
+        })?;
+        let mut heard = Heard {
+            language,
+            words: all,
+        };
+        let said = pace::speech(pcm, chances, &heard.words);
         pace::settle(&mut heard.words, &said);
         let unspaced = breaks::unspaced(&heard.language);
         let hesitations = runs(&heard.words, &wanted, unspaced);

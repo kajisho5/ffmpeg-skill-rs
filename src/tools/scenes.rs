@@ -468,6 +468,8 @@ fn find(a: &Parsed, input: &str) -> Vec<(String, Value)> {
                 ));
             }
             let ask = heard::Ask {
+                within: None,
+                names: &[],
                 otherwise: "pass a transcript with word timings as --words",
                 ..Default::default()
             };

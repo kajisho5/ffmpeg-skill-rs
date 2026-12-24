@@ -57,6 +57,8 @@ fn heard_here(a: &Parsed, input: &str, language: Option<&str>, fillers: bool) ->
             model: arg_str(a, "model").as_deref(),
             engine: arg_str(a, "engine").as_deref(),
             fillers,
+            within: None,
+            names: &[],
             otherwise: "pass a transcript with word timings as --words",
             ..Default::default()
         },

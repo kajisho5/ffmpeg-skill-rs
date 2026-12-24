@@ -4,9 +4,10 @@
 //! Everything is in parts of the picture as it is shown: x 0.0 is its left edge and 1.0 its right
 //! one, so a crop or a later scale needs no other number.
 
-use rten::{Model, NodeId, ValueOrView};
+use rten::{Model, NodeId, RunOptions, ThreadPool, ValueOrView};
 use rten_tensor::NdTensor;
 use rten_tensor::prelude::*;
+use std::sync::Arc;
 
 pub use editing::facts::Face;
 
@@ -44,6 +45,23 @@ impl Finder {
         }
     }
 
+    /// Somebody who looks at one picture after the other. One core is enough for a picture: several of
+    /// them, each with a picture of their own, are far quicker than all cores at the same one.
+    pub fn eye(&self) -> Eye<'_> {
+        let own = Arc::new(ThreadPool::with_num_threads(1));
+        Eye {
+            finder: self,
+            on: RunOptions::default().with_thread_pool(Some(own)),
+        }
+    }
+}
+
+pub struct Eye<'a> {
+    finder: &'a Finder,
+    on: RunOptions,
+}
+
+impl Eye<'_> {
     /// The faces in one BGR picture of `w` x `h` pixels, both multiples of 32.
     pub fn faces(&self, bgr: &[u8], w: usize, h: usize) -> Vec<Face> {
         let n = w * h;
@@ -54,11 +72,13 @@ impl Finder {
             planes[2 * n + i] = px[2] as f32;
         }
         let picture = NdTensor::from_data([1, 3, h, w], planes);
-        let Ok(out) = self.model.run(
-            vec![(self.input, ValueOrView::from(picture.view()))],
-            &self.outputs,
-            None,
-        ) else {
+        let Finder {
+            model,
+            input,
+            outputs,
+        } = self.finder;
+        let shown = vec![(*input, ValueOrView::from(picture.view()))];
+        let Ok(out) = model.run(shown, outputs, Some(self.on.clone())) else {
             return vec![];
         };
         let out: Vec<Vec<f32>> = out
@@ -134,6 +154,7 @@ mod tests {
     #[test]
     fn the_model_loads_and_a_plain_picture_has_no_face() {
         let finder = Finder::new();
-        assert!(finder.faces(&vec![90; 640 * 384 * 3], 640, 384).is_empty());
+        let plain = vec![90; 640 * 384 * 3];
+        assert!(finder.eye().faces(&plain, 640, 384).is_empty());
     }
 }

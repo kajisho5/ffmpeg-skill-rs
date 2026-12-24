@@ -151,6 +151,8 @@ pub struct Heard {
     pub from: String,
     /// The words are known (heard or given), even if there are none.
     pub known: bool,
+    /// Where somebody only hesitates ("um", "えー"). None of them is among the words; `speech` holds them.
+    pub ums: Vec<(f64, f64)>,
     pub sentences: Vec<Sentence>,
 }
 
@@ -172,6 +174,7 @@ impl Heard {
             language,
             from,
             known,
+            ums: vec![],
             sentences,
         }
     }

@@ -95,7 +95,7 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | it ready for a place | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
 | words on it | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--text "ANNA@1-4"` · `--logo logo.png` |
 | other sound | `--lufs -14` · `--clean` (hum and noise out) · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--sound-delay 0.2` · `--mute` |
-| no pauses, another speed, fades | `--no-pauses` · `--trim` (silence at the ends) · `--speed 2` · `--fade 1` |
+| no pauses, no ums, another speed, fades | `--no-pauses` · `--no-ums` · `--trim` (silence at the ends) · `--speed 2` · `--fade 1` |
 | other light | `--brightness +10%` · `--contrast +10%` · `--saturation -20%` · `--grayscale` |
 | chapters and tags | `--chapters "0:00 Intro, 0:20 Talk"` · `--tag artist=Anna` · `--no-tags` |
 | a small file | `--max-mb 10` · `--smaller` · `--size 720p` |

@@ -46,7 +46,7 @@ fn tools() -> Value {
     true; for (tiktok reels shorts x linkedin youtube: that place's frame and loudness); rotate (90), flip (\"h\"), fps, \
     grayscale: true, brightness (\"+10%\"), contrast, saturation; captions (a file, or \"auto\" from the speech), \
     captions_to (\"out.srt\" or \"track\", not on the picture), title, text ([\"ANNA@1-4\"], text_at \"bottom-left\"), logo; \
-    fade, fade_in, fade_out (seconds); speed (2), no_pauses: true, trim: true (silence at both ends); mute: true, lufs \
+    fade, fade_in, fade_out (seconds); speed (2), no_pauses: true, no_ums: true (every um and uh out), trim: true (silence at both ends); mute: true, lufs \
     (-14), clean: true (hum and noise out), gain (dB), audio (instead of its own), music (under it); chapters (\"0:00 \
     Intro, 0:20 Talk\"), tag ([\"artist=Anna\"]); at (the moment, for one picture); overwrite: true"
                     }
@@ -56,7 +56,7 @@ fn tools() -> Value {
         },
         {
             "name": "make_short",
-            "description": "Somebody talks: a vertical clip with the pauses out, the face in the frame, captions lit word by \
+            "description": "Somebody talks: a vertical clip with the pauses and ums out, the face in the frame, captions lit word by \
     word and the loudness set. Too long for the place: it answers with the sentences by number and writes nothing; choose \
     the best and call again with keep.",
             "inputSchema": {

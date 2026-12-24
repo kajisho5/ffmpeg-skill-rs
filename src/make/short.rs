@@ -89,7 +89,17 @@ fn options() -> Vec<Opt> {
             "sentences",
             "only list what is said, numbered, and write nothing",
         ),
+        text(
+            "--part",
+            "part",
+            "with --sentences: only a part of the list, 2/4 is the second of four. The numbers stay the same, so several agents can read a long talk at the same time and name the best of their part",
+        ),
         flag("--keep-pauses", "keep_pauses", "leave the pauses in"),
+        flag(
+            "--keep-ums",
+            "keep_ums",
+            "leave every um and uh in; they are taken out where a speech model listens",
+        ),
         text(
             "--captions",
             "captions",
@@ -197,6 +207,9 @@ fn wanted(a: &Parsed) -> Edit {
     if let Some(v) = a.float("max_seconds") {
         e.most = Some(v);
     }
+    if a.flag("keep_ums") {
+        e.ums = true;
+    }
     if a.flag("keep_pauses") {
         e.pauses = true;
     }
@@ -285,7 +298,12 @@ fn named(e: &mut Edit, a: &Parsed, h: &Heard) {
         }
         hits
     };
+    let hesitating = ffskill::heard::ums(&h.language);
     for text in &gone {
+        // every one of them goes anyway
+        if !e.ums && hesitating.contains(&ffskill::words::plain(text).as_str()) {
+            continue;
+        }
         for (first, last) in said("--take-out", text) {
             e.cut.push((h.words[first].start, h.words[last].end));
         }
@@ -327,7 +345,12 @@ fn ask(
     kept: &[(f64, f64)],
     most: f64,
     only_list: bool,
+    part: Option<(usize, usize)>,
 ) -> ! {
+    // more to read than one agent has to read alone
+    const LONG: usize = 200;
+    let all = h.sentences.len();
+    let listed = part.map_or(0..all, |(k, n)| share(&h.sentences, k, n));
     let long: f64 = kept.iter().map(|k| k.1 - k.0).sum();
     let own =
         |s: &sentences::Sentence| pace::moved_near(s.end, kept) - pace::moved_near(s.start, kept);
@@ -359,18 +382,70 @@ fn ask(
             .sentences
             .iter()
             .enumerate()
+            .filter(|(i, _)| listed.contains(i))
             .map(|(i, s)| json!([i + 1, few(own(s)), s.text]));
         doc.insert("sentences".into(), list.collect());
+        if part.is_some() {
+            doc.insert("of".into(), json!(all));
+        } else if all > LONG {
+            doc.insert("share".into(), json!(shared(input, only)));
+        }
         println!("{}", Value::Object(doc));
     } else {
         for (i, s) in h.sentences.iter().enumerate() {
-            println!("{} ({:.1} s) {}", i + 1, own(s), s.text);
+            if listed.contains(&i) {
+                println!("{} ({:.1} s) {}", i + 1, own(s), s.text);
+            }
         }
         if !only_list {
             eprintln!("{why}\n{next}");
         }
+        if part.is_none() && all > LONG {
+            eprintln!("{}", shared(input, only));
+        }
     }
     std::process::exit(if only_list { 0 } else { NEEDS_CHOICE });
+}
+
+/// How several agents read a long list.
+fn shared(input: &str, only: Option<&str>) -> String {
+    format!(
+        "four agents can read a quarter each: ffmpeg-skill make short {}{} --sentences --part 1/4 (to 4/4); the numbers are the same",
+        ffskill::py::shell_quote(input),
+        only.map_or(String::new(), |o| format!(" --only {o}")),
+    )
+}
+
+/// The sentences of part `k` of `n`, each with about as much to read.
+fn share(all: &[sentences::Sentence], k: usize, n: usize) -> std::ops::Range<usize> {
+    let long = |s: &sentences::Sentence| s.text.chars().count() as f64;
+    let work: Vec<_> = all.iter().map(|s| (s.start, s.end, long(s))).collect();
+    let end = all.last().map_or(0.0, |s| s.end + 1.0);
+    let parts = editing::parts::divide(&work, end, n);
+    let Some(p) = parts.get(k - 1) else {
+        return 0..0; // fewer sentences than parts: the others have them all
+    };
+    let first = |t: f64| all.partition_point(|s| (s.start + s.end) / 2.0 < t);
+    first(p.start)..first(p.end)
+}
+
+/// `2/4`, the second of four.
+fn part(text: &str) -> (usize, usize) {
+    let two = text.split_once('/').and_then(|(k, n)| {
+        let of = |t: &str| {
+            t.trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=200).contains(n))
+        };
+        Some((of(k)?, of(n)?)).filter(|(k, n)| k <= n)
+    });
+    two.unwrap_or_else(|| {
+        die_hint(
+            format!("--part {text} is no part"),
+            "--part 2/4 is the second of four",
+        )
+    })
 }
 
 pub fn main() {
@@ -383,6 +458,13 @@ pub fn main() {
     let mut e = wanted(&a);
     let src = Source::open(&a.input);
     let output = text("output").unwrap_or_else(|| super::output_for(&a.input, &e));
+    let part = text("part").map(|p| part(&p));
+    if part.is_some() && !a.flag("sentences") {
+        die_hint(
+            "--part is a part of the list --sentences gives",
+            "add --sentences",
+        );
+    }
     let cache = Cache::about(&src.path, !a.flag("no_cache"));
 
     // what is so
@@ -401,12 +483,12 @@ pub fn main() {
     let only = text("only");
     let asked = (a.input.as_str(), only.as_deref());
     if a.flag("sentences") {
-        ask(asked, &h, &kept, e.most(), true);
+        ask(asked, &h, &kept, e.most(), true, part);
     }
     let long: f64 = kept.iter().map(|k| k.1 - k.0).sum();
     if long > e.most() + 0.05 {
         if h.sentences.len() > 1 {
-            ask(asked, &h, &kept, e.most(), false);
+            ask(asked, &h, &kept, e.most(), false, None);
         }
         die_hint(
             format!(
@@ -546,7 +628,23 @@ fn did(src: &Source, h: &Heard, e: &Edit, plan: &plan::Plan, made: &render::Made
     }
     let taken = src.seconds - plan.seconds();
     if taken > 0.25 {
-        did.push(format!("took out {taken:.1} of {:.1} s", src.seconds));
+        let near = |u: &&(f64, f64)| {
+            let by = |k: &(f64, f64)| (u.0 - k.1).abs() < 1.5 || (k.0 - u.1).abs() < 1.5;
+            !e.ums && plan.kept.iter().any(by)
+        };
+        let which = match h.ums.iter().filter(near).count() {
+            0 => String::new(),
+            1 => ": an um and the pauses".into(),
+            n => format!(": {n} ums and the pauses"),
+        };
+        let which = which.replace(
+            " and the pauses",
+            if e.pauses { "" } else { " and the pauses" },
+        );
+        did.push(format!(
+            "took out {taken:.1} of {:.1} s{which}",
+            src.seconds
+        ));
     }
     let path = &plan.window.path;
     if path.with_face > 0 && plan.window.part < 0.9999 {

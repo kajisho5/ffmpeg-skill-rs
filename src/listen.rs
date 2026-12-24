@@ -4,7 +4,7 @@
 use crate::captions::{parse_srt, strip_markup, whisper_word_timings};
 use crate::state::{die_hint, going_on};
 use editing::breaks;
-use senses::whisper::{FILES, Listener, Manner, Word};
+use senses::whisper::{FILES, Listener, Manner, Track, Word};
 use std::path::{Path, PathBuf};
 
 pub struct Said {
@@ -127,19 +127,10 @@ pub fn from_file(path: &str, language: &str) -> Said {
     }
 }
 
-/// Listen to `pcm` with the model that is here. `told`: the seconds done and the words so far.
+/// Listen to a track with the model that is here, in the manner `how` gives for the language. `told`: the
+/// seconds done and the words so far.
 pub fn hear(
-    pcm: &[f32],
-    model: &(String, PathBuf),
-    language: Option<&str>,
-    told: impl FnMut(f64, &[Word]),
-) -> Said {
-    hear_so(pcm, model, language, |_| Manner::default(), told)
-}
-
-/// [`hear`], in the manner `how` gives for the language.
-pub fn hear_so(
-    pcm: &[f32],
+    track: Track,
     (name, folder): &(String, PathBuf),
     language: Option<&str>,
     how: impl Fn(&str) -> Manner,
@@ -155,7 +146,7 @@ pub fn hear_so(
             "fetch it again with ffmpeg-skill setup speech --overwrite",
         )
     });
-    let heard = opened.listen_so(pcm, language, how, told);
+    let heard = opened.listen_so(track, language, how, told);
     let heard = heard.unwrap_or_else(|e| {
         die_hint(
             format!("listening failed: {e}"),

@@ -66,6 +66,7 @@ pub fn about(clip: &Clip, h: Option<&Heard>, seen: &Seen) -> Value {
         v["words"] = h.words.iter().map(word).collect();
         v["sentences"] = h.sentences.iter().map(|s| json!([s.from, s.to])).collect();
         v["speech"] = h.speech.iter().map(pair).collect();
+        v["ums"] = h.ums.iter().map(pair).collect();
         v["language"] = json!(h.language);
         v["from"] = json!(h.from);
         v["known"] = json!(h.known);
@@ -108,13 +109,14 @@ pub fn read(v: &Value) -> Option<(Clip, Heard, Seen)> {
         rate: (v["rate"][0].as_u64()? as u32, v["rate"][1].as_u64()? as u32),
         seconds: v["seconds"].as_f64()?,
     };
-    let heard = Heard::new(
+    let mut heard = Heard::new(
         list("words").iter().map(word).collect::<Option<_>>()?,
         list("speech").iter().map(two).collect::<Option<_>>()?,
         v["language"].as_str().unwrap_or("").into(),
         v["from"].as_str().unwrap_or("").into(),
         v["known"].as_bool().unwrap_or(false),
     );
+    heard.ums = list("ums").iter().map(two).collect::<Option<_>>()?;
     let seen = Seen {
         looks: list("faces").iter().map(look).collect::<Option<_>>()?,
         cuts: list("cuts")

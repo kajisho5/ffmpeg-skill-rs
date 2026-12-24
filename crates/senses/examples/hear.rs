@@ -3,7 +3,7 @@
 //! commas) are preferred BY that much; LANGUAGE `-` finds it out.
 use editing::pace;
 use senses::voice;
-use senses::whisper::{Listener, Manner};
+use senses::whisper::{Listener, Manner, Track};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let l = Listener::open(std::path::Path::new(&a[1])).unwrap();
@@ -18,14 +18,21 @@ fn main() {
         rather: words.clone().map(String::from).collect(),
         by: a.get(5).and_then(|b| b.parse().ok()).unwrap_or(0.0),
     };
-    let h = l.listen_so(&pcm, language, how, |_, _| {}).unwrap();
+    let chances = voice::chances(&pcm);
+    let voiced = t.elapsed().as_secs_f64();
+    let track = Track {
+        pcm: &pcm,
+        chances: &chances,
+        within: None,
+    };
+    let h = l.listen_so(track, language, how, |_, _| {}).unwrap();
     let took = t.elapsed().as_secs_f64();
-    let said = pace::speech(&pcm, &voice::chances(&pcm), &h.words);
+    let said = pace::speech(&pcm, &chances, &h.words);
     let words = h.words.iter();
     let words = words.map(|w| serde_json::json!([w.text, w.start, w.end, w.sure]));
     println!(
         "{}",
-        serde_json::json!({"language": h.language, "took": took, "seconds": pcm.len() as f64 / 16000.0,
+        serde_json::json!({"language": h.language, "took": took, "voices": voiced, "seconds": pcm.len() as f64 / 16000.0,
             "words": words.collect::<Vec<_>>(), "speech": said})
     );
 }

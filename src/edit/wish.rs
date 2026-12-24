@@ -98,6 +98,7 @@ pub struct Wish {
     pub last: Option<f64>,
     pub cut: Vec<(f64, f64)>,
     pub no_pauses: bool,
+    pub no_ums: bool,
     /// The silence at both ends goes.
     pub trim: bool,
     /// Seconds in which one piece melts into the next.
@@ -200,6 +201,7 @@ pub const WISHES: &[(&[&str], &str, Takes, &str)] = &[
     (&["--only", "--keep"], "only", One, "only these stretches, one after the other: 1:00-1:20,2:30-2:45"),
     (&["--cut", "--remove"], "cut", One, "without these stretches: 12-15,40-41.5"),
     (&["--no-pauses", "--cut-pauses", "--remove-pauses", "--no-silence", "--remove-silence", "--cut-silence"], "no_pauses", No, "take the pauses in the talking out"),
+    (&["--no-ums", "--cut-ums", "--remove-ums", "--no-fillers", "--remove-fillers", "--no-filler-words"], "no_ums", No, "take every um and uh in the talking out (needs setup speech)"),
     (&["--trim", "--trim-silence", "--trim-ends"], "trim", No, "take the silence at the beginning and at the end off"),
     (&["--crossfade", "--cross-fade", "--xfade", "--dissolve"], "crossfade", One, "each piece melts into the next for so many seconds, its sound too"),
     (&["--speed", "--tempo"], "speed", One, "2 plays twice as fast, 0.5 half as fast; voices keep their pitch"),
@@ -745,6 +747,7 @@ pub fn read() -> Wish {
         last: moment("last"),
         cut: spans("cut"),
         no_pauses: a.flag("no_pauses"),
+        no_ums: a.flag("no_ums"),
         trim: a.flag("trim"),
         crossfade: positive("crossfade", "1").unwrap_or(0.0),
         speed: text("speed").map_or(1.0, |v| match measured(&v) {
@@ -957,7 +960,7 @@ mod tests {
         assert_eq!(letters_at("50%, 80%"), Some(At::Point(0.5, 0.8)));
         assert_eq!(letters_at("100,200"), Some(At::Corner(100.0, 200.0)));
         assert_eq!(Ink::read("Yellow"), Ink::read("ffd60a"));
-        assert_eq!(ink("plaid"), None);
+        assert_eq!(Ink::read("plaid"), None);
         for (text, by) in [
             ("+10%", 0.1),
             ("10%", 0.1),

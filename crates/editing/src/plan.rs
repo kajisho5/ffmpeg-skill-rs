@@ -95,15 +95,18 @@ pub fn kept(src: &Clip, h: &Heard, e: &Edit) -> Vec<(f64, f64)> {
     if !h.words.is_empty() && !chosen.contains(&true) {
         return vec![];
     }
+    let ums: &[(f64, f64)] = if e.ums { &[] } else { &h.ums };
+    let speech = pace::without(&h.speech, ums);
     let said = if !chosen.contains(&false) {
-        if h.speech.is_empty() || e.pauses {
-            vec![(0.0, src.seconds)]
+        if speech.is_empty() || e.pauses {
+            pace::without(&[(0.0, src.seconds)], ums)
         } else {
-            pace::keep(&h.speech, &h.words, src.seconds, &pace)
+            pace::keep(&speech, ums, &h.words, src.seconds, &pace)
         }
     } else {
         pace::keep_parts(
-            &h.speech,
+            &speech,
+            ums,
             &h.words,
             src.seconds,
             &pace,

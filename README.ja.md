@@ -91,7 +91,7 @@ ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:15 --to 0:25 \
 | 出す場所に合わせる | `--for tiktok` · `reels` · `shorts` · `x` · `linkedin` · `youtube` |
 | 文字を載せる | `--captions subs.srt` · `--captions auto` · `--title "..."` · `--text "アンナ@1-4"` · `--logo logo.png` |
 | 音を変える | `--lufs -14` · `--clean`（うなりと雑音を取る） · `--music song.mp3` · `--audio new.wav` · `--gain 6` · `--sound-delay 0.2` · `--mute` |
-| 間を詰める、速さ、フェード | `--no-pauses` · `--trim`（前後の無音だけ） · `--speed 2` · `--fade 1` |
+| 間を詰める、「えー」を抜く、速さ、フェード | `--no-pauses` · `--no-ums` · `--trim`（前後の無音だけ） · `--speed 2` · `--fade 1` |
 | 明るさや色 | `--brightness +10%` · `--contrast +10%` · `--saturation -20%` · `--grayscale` |
 | 章とタグ | `--chapters "0:00 はじめに, 0:20 本題"` · `--tag artist=Anna` · `--no-tags` |
 | 小さくする | `--max-mb 10` · `--smaller` · `--size 720p` |

@@ -2,6 +2,7 @@
 //! look again. One small JSON file per question, named after the file it is about (its path, size
 //! and the moment it was last written) and after everything the answer depends on.
 
+use crate::lock::Lock;
 use crate::os::{private_folders, write_private};
 use crate::py::sha256_hex;
 use serde_json::{Value, json};
@@ -89,6 +90,31 @@ impl Cache {
             let _ = f.set_modified(SystemTime::now());
         }
         Some(answer)
+    }
+
+    /// The answer that is kept, or else what `find` finds out, which is kept then. Several runs that ask at
+    /// the same time find it out once: the first does, the others wait for it and have its answer.
+    pub fn once(
+        &self,
+        what: &str,
+        depends: &Value,
+        waiting: impl FnOnce(),
+        find: impl FnOnce() -> Value,
+    ) -> Value {
+        if let Some(kept) = self.get(what, depends) {
+            return kept;
+        }
+        let _turn = self.file(what, depends).and_then(|file| {
+            private_folders(&file.parent()?.to_string_lossy()).ok()?;
+            Lock::wait(&file.to_string_lossy(), || file.is_file(), waiting)
+        });
+        if let Some(kept) = self.get(what, depends) {
+            return kept;
+        }
+        let found = find();
+        self.put(what, depends, &found);
+        // the numbers as they are kept, so that the first run plans exactly as every later one
+        serde_json::from_str(&found.to_string()).unwrap_or(found)
     }
 
     /// Keep an answer, for its owner alone: it says what somebody says in a video. A full disk or a folder

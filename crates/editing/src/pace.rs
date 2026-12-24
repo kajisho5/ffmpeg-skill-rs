@@ -319,16 +319,44 @@ pub fn ends_sentence(word: &str) -> bool {
         )
 }
 
-/// What to keep of `seconds` of sound where `said` are the stretches of speech.
-pub fn keep(said: &[(f64, f64)], words: &[Word], seconds: f64, pace: &Pace) -> Vec<(f64, f64)> {
+/// `spans` without what lies in `gone`; both in order.
+pub fn without(spans: &[(f64, f64)], gone: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = spans.to_vec();
+    for (a, b) in gone {
+        out = out
+            .into_iter()
+            .flat_map(|k| [(k.0, k.1.min(*a)), (k.0.max(*b), k.1)])
+            .filter(|k| k.1 - k.0 > 0.02)
+            .collect();
+    }
+    out
+}
+
+/// What to keep of `seconds` of sound where `said` are the stretches of speech. `ums`: where somebody
+/// only hesitates, which `said` does not hold. One goes whole, however short the pause it lies in, and
+/// the breath that is left there is taken from the silence around it.
+pub fn keep(
+    said: &[(f64, f64)],
+    ums: &[(f64, f64)],
+    words: &[Word],
+    seconds: f64,
+    pace: &Pace,
+) -> Vec<(f64, f64)> {
     let (Some(first), Some(last)) = (said.first(), said.last()) else {
-        return vec![(0.0, seconds)];
+        return without(&[(0.0, seconds)], ums);
     };
     let mut out = vec![];
-    let mut from = (first.0 - pace.head).max(0.0);
+    let ended = |t: f64| ums.iter().rfind(|u| u.1 <= t + 0.02).map_or(0.0, |u| u.1);
+    let mut from = (first.0 - pace.head).max(ended(first.0));
     for pair in said.windows(2) {
         let (end, next) = (pair[0].1, pair[1].0);
-        if next - end <= pace.longest {
+        let mut between = ums
+            .iter()
+            .filter(|u| u.0 >= end - 0.02 && u.1 <= next + 0.02);
+        let hesitated = between
+            .next()
+            .map(|u| (u.0, between.next_back().unwrap_or(u).1));
+        if hesitated.is_none() && next - end <= pace.longest {
             continue;
         }
         let closing = words
@@ -337,10 +365,23 @@ pub fn keep(said: &[(f64, f64)], words: &[Word], seconds: f64, pace: &Pace) -> V
             .is_some_and(|w| ends_sentence(&w.text));
         let rest = if closing { pace.between } else { pace.inside };
         // a voice dies away more slowly than it starts
-        out.push((from, end + rest * 0.6));
-        from = next - rest * 0.4;
+        let (mut after, mut before) = (rest * 0.6, rest * 0.4);
+        if let Some((a, b)) = hesitated {
+            let (quiet, still) = ((a - end).max(0.0), (next - b).max(0.0));
+            if pace.longest.is_infinite() || quiet + still <= rest {
+                (after, before) = (quiet, still);
+            } else {
+                after = after.min(quiet);
+                before = (rest - after).min(still);
+                after = rest - before;
+            }
+        }
+        out.push((from, end + after));
+        from = next - before;
     }
-    out.push((from, (last.1 + pace.tail).min(seconds)));
+    let begins = ums.iter().find(|u| u.0 >= last.1 - 0.02);
+    let tail = (last.1 + pace.tail).min(begins.map_or(seconds, |u| u.0.max(last.1)));
+    out.push((from, tail.min(seconds)));
     out
 }
 
@@ -357,6 +398,7 @@ pub struct Part {
 /// [`keep`] for chosen parts only, in order.
 pub fn keep_parts(
     said: &[(f64, f64)],
+    ums: &[(f64, f64)],
     words: &[Word],
     seconds: f64,
     pace: &Pace,
@@ -386,7 +428,7 @@ pub fn keep_parts(
             },
             ..*pace
         };
-        let mut kept = keep(&inside, words, seconds, &own);
+        let mut kept = keep(&inside, ums, words, seconds, &own);
         if let Some(f) = kept.first_mut() {
             f.0 = f.0.max(p.before).min(inside[0].0);
         }
@@ -521,7 +563,7 @@ mod tests {
             word("two.", 2.4, 3.0),
             word("Three", 6.0, 7.0),
         ];
-        let k = keep(&said, &words, 9.0, &Pace::default());
+        let k = keep(&said, &[], &words, 9.0, &Pace::default());
         assert_eq!(k.len(), 2);
         assert!((k[0].0 - 0.88).abs() < 1e-9 && k[0].1 > 3.0 && k[1].0 < 6.0);
         // 0.34 s is left between two sentences
@@ -543,7 +585,53 @@ mod tests {
 
     #[test]
     fn without_speech_everything_stays() {
-        assert_eq!(keep(&[], &[], 5.0, &Pace::default()), [(0.0, 5.0)]);
+        assert_eq!(keep(&[], &[], &[], 5.0, &Pace::default()), [(0.0, 5.0)]);
+    }
+
+    #[test]
+    fn an_um_goes_whole_and_takes_no_word_with_it() {
+        let words = [word("what", 1.0, 2.0), word("should", 2.7, 3.0)];
+        let near = |k: &[(f64, f64)], is: &[(f64, f64)]| {
+            let same = |(a, b): (&(f64, f64), &(f64, f64))| {
+                (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9
+            };
+            assert!(k.len() == is.len() && k.iter().zip(is).all(same), "{k:?}");
+        };
+        let of = |um: (f64, f64), pace: &Pace| {
+            let said = without(&[(1.0, 2.0), (2.05, 3.0)], &[um]);
+            keep(&said, &[um], &words, 4.0, pace)
+        };
+        // between two words without a rest: both stay whole, and the pause is no longer than it was
+        near(
+            &of((2.05, 2.5), &Pace::default()),
+            &[(0.88, 2.05), (2.5, 3.4)],
+        );
+        // with silence on both sides a breath is left, and nothing of the um
+        let um = (2.4, 2.9);
+        let said = [(1.0, 2.0), (3.3, 4.0)];
+        let k = keep(&said, &[um], &words, 5.0, &Pace::default());
+        assert!((k[0].1 - 2.0 + 3.3 - k[1].0 - 0.22).abs() < 1e-9, "{k:?}");
+        assert!(k[0].1 <= um.0 && um.1 <= k[1].0, "{k:?}");
+        // who keeps the pauses keeps them, and only the um is gone
+        let all = Pace {
+            longest: f64::INFINITY,
+            ..Pace::default()
+        };
+        near(
+            &keep(&said, &[um], &words, 5.0, &all),
+            &[(0.88, 2.4), (2.9, 4.4)],
+        );
+        // one before the first word and one after the last
+        near(
+            &keep(
+                &[(1.0, 2.0)],
+                &[(0.5, 0.95), (2.1, 2.6)],
+                &words,
+                3.0,
+                &Pace::default(),
+            ),
+            &[(0.95, 2.1)],
+        );
     }
 
     #[test]
@@ -562,6 +650,7 @@ mod tests {
         };
         let k = keep_parts(
             &said,
+            &[],
             &words,
             10.0,
             &Pace::default(),

@@ -217,12 +217,29 @@ fn stretches(
             )),
         }
     }
+    let ums = if w.no_ums && src.sound {
+        ums(src, &kept)
+    } else {
+        vec![]
+    };
+    if !ums.is_empty() {
+        did.push(match ums.len() {
+            1 => "took an um out".into(),
+            n => format!("took {n} ums out"),
+        });
+        if !w.no_pauses {
+            kept = pace::without(&kept, &ums);
+        }
+    } else if w.no_ums {
+        note("nobody says um in it: none was taken out");
+    }
     if w.no_pauses && src.sound {
         if said.is_empty() {
             note("there is nothing to hear in this sound: no pause was taken out");
         } else {
             let before: f64 = kept.iter().map(|k| k.1.min(end) - k.0).sum();
-            let talk = pace::keep(&said, &[], end, &Pace::default());
+            let talk = pace::without(&said, &ums);
+            let talk = pace::keep(&talk, &ums, &[], end, &Pace::default());
             kept = kept
                 .iter()
                 .flat_map(|k| {
@@ -237,6 +254,26 @@ fn stretches(
         }
     }
     kept
+}
+
+/// Where somebody only hesitates in the stretches that are used.
+fn ums(src: &Source, kept: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let ask = facts::Ask {
+        within: facts::around(kept, src),
+        ..Default::default()
+    };
+    let h = facts::heard(src, &ask, &Cache::about(&src.path, true), |_, _| {});
+    if !h.known {
+        die_hint(
+            "--no-ums: there is no speech model on this machine yet, so nobody hears them",
+            "ffmpeg-skill setup speech fetches one once (250 MB)",
+        );
+    }
+    let used = |u: &(f64, f64)| {
+        let middle = (u.0 + u.1) / 2.0;
+        kept.iter().any(|k| k.0 <= middle && middle <= k.1)
+    };
+    h.ums.into_iter().filter(used).collect()
 }
 
 fn even(v: f64) -> u32 {

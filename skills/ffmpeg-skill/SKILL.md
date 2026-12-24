@@ -23,7 +23,7 @@ OUT's extension decides what is made: mp4 mov mkv webm gif jpg png mp3 m4a wav, 
 - on it: `--title "TEXT"` (the first 3 s), `--text "ANNA@1-4" --text-at bottom-left --text-color yellow`, `--logo logo.png --logo-at bottom-right`
 - fades: `--fade 1` at both ends, `--fade-in 1`, `--fade-out 1`
 - captions: `--captions subs.srt`, or `--captions auto` to write what is said; `--captions-to out.srt` (or `track`) puts them there instead of on the picture. They move with every cut. Subtitles the picture already has are left out of a cropped frame (`--old-captions keep` leaves them)
-- time: `--speed 2`, `--no-pauses`, `--trim` (only the silence at both ends)
+- time: `--speed 2`, `--no-pauses`, `--no-ums` (every um and uh out; needs `ffmpeg-skill setup speech`), `--trim` (only the silence at both ends)
 - sound: `--mute`, `--lufs -14`, `--clean` (hum and noise out), `--gain 6` (dB), `--audio new.wav` (instead), `--music song.mp3` (under it, quieter while somebody speaks)
 - one picture: `-o frame.jpg --at 4`
 - about the file: `--chapters "0:00 Intro, 0:20 Talk"`, `--tag artist=Anna`, `--no-tags`
@@ -34,9 +34,9 @@ Example: `ffmpeg-skill edit talk.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:
 
     ffmpeg-skill make short talk.mp4 --for shorts --title "What it is about"
 
-`--for` is shorts (YouTube), reels (Instagram), tiktok, x or linkedin. It takes the pauses out, keeps the face in the frame, lights up the words as they are said, sets the loudness.
+`--for` is shorts (YouTube), reels (Instagram), tiktok, x or linkedin. It takes the pauses and the ums out, keeps the face in the frame, lights up the words as they are said, sets the loudness.
 Too long for the place: it ends with code 3 and lists the sentences by number; choose the best and call again with
-`--keep 2,5-7`. Also `--only 1:00-3:00`, `--take-out "um"`, `--fix HEARD=RIGHT`, `--page` (one HTML file in which a
+`--keep 2,5-7`. Also `--only 1:00-3:00`, `--take-out "you know"`, `--fix HEARD=RIGHT`, `--page` (one HTML file in which a
 person can change the clip and gets a line to paste back to you).
 
 ## Look

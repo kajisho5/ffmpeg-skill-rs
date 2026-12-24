@@ -21,7 +21,7 @@ pub(crate) use ffskill::{cache, listen};
 
 const JOBS: &[(&str, &str)] = &[(
     "short",
-    "someone talking, as a vertical clip: pauses out, the face kept in the frame, captions on the words, loudness set",
+    "someone talking, as a vertical clip: pauses and ums out, the face kept in the frame, captions on the words, loudness set",
 )];
 
 pub fn main() {

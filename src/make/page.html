@@ -902,6 +902,7 @@ function panel() {
       about.unspaced === undefined || off ? '' : el('p', {}, say('Drag them on the picture to move them.', '映像の上で動かせます。'))),
     el('section', {}, heading(say('Title', 'タイトル'), null, edit.title_at !== undefined && (() => change({title_at: null}))), title),
     el('section', {}, flip(!edit.pauses, say('Shorten the pauses', '間を詰める'), () => change({pauses: edit.pauses ? null : true})),
+      about.ums && about.ums.length ? flip(!edit.ums, say(`Take ${about.ums.length === 1 ? 'the um' : about.ums.length + ' ums'} out`, `「えー」を抜く（${about.ums.length}か所）`), () => change({ums: edit.ums ? null : true})) : '',
       saved > 0.05 ? el('p', {}, say(`${saved.toFixed(1)} s of ${about.seconds.toFixed(1)} taken out`, `${about.seconds.toFixed(1)}秒から${saved.toFixed(1)}秒を抜いた`)) : ''),
     el('section', {}, heading(say('Framing', '構図'), null, hands && (() => change({look_at: null, follow: null}))),
       el('p', {style: 'margin:0'}, hands ? say(`Set by hand in ${hands} shot${hands > 1 ? 's' : ''}.`, `${hands}つのショットを手で決めた`) : plan && plan.looks[0] ? say('Follows the face.', '顔を追っています。') : say('Shows the middle.', '真ん中を映しています。'), ' ',

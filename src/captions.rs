@@ -850,6 +850,11 @@ pub fn parse_srt(path: &str) -> Vec<Cue> {
 
 /// write_srt(cues, path)
 pub fn write_srt(cues: &[Cue], path: &str) {
+    crate::analysis::write_sidecar(path, &srt_text(cues));
+}
+
+/// Cues as an SRT file has them.
+pub fn srt_text(cues: &[Cue]) -> String {
     let mut text = String::new();
     for (i, (s, e, t)) in cues.iter().enumerate() {
         let t: Vec<&str> = t.split('\n').filter(|l| !l.chars().all(ws)).collect();
@@ -861,7 +866,71 @@ pub fn write_srt(cues: &[Cue], path: &str) {
             t.join("\n")
         ));
     }
-    crate::analysis::write_sidecar(path, &text);
+    text
+}
+
+/// The cues of a text somebody wrote or changed, and everything in it that is no cue: where
+/// [`srt_blocks`] passes over what it cannot read, this says what and in which line.
+pub fn strict_cues(text: &str) -> (Vec<Cue>, Vec<String>) {
+    let (mut cues, mut odd) = (vec![], vec![]);
+    let mut block: Vec<(usize, &str)> = vec![];
+    for (i, line) in text.lines().chain([""]).enumerate() {
+        if !line.trim().is_empty() {
+            block.push((i + 1, line.trim()));
+        } else if !block.is_empty() {
+            read_block(&std::mem::take(&mut block), &mut cues, &mut odd);
+        }
+    }
+    (cues, odd)
+}
+
+fn read_block(block: &[(usize, &str)], cues: &mut Vec<Cue>, odd: &mut Vec<String>) {
+    let number = |l: &str| l.chars().all(|c| c.is_ascii_digit());
+    let quoted = |l: &str| {
+        let short: String = l.chars().take(40).collect();
+        repr(&short)
+    };
+    let times: Vec<usize> = (0..block.len())
+        .filter(|i| block[*i].1.contains("-->"))
+        .collect();
+    let Some(first) = times.first() else {
+        // what a WebVTT file has besides its cues
+        let word = block[0].1.split([' ', ':']).next().unwrap_or("");
+        if !["WEBVTT", "NOTE", "STYLE", "REGION"].contains(&word) {
+            odd.push(format!(
+                "line {}, {}, has no time",
+                block[0].0,
+                quoted(block[0].1)
+            ));
+        }
+        return;
+    };
+    if *first > 1 || *first == 1 && !number(block[0].1) {
+        odd.push(format!(
+            "line {}, {}, stands before its time",
+            block[0].0,
+            quoted(block[0].1)
+        ));
+    }
+    for (k, at) in times.iter().enumerate() {
+        let next = times.get(k + 1).copied();
+        let mut body: Vec<&str> = block[at + 1..next.unwrap_or(block.len())]
+            .iter()
+            .map(|l| l.1)
+            .collect();
+        if next.is_some() && body.last().is_some_and(|l| number(l)) {
+            body.pop();
+        }
+        let (a, b) = srt_timing_times(block[*at].1);
+        match (parse_time(&a, None, false), parse_time(&b, None, false)) {
+            (Ok(a), Ok(b)) => cues.push((a, b, body.join("\n"))),
+            _ => odd.push(format!(
+                "the time in line {}, {}, cannot be read",
+                block[*at].0,
+                quoted(block[*at].1)
+            )),
+        }
+    }
 }
 
 /// float(v), or None where Python raises

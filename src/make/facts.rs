@@ -8,10 +8,12 @@ use super::source::Source;
 use editing::edit::Edit;
 use editing::facts::{Face, Heard, Look, Seen, Word};
 use editing::pace;
+use ffskill::heard;
 use ffskill::see;
 use ffskill::state::die_hint;
 use senses::faces::Finder;
 use senses::voice;
+use senses::whisper::Track;
 use serde_json::{Value, json};
 
 /// Looks at the picture per second.
@@ -61,31 +63,50 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
     }
     if src.sound {
         let within = ask.within.map(|w| [few(w.0), few(w.1)]);
-        let on = json!({"model": model.as_ref().map(|m| m.1.to_string_lossy()), "language": ask.language, "within": within});
-        if let Some(h) = cache.get("heard", &on).as_ref().and_then(from_json) {
-            out = h;
-        } else {
+        let on = json!({"model": model.as_ref().map(|m| m.1.to_string_lossy()), "language": ask.language, "within": within, "ums": true});
+        let waiting = || {
+            super::going_on("another run is listening to this file: waiting for what it hears ...")
+        };
+        let kept = cache.once("heard", &on, waiting, || {
+            let mut out = nothing();
             let pcm = sound::for_the_ear(src, ask.within);
             let chances = voice::chances(&pcm);
+            let mut all = vec![];
             if let Some(m) = &model {
-                let said = listen::hear(&pcm, m, ask.language.as_deref(), told);
-                (out.words, out.language, out.from, out.known) =
-                    (said.words, said.language, said.from, true);
+                let lang = ask.language.as_deref();
+                let track = Track {
+                    pcm: &pcm,
+                    chances: &chances,
+                    within: None,
+                };
+                let said = listen::hear(track, m, lang, heard::thinking_aloud, told);
+                (out.language, out.from, out.known) = (said.language, said.from, true);
+                all = said.words;
             }
-            out.speech = pace::speech(&pcm, &chances, &out.words);
+            out.speech = pace::speech(&pcm, &chances, &all);
+            (out.words, out.ums) = heard::apart(all, &out.language);
+            // what still sounds between a word and the "um" it runs into is the beginning of the "um", or
+            // the word drawn out while somebody thinks
+            for u in &mut out.ums {
+                let word = out.words.iter().rfind(|w| w.end <= u.0 + 0.02);
+                if let Some(end) = word.map(|w| w.end) {
+                    let on = out.speech.iter().any(|s| s.0 <= end && u.0 <= s.1);
+                    if on && u.0 - end < 0.6 {
+                        u.0 = u.0.min(end + 0.04);
+                    }
+                }
+            }
             if let Some((from, _)) = ask.within {
                 for w in &mut out.words {
                     (w.start, w.end) = (w.start + from, w.end + from);
                 }
-                for s in &mut out.speech {
+                for s in out.speech.iter_mut().chain(&mut out.ums) {
                     *s = (s.0 + from, s.1 + from);
                 }
             }
-            let kept = to_json(&out);
-            cache.put("heard", &on, &kept);
-            // the numbers as they are kept, so the first time plans exactly as every later one
-            out = from_json(&kept).unwrap_or_else(nothing);
-        }
+            to_json(&out)
+        });
+        out = from_json(&kept).unwrap_or_else(nothing);
     }
     if let Some(f) = &ask.file {
         let said = listen::from_file(f, ask.language.as_deref().unwrap_or(""));
@@ -95,10 +116,27 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
     // a listener that heard nothing knows better than a detector that a tune woke up
     let speech = match (out.known, out.words.is_empty()) {
         (true, true) => vec![],
-        (true, false) => pace::worded(out.speech, &out.words),
+        (true, false) => {
+            let um = |u: &(f64, f64)| Word {
+                text: String::new(),
+                start: u.0,
+                end: u.1,
+                sure: 1.0,
+            };
+            let all: Vec<Word> = out
+                .words
+                .iter()
+                .cloned()
+                .chain(out.ums.iter().map(um))
+                .collect();
+            pace::worded(out.speech, &all)
+        }
         _ => out.speech,
     };
-    Heard::new(out.words, speech, out.language, out.from, out.known)
+    let ums = out.ums;
+    let mut h = Heard::new(out.words, speech, out.language, out.from, out.known);
+    h.ums = ums;
+    h
 }
 
 fn to_json(h: &Heard) -> Value {
@@ -108,6 +146,7 @@ fn to_json(h: &Heard) -> Value {
         "known": h.known,
         "words": h.words.iter().map(|w| json!([w.text, few(w.start), few(w.end), few(w.sure as f64)])).collect::<Vec<_>>(),
         "speech": h.speech.iter().map(|s| json!([few(s.0), few(s.1)])).collect::<Vec<_>>(),
+        "ums": h.ums.iter().map(|s| json!([few(s.0), few(s.1)])).collect::<Vec<_>>(),
     })
 }
 
@@ -121,7 +160,7 @@ fn from_json(v: &Value) -> Option<Heard> {
             sure: w[3].as_f64()? as f32,
         })
     };
-    Some(Heard::new(
+    let mut h = Heard::new(
         v["words"]
             .as_array()?
             .iter()
@@ -135,7 +174,13 @@ fn from_json(v: &Value) -> Option<Heard> {
         v["language"].as_str()?.into(),
         v["from"].as_str()?.into(),
         v["known"].as_bool()?,
-    ))
+    );
+    h.ums = v["ums"]
+        .as_array()?
+        .iter()
+        .map(pair)
+        .collect::<Option<_>>()?;
+    Some(h)
 }
 
 fn seen_to_json(s: &Seen) -> Value {
@@ -208,27 +253,19 @@ pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
     let mut all = Seen::default();
     for (from, to) in runs {
         let on = json!({"from": few(from), "to": few(to), "rate": LOOKS});
-        let part = cache
-            .get("seen", &on)
-            .as_ref()
-            .and_then(seen_from_json)
-            .unwrap_or_else(|| {
+        let kept = cache.once(
+            "seen",
+            &on,
+            || {},
+            || {
                 if finder.is_none() {
                     super::going_on("looking for faces ...");
                 }
-                let s = see::look(
-                    finder.get_or_insert_with(Finder::new),
-                    &src.path,
-                    src.shown,
-                    from,
-                    to,
-                    LOOKS,
-                );
-                let kept = seen_to_json(&s);
-                cache.put("seen", &on, &kept);
-                seen_from_json(&kept).unwrap_or(s)
-            });
-        all.add(part);
+                let finder = finder.get_or_insert_with(Finder::new);
+                seen_to_json(&see::look(finder, &src.path, src.shown, from, to, LOOKS))
+            },
+        );
+        all.add(seen_from_json(&kept).unwrap_or_default());
     }
     all
 }
