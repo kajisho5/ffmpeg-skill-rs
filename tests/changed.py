@@ -294,6 +294,7 @@ def a_project_says_once_where_it_goes(run):
         said = render("bad.json", dict(output="o.mp4", clips=clip, **project), fails=1)["error"]["message"]
         assert word in said, (project, said)
     render("p3.json", {"output": "p3.mp4", "clips": clip, "fit": {"aspect": "1:1", "fit": "crop"}})
+    assert "preview" not in run("render p3.json --overwrite") and run("render p3.json --overwrite --fast")["preview"] is True
 
 
 @case

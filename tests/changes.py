@@ -179,8 +179,7 @@ def rendered(o, new, tool="render"):
     o = outcome(tool, o, new)
     o["files"] = {k: _written(k, v, new) if isinstance(v, str) else document(tool, v, new) for k, v in o["files"].items()}
     if isinstance(o.get("doc"), dict):
-        if o["doc"].get("preview", "") is None:
-            del o["doc"]["preview"]
+        o["doc"].pop("preview", None)  # with --fast 5.0 says that it is one, 4.x said so of its steps alone: tests/changed.py
         if o["doc"].get("status") == "failed" and isinstance(o["doc"].get("notes"), list):
             o["doc"]["notes"] = [n for n in o["doc"]["notes"] if not str(n).endswith("was written before this went wrong")]
             if not o["doc"]["notes"]:
@@ -356,7 +355,7 @@ def _refusal(text):
         return f"{m[1]}missing: {m[2]}"
     m = re.fullmatch(r"(\s*(?:error: )?)[a-z]+ needs ((?:a |one file or more|-).*)", text)
     if m:
-        for ours, theirs in (("one file or more", "inputs"), ("a reference file", "reference"), ("a second file", "second"), ("a folder", "folder"),
+        for ours, theirs in (("one file or more", "paths" if "verify" in text else "inputs"), ("a reference file", "reference"), ("a second file", "second"), ("a folder", "folder"),
                              ("a file", "input"), (" and ", ", ")):
             text = text.replace(ours, theirs)
         return f"{m[1]}missing: " + text.split(" needs ", 1)[1]

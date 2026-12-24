@@ -395,7 +395,7 @@ fn plainly(tool: &str, msg: &str) -> String {
             .split(", ")
             .map(|n| match n {
                 "input" => "a file",
-                "inputs" => "one file or more",
+                "inputs" | "paths" => "one file or more",
                 "reference" => "a reference file",
                 "second" => "a second file",
                 "folder" => "a folder",
