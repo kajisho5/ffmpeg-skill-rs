@@ -1,0 +1,20 @@
+{
+  "name": "ffmpeg-skill",
+  "description": "Video editing for your AI agent. Say what should change: one command cuts, frames, captions and levels the video on your machine and checks the file it wrote.",
+  "owner": {
+    "name": "kajisho5",
+    "url": "https://github.com/kajisho5"
+  },
+  "plugins": [
+    {
+      "name": "ffmpeg-skill",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/kajisho5/ffmpeg-skill.git",
+        "path": "ffmpeg-skill",
+        "ref": "plugin"
+      },
+      "description": "Video editing for your AI agent. Say what should change: one command cuts, frames, captions and levels the video on your machine and checks the file it wrote. No cloud, no account, no API key."
+    }
+  ]
+}

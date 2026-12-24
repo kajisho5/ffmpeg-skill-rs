@@ -129,9 +129,19 @@ encoder keys.
 | `npx ffmpeg-skill` copies the scripts into each agent's folder of skills | `npx ffmpeg-skill setup` puts one program in a place of its own and onto PATH, and a single page of text into each agent's folder. `npx ffmpeg-skill` alone, and the options of 4.x's installer (`--cursor`, `--codex`, `--all`, `--project`, `--dir`, `--uninstall`), still work |
 | on a Mac: `brew install ffmpeg-full`, and an `export PATH` line in the shell profile | `brew install ffmpeg`: `edit`, `make` and `review` draw their letters themselves. `caption`, `graphics` and `overlay --text` still need the fuller build |
 | `--uninstall` removes the skill | it removes the program and the speech model too, unless an agent is named |
+| `python3 scripts/_contract.py doctor --usage` | `ffmpeg-skill doctor --usage` |
 | `doctor` lists what FFmpeg can do | says in a few lines: ready or not, what is missing and what to run, and which agents have the skill, of this version or another |
 
 A folder of that name that holds something else is left alone, and `setup` says so.
+
+## Speech
+
+| 4.x | 5.0 |
+|---|---|
+| `--transcribe` runs a speech engine you installed (whisper.cpp, faster-whisper, openai-whisper, Parakeet) | the program listens by itself; `ffmpeg-skill setup speech` fetches its model once |
+| `--engine NAME` picks one of them | taken, so that an old call runs, and not used |
+| `--model`: a Whisper model's name or file, or a Parakeet model | `small`, `base`, or a folder that holds one |
+| `FFMPEG_SKILL_ASR_ENGINE`, `FFMPEG_SKILL_ASR_MODEL`, `PARAKEET_MODEL`, `PARAKEET_CPP_MODEL` | not read any more |
 
 ## While a file is written
 

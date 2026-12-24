@@ -2,6 +2,7 @@
 //! look again. One small JSON file per question, named after the file it is about (its path, size
 //! and the moment it was last written) and after everything the answer depends on.
 
+use crate::os::{private_folders, write_private};
 use crate::py::sha256_hex;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ pub struct Cache {
     about: String,
 }
 
-/// This system's place for things a program can make again.
+/// This system's place for things a program can make again; None where nothing is to be kept.
 pub fn folder() -> Option<PathBuf> {
     let var = |n: &str| {
         std::env::var_os(n)
@@ -25,7 +26,10 @@ pub fn folder() -> Option<PathBuf> {
             .map(PathBuf::from)
     };
     if let Some(p) = var("FFMPEG_SKILL_CACHE") {
-        return Some(p);
+        let off = p
+            .to_str()
+            .is_some_and(|p| matches!(p.to_ascii_lowercase().as_str(), "0" | "off" | "none"));
+        return Some(p).filter(|_| !off);
     }
     let base = if cfg!(windows) {
         var("LOCALAPPDATA")
@@ -87,7 +91,8 @@ impl Cache {
         Some(answer)
     }
 
-    /// Keep an answer. A full disk or a folder nobody may write to is no reason to stop.
+    /// Keep an answer, for its owner alone: it says what somebody says in a video. A full disk or a folder
+    /// nobody may write to is no reason to stop.
     pub fn put(&self, what: &str, depends: &Value, answer: &Value) {
         let Some(file) = self.file(what, depends) else {
             return;
@@ -95,11 +100,11 @@ impl Cache {
         let Some(folder) = file.parent() else {
             return;
         };
-        if std::fs::create_dir_all(folder).is_err() {
+        if private_folders(&folder.to_string_lossy()).is_err() {
             return;
         }
         let part = file.with_extension(format!("{}.part", std::process::id()));
-        if std::fs::write(&part, answer.to_string()).is_ok() {
+        if write_private(&part.to_string_lossy(), &answer.to_string()).is_ok() {
             let _ = std::fs::rename(&part, &file);
         }
         let _ = std::fs::remove_file(&part);
@@ -128,4 +133,27 @@ fn forget(folder: &Path) {
 /// Numbers kept with as many digits as they mean.
 pub fn short(v: f64) -> Value {
     json!((v * 1000.0).round() / 1000.0)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn what_was_heard_is_for_its_owner_alone() {
+        let at = std::env::temp_dir().join(format!("ffskill-kept-{}", std::process::id()));
+        let kept = Cache {
+            folder: Some(at.join("ffmpeg-skill/senses")),
+            about: "a clip".into(),
+        };
+        kept.put("words", &json!(1), &json!(["hello"]));
+        assert_eq!(kept.get("words", &json!(1)), Some(json!(["hello"])));
+        let file = kept.file("words", &json!(1)).unwrap();
+        for p in [file.as_path(), file.parent().unwrap(), &at] {
+            let mode = std::fs::metadata(p).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{}", p.display());
+        }
+        std::fs::remove_dir_all(&at).unwrap();
+    }
 }

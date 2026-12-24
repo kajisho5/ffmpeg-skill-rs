@@ -3,6 +3,7 @@
 
     python3 npm/build.py OUT linux-x64=target/x86_64-unknown-linux-musl/dist/ffmpeg-skill darwin-arm64=... [--version V]
     python3 npm/build.py --try target/release/ffmpeg-skill      # pack it for this machine, install it, run it
+    python3 npm/build.py --plugin OUT                           # the small tree a plugin host installs, without the program
 
 OUT is then ready for `npm publish`. One package and not one for each system: nothing has to be set up on npm for it,
 and a release is there whole or not at all. The price is a download of about 6 MB for each system instead of one.
@@ -19,44 +20,63 @@ import tempfile
 import time
 from pathlib import Path
 
+from manifests import ABOUT, HOME, KEYWORDS, NAME, OWNER, PAGE, files, version
+
 ROOT = Path(__file__).resolve().parent.parent
 SYSTEMS = ("linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64", "win32-x64")  # as Node names them
-KEYWORDS = ["ffmpeg", "video", "video-editing", "captions", "subtitles", "shorts", "transcription", "audio", "loudness", "agent-skill",
-            "agent-skills", "claude-code", "claude-skill", "cursor", "codex", "ai-agents", "mcp", "mcp-server", "skill"]
 PACK = ("const z=require('zlib'),f=require('fs'),[,i,o]=process.argv;const b=f.readFileSync(i);"
         "f.writeFileSync(o,z.brotliCompressSync(b,{params:{[z.constants.BROTLI_PARAM_QUALITY]:11,[z.constants.BROTLI_PARAM_LGWIN]:24,"
         "[z.constants.BROTLI_PARAM_SIZE_HINT]:b.length}}))")
-
-
-def version():
-    return re.search(r'^version = "([^"]+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.M)[1]
 
 
 def package(out: Path, programs: dict, v: str):
     (out / "bin").mkdir(parents=True)
     (out / "programs").mkdir()
     (out / "package.json").write_text(json.dumps({
-        "name": "ffmpeg-skill", "version": v, "mcpName": "io.github.kajisho5/ffmpeg-skill",
-        "description": "Video editing for your AI agent. Say what should change: one command cuts, frames, captions and levels the video on your "
-                       "machine and checks the file it wrote. Agent Skill for Claude Code, Cursor and Codex, and an MCP server.",
-        "keywords": KEYWORDS, "license": "MIT", "author": "kajisho5", "homepage": "https://kajisho5.github.io/ffmpeg-skill/",
-        "repository": {"type": "git", "url": "git+https://github.com/kajisho5/ffmpeg-skill.git"},
-        "bugs": "https://github.com/kajisho5/ffmpeg-skill/issues", "funding": "https://github.com/sponsors/kajisho5",
-        "bin": {"ffmpeg-skill": "bin/ffmpeg-skill.js"}, "files": ["bin/", "programs/*.br", "skill/"], "engines": {"node": ">=18"},
+        "name": NAME, "version": v, "mcpName": f"io.github.{OWNER}/{NAME}",
+        "description": f"{ABOUT} Agent Skill for Claude Code, Cursor and Codex, and an MCP server.",
+        "keywords": KEYWORDS, "license": "MIT", "author": OWNER, "homepage": PAGE,
+        "repository": {"type": "git", "url": f"git+{HOME}.git"}, "bugs": f"{HOME}/issues", "funding": f"https://github.com/sponsors/{OWNER}",
+        "bin": {NAME: "bin/ffmpeg-skill.js"}, "files": ["bin/", "programs/*.br", "skills/"], "engines": {"node": ">=18"},
     }, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     shutil.copy(ROOT / "npm" / "ffmpeg-skill.js", out / "bin")
     (out / "bin" / "ffmpeg-skill.js").chmod(0o755)
     shutil.copy(ROOT / "LICENSE", out)
-    shutil.copytree(ROOT / "skill", out / "skill")
+    shutil.copytree(ROOT / "skills", out / "skills")
     for kind, program in programs.items():
         subprocess.run([shutil.which("node"), "-e", PACK, str(program), str(out / "programs" / f"{kind}.br")], check=True)
     # npm shows the README without the repository's files beside it
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    raw, page = "https://raw.githubusercontent.com/kajisho5/ffmpeg-skill/main/", "https://github.com/kajisho5/ffmpeg-skill/blob/main/"
+    raw, page = f"https://raw.githubusercontent.com/{OWNER}/{NAME}/main/", f"{HOME}/blob/main/"
     text = re.sub(r'(src=")(?!https?:)', rf"\1{raw}", text)
     text = re.sub(r'(href=")(?!https?:|#)', rf"\1{page}", text)
     text = re.sub(r"(\]\()(?!https?:|#)", rf"\1{page}", text)
     (out / "README.md").write_text(text, encoding="utf-8")
+
+
+PLUGIN_README = f"""# ffmpeg-skill, as a plugin
+
+The skill in `skills/{NAME}/SKILL.md`, by which an agent edits video and sound on your machine. The program is not in here:
+the skill starts it with `npx -y {NAME}`, which needs Node.js 18 or newer and fetches it from npm once. It also needs
+[FFmpeg](https://ffmpeg.org/download.html); `npx -y {NAME} setup` gets that too, and puts the program on PATH.
+
+Every release writes this branch anew. The source, the changelog and the documentation: {HOME}
+"""
+
+
+def plugin(out: Path):
+    """What a plugin host installs with git alone: the page the agent reads, and what the host asks for."""
+    for name, holds in files(version()).items():
+        if name in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
+            (out / name).parent.mkdir(parents=True)
+            (out / name).write_text(json.dumps(holds, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    shutil.copytree(ROOT / "skills", out / "skills")
+    (out / "assets").mkdir()
+    for to in ("assets", ".claude-plugin"):  # the second is where Claude's plugin directory looks
+        shutil.copy(ROOT / "assets" / "icon.png", out / to)
+    for name in ("LICENSE", "PRIVACY.md"):
+        shutil.copy(ROOT / name, out)
+    (out / "README.md").write_text(PLUGIN_README, encoding="utf-8")
 
 
 def here():
@@ -100,7 +120,10 @@ def main():
     ap.add_argument("programs", nargs="*", help="SYSTEM=PROGRAM")
     ap.add_argument("--version", default=version())
     ap.add_argument("--try", dest="attempt", type=Path, metavar="PROGRAM")
+    ap.add_argument("--plugin", type=Path, metavar="OUT")
     a = ap.parse_args()
+    if a.plugin:
+        return plugin(a.plugin)
     if a.attempt:
         return attempt(a.attempt.resolve())
     programs = dict(p.split("=", 1) for p in a.programs)

@@ -15,7 +15,7 @@ mod short;
 pub(crate) mod sound;
 pub(crate) mod source;
 
-use ffskill::args::{argv, set_call, usage_error};
+use ffskill::args::{argv, refused, set_call};
 pub(crate) use ffskill::state::going_on;
 pub(crate) use ffskill::{cache, listen};
 
@@ -48,12 +48,12 @@ pub fn main() {
         Some(other) => {
             let near =
                 ffskill::brand::close_match(other, &JOBS.iter().map(|j| j.0).collect::<Vec<_>>());
-            usage_error(
-                "make",
-                &format!(
-                    "there is no job {other:?}{}",
-                    near.map_or(String::new(), |n| format!("; did you mean {n}?"))
-                ),
+            let near = near.map_or(String::new(), |n| format!("; did you mean {n}?"));
+            let jobs = JOBS.iter().map(|(n, what)| format!("make {n}: {what}"));
+            refused(
+                &format!("make has no job {other:?}{near}"),
+                &jobs.collect::<Vec<_>>(),
+                None,
             );
         }
     }

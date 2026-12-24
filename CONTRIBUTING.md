@@ -22,7 +22,7 @@ target/debug/ffmpeg-skill doctor
 | `src/usage.rs` | what each command is for, in one line; `--help`, the README and the MCP server say it from here |
 | `crates/editing` | from words, faces and an edit to every frame: no files, no FFmpeg. The page runs the same code |
 | `crates/senses` | finding faces, hearing speech, drawing letters |
-| `skill/SKILL.md` | all an agent reads |
+| `skills/ffmpeg-skill/SKILL.md` | all an agent reads |
 | `brand` | how it looks, and the pictures |
 
 ## Test it
@@ -42,7 +42,7 @@ python3 tests/compare.py --py ../ffmpeg-skill-4 --tool cut  # the 41 tools again
 - **Words a person understands.** An error says what is wrong and what to write in its place. If only one thing can be
   meant, do it and say so.
 - **Numbers that were measured.** A claim in the README names how it was measured.
-- **No more to read.** `skill/SKILL.md` stays under 3,000 characters: something new takes the place of something else.
+- **No more to read.** `skills/ffmpeg-skill/SKILL.md` stays under 3,000 characters: something new takes the place of something else.
 
 It edits video and sound on your machine with FFmpeg. What makes pictures, sends them somewhere or needs an account belongs
 in another skill.

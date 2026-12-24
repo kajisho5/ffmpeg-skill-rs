@@ -220,13 +220,24 @@ fn make_private_dir(path: &str) -> std::io::Result<()> {
 }
 
 /// A side file in the run's private directory, 0600, its line ends as they are.
-pub fn write_private(path: &str, text: &str) {
+pub fn write_private(path: &str, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut o = OpenOptions::new();
     o.write(true).create(true).truncate(true);
-    if let Ok(mut f) = new_file(&mut o, 0o600, false).open(path) {
-        let _ = f.write_all(text.as_bytes());
+    let mut f = new_file(&mut o, 0o600, false).open(path)?;
+    f.write_all(text.as_bytes())
+}
+
+/// The folders to a path that are not there yet, for nobody else to look into.
+pub fn private_folders(path: &str) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
     }
+    b.create(path)
 }
 
 /// What Python's text mode writes for `text`: its line ends are the system's.
@@ -246,17 +257,10 @@ pub fn write_text(path: &str, text: impl AsRef<str>) -> std::io::Result<()> {
 /// A line put to the end of a file of the user's own, made where it is missing, for nobody else to read.
 pub fn append_private(path: &str, line: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let (mut folder, mut file) = (std::fs::DirBuilder::new(), std::fs::OpenOptions::new());
-    folder.recursive(true);
-    file.append(true).create(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        folder.mode(0o700);
-        file.mode(0o600);
-    }
-    folder.create(crate::os::dirname(path))?;
-    file.open(path)?.write_all(line.as_bytes())
+    private_folders(&dirname(path))?;
+    let mut o = OpenOptions::new();
+    let mut f = new_file(o.append(true).create(true), 0o600, true).open(path)?;
+    f.write_all(line.as_bytes())
 }
 
 /// The eight random characters of a name tempfile makes.

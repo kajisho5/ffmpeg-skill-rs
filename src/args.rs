@@ -340,8 +340,8 @@ fn stop_trying() {
     }
 }
 
-/// argparse's own refusal: the usage and the message on stderr, exit 2; under --json the failure
-/// document too, its hint the answer to a mistyped option or choice.
+/// A command line that cannot be read, exit 2: what is wrong with it, what may have been meant, and the
+/// call put right where that can be known.
 pub fn usage_error(tool: &str, msg: &str) -> ! {
     stop_trying();
     let parser = PARSER.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -350,18 +350,93 @@ pub fn usage_error(tool: &str, msg: &str) -> ! {
         .flat_map(|p| p.opts.iter().flat_map(|o| o.names.clone()))
         .collect();
     let taught = crate::teach::teach(tool, &own, &argv(), msg, &|words| parses(tool, words));
-    refused(tool, msg, &taught, None)
+    let mut said = plainly(tool, msg);
+    for (flag, near) in &taught.meant {
+        said += &match taught.meant.len() {
+            1 => format!("; did you mean {near}?"),
+            _ => format!("; {flag}: did you mean {near}?"),
+        };
+    }
+    let mut tips = taught.tips;
+    let call = parser.as_ref().map(|p| {
+        let required: Vec<&str> = p.required.iter().map(String::as_str).collect();
+        let help = crate::usage::help(tool, &p.opts, &files(p.positional, &p.pos_name), &required);
+        help.lines().next().unwrap_or("").to_string()
+    });
+    if msg.starts_with(MISSING) {
+        tips.extend(call);
+    } else if tips.is_empty() {
+        tips.push(format!("ffmpeg-skill {tool} --help lists what it takes"));
+    }
+    refused(&said, &tips, None)
 }
 
-/// The end of both refusals of a command line: the document, the lines on stderr, exit 2.
-fn refused(tool: &str, msg: &str, taught: &str, reason: Option<&str>) -> ! {
+/// For a command whose words are few and read by itself: the first that is none of them is refused.
+pub fn only(tool: &str, known: &[&str]) {
+    if let Some(w) = argv().iter().find(|w| !known.contains(&w.as_str())) {
+        let takes = format!("it takes {}", known.join(", "));
+        refused(&plainly(tool, &format!("{UNKNOWN}{w}")), &[takes], None);
+    }
+}
+
+const UNKNOWN: &str = "unrecognized arguments: ";
+const MISSING: &str = "the following arguments are required: ";
+
+/// argparse's sentence in plain words. The others say it plainly already.
+fn plainly(tool: &str, msg: &str) -> String {
+    let list = |all: &[&str]| match all {
+        [most @ .., last] if !most.is_empty() => format!("{} and {last}", most.join(", ")),
+        _ => all.concat(),
+    };
+    if let Some(missing) = msg.strip_prefix(MISSING) {
+        let named: Vec<&str> = missing
+            .split(", ")
+            .map(|n| match n {
+                "input" => "a file",
+                "inputs" => "one file or more",
+                n => n,
+            })
+            .collect();
+        return format!("{tool} needs {}", list(&named));
+    }
+    if let Some(unknown) = msg.strip_prefix(UNKNOWN) {
+        let (options, files): (Vec<&str>, Vec<&str>) =
+            unknown.split(' ').partition(|w| w.starts_with('-'));
+        let mut said = vec![];
+        if !options.is_empty() {
+            said.push(format!("has no {}", options.join(", ")));
+        }
+        if !files.is_empty() {
+            said.push(format!("does not take {}", files.join(" ")));
+        }
+        return format!("{tool} {}", said.join(" and "));
+    }
+    msg.replacen("argument ", "", 1)
+}
+
+/// The end of a command line that is refused: the document, the lines on stderr, exit 2.
+pub fn refused(msg: &str, tips: &[String], reason: Option<&str>) -> ! {
     crate::runner::release_locks();
-    let hint = Some(taught.trim().to_string()).filter(|h| !h.is_empty());
-    crate::state::usage_document(msg, hint, reason);
-    eprintln!("usage: {tool} [-h] [options] input");
-    eprintln!("{tool}: error: {msg}{taught}");
+    let hint = Some(tips.join("\n")).filter(|h| !h.is_empty());
+    crate::state::usage_document(msg, hint.clone(), reason);
+    eprintln!("error: {msg}");
+    if let Some(hint) = hint {
+        eprintln!("hint: {hint}");
+    }
     crate::record::end(Some("usage"), None);
     std::process::exit(2)
+}
+
+/// What a command is called with besides options, as its help writes it.
+fn files(positional: u8, name: &str) -> String {
+    match positional {
+        0 => String::new(),
+        2 => "INPUT...".into(),
+        3 => "REFERENCE SECOND [MORE...]".into(),
+        4 => format!("[{}]", name.to_uppercase()),
+        5 => "[INPUT...]".into(),
+        _ => name.to_uppercase(),
+    }
 }
 
 /// An option 4.x took whose value does not say what is meant (old.rs): the refusal says why and, where
@@ -396,15 +471,9 @@ pub fn replaced(tool: &str, opts: &[Opt], flag: &str, why: &str, words: Option<&
             put = true;
         }
     }
-    let taught = words.map_or_else(String::new, |_| {
-        format!("\ntry: {}", crate::py::cmdline(&line))
-    });
-    refused(
-        tool,
-        &format!("{flag}: {why}"),
-        &taught,
-        Some("option_replaced"),
-    )
+    let right = words.map(|_| format!("try: {}", crate::py::cmdline(&line)));
+    let right: Vec<String> = right.into_iter().collect();
+    refused(&format!("{flag}: {why}"), &right, Some("option_replaced"))
 }
 
 /// argparse's exclusive group: no two of these options together, and one of them where one is needed.
@@ -670,14 +739,7 @@ fn parse_inner(
         }
         if a == "-h" || a == "--help" {
             stop_trying();
-            let files = match positional {
-                0 => String::new(),
-                3 => "REFERENCE SECOND [MORE...]".into(),
-                4 => format!("[{}]", pos_name.to_uppercase()),
-                5 => "[INPUT...]".into(),
-                2 => "INPUT...".into(),
-                _ => pos_name.to_uppercase(),
-            };
+            let files = files(positional, pos_name);
             print!("{}", crate::usage::help(tool, opts, &files, required));
             crate::state::leave();
         }
@@ -856,10 +918,7 @@ fn parse_inner(
         );
     }
     if !unknown.is_empty() {
-        usage_error(
-            tool,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        );
+        usage_error(tool, &format!("{UNKNOWN}{}", unknown.join(" ")));
     }
     if positional == 2 || positional == 3 || positional == 5 {
         input = inputs.first().cloned();

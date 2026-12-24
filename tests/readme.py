@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The READMEs say what the program says.
 
-    python3 tests/readme.py            # write the table of tools into README.md from src/usage.rs
+    python3 tests/readme.py            # write the tables of tools and settings into README.md from src/usage.rs
     python3 tests/readme.py --check    # and fail when a README names an option, a tool or a file that is not there
         [--program target/debug/ffmpeg-skill]
 """
@@ -14,12 +14,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 READMES = [p for p in (ROOT / "README.md", ROOT / "README.ja.md", ROOT / "README.pt-BR.md") if p.exists()]
-BEGIN, END = "<!-- tools: written by tests/readme.py from src/usage.rs -->", "<!-- /tools -->"
+# what the program sets for its own steps, and the clock its makers read
+NOT_SETTINGS = {"FFMPEG_SKILL_STAGE", "FFMPEG_SKILL_STEPS", "FFMPEG_SKILL_REPLAY_SEQUENCE_FRAMES", "FFMPEG_SKILL_TIMES", "FFMPEG_SKILL_HW_EXPLICIT"}
+
+
+def rows_of(name):
+    text = (ROOT / "src" / "usage.rs").read_text(encoding="utf-8")
+    return re.findall(r'^    \("([a-zA-Z_ ]+)", "((?:[^"\\]|\\.)*)"\),$', text.split(f"pub const {name}")[1].split("];")[0], re.M)
 
 
 def about():
-    text = (ROOT / "src" / "usage.rs").read_text(encoding="utf-8")
-    rows = re.findall(r'^    \("([a-z ]+)", "((?:[^"\\]|\\.)*)"\),$', text.split("pub const ABOUT")[1].split("];")[0], re.M)
+    rows = rows_of("ABOUT")
     tools = re.findall(r'^    "([a-z]+)" [a-z_]+,$', (ROOT / "src" / "tools" / "mod.rs").read_text(encoding="utf-8"), re.M)
     if len(tools) < 40:
         sys.exit(f"src/tools/mod.rs: only {len(tools)} tools could be read from it")
@@ -27,8 +32,13 @@ def about():
     return [(t, said[t]) for t in tools]
 
 
-def table():
-    return "\n".join(["| | |", "|---|---|"] + [f"| `{n}` | {a} |" for n, a in about()])
+def with_tables(text):
+    for name, rows in (("tools", about()), ("settings", rows_of("SETTINGS"))):
+        begin, end = f"<!-- {name}: written by tests/readme.py from src/usage.rs -->", f"<!-- /{name} -->"
+        head, rest = text.split(begin)
+        table = "\n".join(["| | |", "|---|---|"] + [f"| `{n}` | {a} |" for n, a in rows])
+        text = f"{head}{begin}\n\n{table}\n\n{end}{rest.split(end)[1]}"
+    return text
 
 
 def main() -> int:
@@ -38,14 +48,18 @@ def main() -> int:
     args = ap.parse_args()
     path = ROOT / "README.md"
     text = path.read_text(encoding="utf-8")
-    head, rest = text.split(BEGIN)
-    new = f"{head}{BEGIN}\n\n{table()}\n\n{END}{rest.split(END)[1]}"
+    new = with_tables(text)
     if not args.check:
         path.write_text(new, encoding="utf-8")
         return 0
     wrong = []
     if new != text:
-        wrong.append("README.md: the table of tools is out of date: run python3 tests/readme.py")
+        wrong.append("README.md: a table is out of date: run python3 tests/readme.py")
+    read = {n for f in (ROOT / "src").rglob("*.rs") for n in re.findall(r"FFMPEG_SKILL_[A-Z_]+[A-Z]", f.read_text(encoding="utf-8"))}
+    said = {n for n, _ in rows_of("SETTINGS")}
+    wrong += [f"src/usage.rs: SETTINGS does not have {n}" for n in sorted(read - said - NOT_SETTINGS)]
+    wrong += [f"src/usage.rs: nothing reads {n}" for n in sorted(said - {n for f in (ROOT / "src").rglob("*.rs") if f.name != "usage.rs"
+                                                                         for n in re.findall(r"FFMPEG_SKILL_[A-Z_]+[A-Z]", f.read_text(encoding="utf-8"))})]
     names = [n for n, _ in about()]
     known = {}
 

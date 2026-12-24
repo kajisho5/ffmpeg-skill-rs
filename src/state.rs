@@ -360,7 +360,7 @@ pub fn usage_document(msg: &str, hint: Option<String>, reason: Option<&str>) {
         code: Some(2),
         ..Default::default()
     };
-    failure("input", msg.replacen("argument ", "", 1), opts, false);
+    failure("input", msg.to_string(), opts, false);
 }
 
 /// What never belongs in a message somebody reads: a control character, a mark that turns the direction

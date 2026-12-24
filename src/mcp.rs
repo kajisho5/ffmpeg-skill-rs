@@ -479,6 +479,7 @@ in its \"env\" names the folders it may read and write.",
         );
         return;
     }
+    ffskill::args::only("mcp", &["--tools"]);
     let server = Arc::new(Server::default());
     signals::install();
     let me = Arc::clone(&server);

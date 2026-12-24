@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 
 const NAME: &str = "ffmpeg-skill";
 /// The skill as it is in the repository; what it says about finding the program is filled in on the way.
-const SKILL: &str = include_str!("../skill/SKILL.md");
+const SKILL: &str = include_str!("../skills/ffmpeg-skill/SKILL.md");
 const FIND_IT: &str = "(or `npx -y ffmpeg-skill`)";
 const LICENSE: &str = include_str!("../LICENSE");
 

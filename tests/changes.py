@@ -375,8 +375,8 @@ def _both(tool, d, new):
     if tool in ("export", "render", "batch") and isinstance(d.get("verification"), list):  # what a place takes is said, not verified
         d["verification"] = [s for s in d["verification"]
                              if not (isinstance(s, dict) and s.get("step") == "duration" and "max" in (s.get("expected") or {}))]
-    if new and (tool == "join" or tool == "export" and str(d.get("output")).endswith(".gif")):
-        d.pop("source_carry", None)  # 4.x did not say what a GIF or several clips in a row lose
+    if new and (tool in ("join", "broll") or tool == "export" and str(d.get("output")).endswith(".gif")):
+        d.pop("source_carry", None)  # 4.x did not say what a GIF, several clips in a row or one with a cutaway lose
     carry = d.get("source_carry")
     if isinstance(carry, dict):
         gone = [x["item"] if isinstance(x, dict) else x for x in carry["dropped"]]
@@ -415,6 +415,8 @@ def document(tool, value, new=False):
             _probe(d)
         if "input_i" in d:
             _levels(d)
+        elif set(d) == {"input_tp"}:  # the details of a sound too short to measure
+            d["tp"] = float(d.pop("input_tp"))
         if "step" in d:
             _step(d)
         if "least_exact_precision" in d:

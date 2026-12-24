@@ -320,6 +320,37 @@ def a_logo_is_named_as_in_edit(run):
 
 
 @case
+def words_need_a_model_and_a_dry_run_says_so_too(run):
+    """4.x's dry run promised captions that the real run then could not write."""
+    none = {"FFMPEG_SKILL_MODELS": str(run.at / "no models")}
+    for words in ("caption a.mp4 --transcribe -o o.mp4", "edit a.mp4 --captions auto -o o.mp4"):
+        for dry in ("", " --dry-run"):
+            assert "setup speech" in run(words + dry, fails=1, env=none)["error"]["hint"], words + dry
+
+
+@case
+def what_was_seen_is_kept_for_its_owner_or_not_at_all(run):
+    kept, call = run.at / "kept", "edit a.mp4 --frame 9:16 -o o.mp4"
+    run(call, env={"FFMPEG_SKILL_CACHE": str(kept)})
+    assert list(kept.iterdir()) and (os.name == "nt" or not kept.stat().st_mode & 0o077)
+    run(call, env={"FFMPEG_SKILL_CACHE": "off"})
+    assert not (run.at / "off").exists()
+
+
+@case
+def what_is_recorded_is_counted(run):
+    """Off unless asked for; the counts name no folder."""
+    off = run("doctor --usage --no-overwrite")
+    assert off["enabled"] is False and off["records"] == 0 and "FFMPEG_SKILL_USAGE_LOG" in off["how"], off
+    on = {"FFMPEG_SKILL_USAGE_LOG": str(run.at / "used.jsonl")}
+    run("cut a.mp4 --start 1 -o o.mp4", env=on)
+    run("cut nothing.mp4 --start 1 -o o.mp4", fails=1, env=on)
+    d = run("doctor --usage --no-overwrite", env=on)
+    assert d["runs"]["cut"] == {"completed": 1, "failed": 1} and d["failures"] == {"cut input -": 1}, d
+    assert str(run.at) not in json.dumps(d) and "used.jsonl" in run.said
+
+
+@case
 def a_value_below_zero_is_a_value(run):
     """To 4.x's parser -30dB and -10,-20 were options nobody knows; they need no equals sign now."""
     run("silence a.mp4 --threshold -30dB -o o.mp4 --dry-run")

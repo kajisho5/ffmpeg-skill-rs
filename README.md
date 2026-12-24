@@ -219,6 +219,29 @@ else: no Python, no graphics card, no network after `setup`.
 
 </details>
 
+<details>
+<summary><b>Settings</b>, for a whole machine</summary>
+
+Environment variables. None has to be set.
+
+<!-- settings: written by tests/readme.py from src/usage.rs -->
+
+| | |
+|---|---|
+| `FFMPEG_SKILL_ROOTS` | Folders, with `:` between them (`;` on Windows): everything read or written has to lie in one of them |
+| `FFMPEG_SKILL_READ_ONLY` | `1`: `probe`, `check` and `cropdetect` write no file at all |
+| `FFMPEG_SKILL_TIMEOUT` | Seconds one FFmpeg run may take: 1800 unless set, `0` for no limit |
+| `FFMPEG_SKILL_HW` | `1`: the single tools encode on the graphics card, as with `--hw` |
+| `FFMPEG_SKILL_ENCODE` | How the single tools encode: `codec=h264,quality=18,preset=medium,hw=0`; with `locked`, no call may ask for something else |
+| `FFMPEG_SKILL_EMOJI_ASSETS` | A folder of emoji pictures (`1f389.png`) for `caption` and `graphics`, in place of the system's |
+| `FFMPEG_SKILL_CACHE` | Where is kept what was heard and seen in a clip; `off` keeps nothing |
+| `FFMPEG_SKILL_MODELS` | Where the speech models lie |
+| `FFMPEG_SKILL_USAGE_LOG` | `1`, or a file of your own: a line for each run, which `doctor --usage` counts. Nothing is recorded unless it is set |
+
+<!-- /settings -->
+
+</details>
+
 ## Coming from 4.x
 
 | | 4.x | 5.0 |
@@ -235,7 +258,7 @@ The 41 tools are still there under their names: `python3 scripts/cut.py in.mp4 -
 
 ## More
 
-- [skill/SKILL.md](skill/SKILL.md): all an agent has to read
+- [skills/ffmpeg-skill/SKILL.md](skills/ffmpeg-skill/SKILL.md): all an agent has to read
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md)
 - Behind it: Kajiyama, S. (2026). *What Is Verification-Driven Coding? A Discipline for Not Trusting Generation.*
   Zenodo. [doi.org/10.5281/zenodo.23720216](https://doi.org/10.5281/zenodo.23720216)

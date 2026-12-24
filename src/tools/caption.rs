@@ -2975,22 +2975,22 @@ pub fn main() {
     if transcribe {
         let inp = input.as_deref().unwrap();
         let path = up_front[0].0.clone();
+        let (model, engine) = (nonempty("model"), nonempty("engine"));
+        let ask = heard::Ask {
+            stream: audio_stream,
+            language: language.as_deref(),
+            model: model.as_deref(),
+            engine: engine.as_deref(),
+            fillers: false,
+            otherwise: "write the cues by hand with --text",
+        };
         if dry {
+            heard::listener(&ask);
             info(&format!(
                 "[dry-run] would transcribe {inp} and write {path}"
             ));
         } else {
-            let heard = heard::words(
-                inp,
-                &heard::Ask {
-                    stream: audio_stream,
-                    language: language.as_deref(),
-                    model: nonempty("model").as_deref(),
-                    engine: nonempty("engine").as_deref(),
-                    fillers: false,
-                    otherwise: "write the cues by hand with --text",
-                },
-            );
+            let heard = heard::words(inp, &ask);
             let widest = c.max_line_em().filter(|_| !mux).unwrap_or(26.0);
             let made = heard.cues(widest, c.max_lines as usize, width_em);
             c.language.get_or_insert(heard.language.clone());

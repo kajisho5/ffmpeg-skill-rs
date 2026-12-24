@@ -35,7 +35,14 @@ fn overview() -> String {
 
 /// `ffmpeg-skill tools`: every tool, and what it is for; with `--json`, all their options as well.
 fn tools() {
-    if ffskill::args::argv().iter().any(|w| w == "--json") {
+    let asked = ffskill::args::argv();
+    if asked.iter().any(|w| w == "-h" || w == "--help") {
+        return println!(
+            "ffmpeg-skill tools [--json]\nEvery single tool, and what it is for; with --json, every option of each as well"
+        );
+    }
+    ffskill::args::only("tools", &["--json"]);
+    if !asked.is_empty() {
         let call = |tool: &str| {
             let me = std::env::current_exe().ok();
             let help = me.and_then(|me| {
@@ -77,10 +84,7 @@ fn main() {
         match w.into_string() {
             Ok(w) => words.push(w),
             Err(w) => {
-                eprintln!(
-                    "ffmpeg-skill: error: argument {i} is not UTF-8: {}",
-                    w.to_string_lossy()
-                );
+                eprintln!("error: argument {i} is not UTF-8: {}", w.to_string_lossy());
                 exit(2);
             }
         }
@@ -139,12 +143,13 @@ fn main() {
                 .chain(["edit", "make", "review", "setup", "doctor", "tools", "mcp"])
                 .collect::<Vec<_>>(),
         );
-        eprintln!(
-            "ffmpeg-skill: error: there is no tool {name:?}{}",
-            near.map_or(String::new(), |n| format!("; did you mean {n}?"))
+        ffskill::args::set_call(&name, words);
+        let near = near.map_or(String::new(), |n| format!("; did you mean {n}?"));
+        ffskill::args::refused(
+            &format!("there is no tool {name:?}{near}"),
+            &["ffmpeg-skill alone shows what there is".into()],
+            None,
         );
-        eprintln!("hint: ffmpeg-skill alone shows what there is");
-        exit(2);
     };
     ffskill::args::set_call(&name, words);
     let run = || {

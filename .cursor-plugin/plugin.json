@@ -1,0 +1,34 @@
+{
+  "name": "ffmpeg-skill",
+  "displayName": "ffmpeg-skill",
+  "version": "5.0.0-dev",
+  "description": "Video editing for your AI agent. Say what should change: one command cuts, frames, captions and levels the video on your machine and checks the file it wrote. No cloud, no account, no API key.",
+  "homepage": "https://github.com/kajisho5/ffmpeg-skill",
+  "repository": "https://github.com/kajisho5/ffmpeg-skill",
+  "license": "MIT",
+  "keywords": [
+    "ffmpeg",
+    "video",
+    "video-editing",
+    "captions",
+    "subtitles",
+    "shorts",
+    "transcription",
+    "audio",
+    "loudness",
+    "agent-skill",
+    "agent-skills",
+    "claude-code",
+    "claude-skill",
+    "cursor",
+    "codex",
+    "ai-agents",
+    "mcp",
+    "mcp-server",
+    "skill"
+  ],
+  "author": {
+    "name": "kajisho5"
+  },
+  "logo": "assets/icon.png"
+}

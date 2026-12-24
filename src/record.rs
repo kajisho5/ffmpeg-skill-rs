@@ -5,7 +5,8 @@
 use crate::os::{append_private, isabs, path_join};
 use crate::runner::realpath;
 use crate::state::{shown, st};
-use serde_json::json;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -112,5 +113,98 @@ pub fn end(kind: Option<&str>, reason: Option<&str>) {
             shown(log),
             shown(&why)
         );
+    }
+}
+
+/// `doctor --usage`: what the record holds, counted, for its owner to put into an issue if they want to.
+/// It names no folder; where the file is goes to stderr.
+pub fn counted() -> Value {
+    let path = named();
+    if let Some(p) = &path {
+        eprintln!("usage record: {} (delete the file to remove it)", shown(p));
+    }
+    let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let mut out = counts(text.as_deref().unwrap_or_default());
+    out["enabled"] = json!(path.is_some());
+    if path.is_none() {
+        out["how"] = json!(format!(
+            "off: set {ENV}=1 (or an absolute file) to record each run; PRIVACY.md lists what a line holds"
+        ));
+    }
+    out
+}
+
+fn counts(text: &str) -> Value {
+    type Count = BTreeMap<String, u64>;
+    let mut by: BTreeMap<&str, Count> = ["failures", "ffmpeg_major", "flags", "versions"]
+        .map(|k| (k, Count::new()))
+        .into();
+    let mut runs: BTreeMap<String, Count> = BTreeMap::new();
+    let (mut records, mut unreadable) = (0, 0);
+    for line in text.lines() {
+        let r: Value = serde_json::from_str(line).unwrap_or_default();
+        let word = |k: &str| match &r[k] {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            v => Some(v.to_string()),
+        };
+        let Some(tool) = word("tool") else {
+            unreadable += 1;
+            continue;
+        };
+        records += 1;
+        let status = word("status").unwrap_or_else(|| "unknown".into());
+        let mut add =
+            |k: &'static str, name: String| *by.entry(k).or_default().entry(name).or_default() += 1;
+        for k in ["ffmpeg_major", "versions"] {
+            let said = word(if k == "versions" { "version" } else { k });
+            add(k, said.unwrap_or_else(|| "unknown".into()));
+        }
+        for f in r["flags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            add("flags", format!("{tool} {f}"));
+        }
+        if status != "completed" {
+            let [kind, reason] = ["kind", "reason"].map(|k| word(k).unwrap_or_else(|| "-".into()));
+            add("failures", format!("{tool} {kind} {reason}"));
+        }
+        *runs.entry(tool).or_default().entry(status).or_default() += 1;
+    }
+    let mut out =
+        json!({"enabled": true, "records": records, "unreadable": unreadable, "runs": runs});
+    for (k, count) in by {
+        out[k] = json!(count);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_counted_and_a_line_that_is_none_is_said() {
+        let line = |tool: &str, status: &str, kind: Value| {
+            json!({"ffmpeg_major": 6, "flags": ["--json", "-o"], "kind": kind, "reason": null, "seconds": 0.1,
+                   "status": status, "tool": tool, "version": "5.0.0"})
+            .to_string()
+        };
+        let text = [
+            line("cut", "completed", Value::Null),
+            line("cut", "failed", json!("input")),
+            "no JSON".into(),
+            line("edit", "completed", Value::Null),
+        ]
+        .join("\n");
+        let c = counts(&text);
+        assert_eq!((&c["records"], &c["unreadable"]), (&json!(3), &json!(1)));
+        assert_eq!(c["runs"]["cut"], json!({"completed": 1, "failed": 1}));
+        assert_eq!(c["failures"], json!({"cut input -": 1}));
+        assert_eq!(c["flags"]["cut -o"], json!(2));
+        assert_eq!(c["ffmpeg_major"], json!({"6": 3}));
     }
 }

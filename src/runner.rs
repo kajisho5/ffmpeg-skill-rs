@@ -2986,7 +2986,7 @@ pub fn flush_pending_files(cmd: &[String]) {
         if !joined.contains(&basename(&path)) || Path::new(&path).exists() {
             continue;
         }
-        os::write_private(&path, &body);
+        let _ = os::write_private(&path, &body);
     }
 }
 

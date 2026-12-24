@@ -17,7 +17,8 @@ Only the newest version is supported.
 - **What it reads and writes.** The files you name, and what the answer says it wrote beside them (`make short` writes a
   picture, and with `--page` a page). While it works it uses the system's folder for temporary files, and a hidden
   `.NAME.ffskill-PID` file beside an output it replaces. What it heard and saw in a clip is kept in your cache folder
-  (`FFMPEG_SKILL_CACHE`, or `ffmpeg-skill` in the system's own), so the next call need not listen again; `--no-cache` keeps nothing.
+  (`FFMPEG_SKILL_CACHE`, or `ffmpeg-skill` in the system's own), for you alone to read, so the next call need not listen again;
+  `FFMPEG_SKILL_CACHE=off` keeps nothing.
 - **What it starts.** `ffmpeg` and `ffprobe`, never through a shell; for `setup speech` also `curl`, `wget` or PowerShell; for
   `review` your browser.
 - **What it refuses.** An input that FFmpeg would open as an address (`http:`, `tcp:`, `subfile,` and the like); a playlist

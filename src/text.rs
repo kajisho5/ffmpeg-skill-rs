@@ -1164,7 +1164,7 @@ pub fn drawtext_line_metrics(
         let name = format!("t_{}.txt", &crate::py::sha256_hex(cleaned.as_bytes())[..16]);
         let path = crate::os::path_join(&td, &name);
         if !std::path::Path::new(&path).exists() {
-            crate::os::write_private(&path, &cleaned);
+            let _ = crate::os::write_private(&path, &cleaned);
         }
         chain.push(format!(
             "drawtext=textfile={}:expansion=none:{font_opt}:fontsize={fontsize}:x=0:y='print({},16)+print(text_w,16)+print(top_a,16)+print(bottom_d,16)+print(lh,16)'",

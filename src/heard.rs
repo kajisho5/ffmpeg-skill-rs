@@ -13,6 +13,7 @@ pub use editing::facts::Word;
 use editing::pages::{Shape, pages};
 use senses::whisper::Manner;
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 /// What a tool was asked about the words.
 #[derive(Default)]
@@ -148,8 +149,8 @@ fn from_kept(v: &Value) -> Option<Heard> {
     })
 }
 
-/// The words of a file, each with its time.
-pub fn words(path: &str, ask: &Ask) -> Heard {
+/// Which model will listen: its name and its folder. Refused where there is none, so a dry run asks too.
+pub fn listener(ask: &Ask) -> (String, PathBuf) {
     let model = listen::model(ask.model).or_else(|| {
         let other = listen::model(None)?;
         if let Some(asked) = ask.model {
@@ -181,6 +182,12 @@ pub fn words(path: &str, ask: &Ask) -> Heard {
             model.0
         ));
     }
+    model
+}
+
+/// The words of a file, each with its time.
+pub fn words(path: &str, ask: &Ask) -> Heard {
+    let model = listener(ask);
     let language = code(ask.language);
     let cache = Cache::about(path, true);
     let folder = model.1.to_string_lossy();

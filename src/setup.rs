@@ -2,7 +2,7 @@
 //! and what to run for what does not.
 
 use crate::make::listen;
-use ffskill::args::{Ty, Val, apply_common, common_of, opt, parse_optional_input, usage_error};
+use ffskill::args::{Ty, Val, apply_common, common_of, opt, parse_optional_input, refused};
 use ffskill::py::sha256_hex;
 use ffskill::runner::{ffmpeg_encoders, ffmpeg_filters, ffmpeg_version, require_tool};
 use ffskill::state::{die, die_hint, st};
@@ -69,10 +69,15 @@ fn fetch(url: &str, file: &Path) -> Result<(), String> {
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(if show {
+                Stdio::inherit()
+            } else {
+                Stdio::piped()
+            })
             .output();
         match ran {
             Ok(r) if r.status.success() => return Ok(()),
+            Ok(r) if show => why = format!("{program} ended with {}", r.status),
             Ok(r) => why = format!("{program}: {}", String::from_utf8_lossy(&r.stderr).trim()),
             Err(_) => {}
         }
@@ -126,9 +131,10 @@ pub fn setup() {
         return crate::install::run(&a);
     }
     if a.input != "speech" {
-        usage_error(
-            TOOL,
-            "ffmpeg-skill setup sets everything up, ffmpeg-skill setup speech fetches the speech model",
+        refused(
+            &format!("setup does not know {:?}", a.input),
+            &["ffmpeg-skill setup sets everything up, ffmpeg-skill setup speech fetches the speech model".into()],
+            None,
         );
     }
     let name = a.str("model").unwrap_or_default();
@@ -215,9 +221,19 @@ fn without_ffmpeg() -> ! {
 
 pub fn doctor() {
     const TOOL: &str = "doctor";
-    let opts = common_of(&["json"], 18);
+    let mut opts = vec![opt(
+        &["--usage"],
+        "usage",
+        Ty::Flag,
+        "count what FFMPEG_SKILL_USAGE_LOG recorded, as JSON (nothing is recorded until it is set)",
+        Val::Bool(false),
+    )];
+    opts.extend(common_of(&["json"], 18));
     let mut a = parse_optional_input(TOOL, &opts);
     apply_common(TOOL, &opts, &mut a);
+    if a.flag("usage") {
+        return println!("{:#}", ffskill::record::counted());
+    }
     if !crate::install::ffmpeg_here() {
         without_ffmpeg();
     }

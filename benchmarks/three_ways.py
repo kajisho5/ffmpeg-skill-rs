@@ -100,7 +100,7 @@ def main():
     ap.add_argument("what", choices=["prepare", "prompt", "grade", "count"])
     ap.add_argument("rest", nargs="+")
     ap.add_argument("--four", default="SKILL.md", help="the 4.x skill file")
-    ap.add_argument("--five", default=str(Path(__file__).resolve().parent.parent / "skill" / "SKILL.md"))
+    ap.add_argument("--five", default=str(Path(__file__).resolve().parent.parent / "skills" / "ffmpeg-skill" / "SKILL.md"))
     args = ap.parse_args()
     if args.what == "count":
         return count(args.rest)

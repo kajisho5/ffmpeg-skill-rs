@@ -1,5 +1,5 @@
-//! What argparse's refusal adds (runner._teach): the option a mistyped flag meant, the tools that
-//! take it, and the corrected command line.
+//! What a refused command line is answered with besides the refusal: the option a mistyped flag meant,
+//! the tools that take it, and the whole call put right.
 
 use crate::helps::{help, options, shared_naming, tools_naming};
 use crate::old::hidden;
@@ -69,16 +69,23 @@ fn long_flag(a: &str) -> bool {
     a.starts_with("--") && a.as_bytes().get(2).is_some_and(u8::is_ascii_lowercase)
 }
 
-/// The lines added to argparse's `message` for this call. `own` is every option of the running parser,
-/// and `parses` says whether it takes a corrected line, so `try:` never offers one that fails its own
-/// usage check.
+#[derive(Default)]
+pub struct Taught {
+    /// An option that is not one here, and those it is near: "--start or --end".
+    pub meant: Vec<(String, String)>,
+    /// What else helps, a line each; the whole call put right comes last.
+    pub tips: Vec<String>,
+}
+
+/// What `message` leaves unsaid about this call. `own` is every option of the running parser, and
+/// `parses` says whether it takes a corrected line, so `try:` never offers one that is refused as well.
 pub fn teach(
     tool: &str,
     own: &[&str],
     argv: &[String],
     message: &str,
     parses: &dyn Fn(&[String]) -> bool,
-) -> String {
+) -> Taught {
     // what the running parser takes and the generated list has not is 5.0's own
     let mut known: Vec<&str> = options(tool).to_vec();
     for name in own.iter().filter(|n| n.starts_with("--")) {
@@ -89,7 +96,7 @@ pub fn teach(
     let mut acts = known.clone();
     acts.retain(|o| !hidden(tool, o));
     let acts = &acts[..];
-    let mut tips = String::new();
+    let mut out = Taught::default();
     // what each mistake is corrected to; None where no single answer is left
     let mut fix: Vec<(String, Option<String>)> = vec![];
     let mut seen: Vec<&str> = vec![];
@@ -132,16 +139,22 @@ pub fn teach(
             .collect();
         let mut tools = tools_naming(flag).to_vec();
         tools.retain(|t| !hidden(t, flag));
-        tips.push_str(&format!("\n{flag} is not an option of this tool"));
         if !near.is_empty() {
-            tips.push_str(&format!("; did you mean {}?", near.join(" or ")));
+            out.meant.push((flag.to_string(), near.join(" or ")));
         }
+        let one = |n: usize| if n == 1 { "s" } else { "" };
         if !said.is_empty() {
-            tips.push_str(&format!("; {} mention '{word}'", said.join(" and ")));
+            let named = said.join(" and ");
+            out.tips
+                .push(format!("{named} mention{} '{word}'", one(said.len())));
         }
         if !tools.is_empty() {
             let named: Vec<String> = tools.iter().map(|t| format!("ffmpeg-skill {t}")).collect();
-            tips.push_str(&format!(" ({} take {flag})", named.join(", ")));
+            out.tips.push(format!(
+                "{} take{} {flag}",
+                named.join(" and "),
+                one(tools.len())
+            ));
         }
         // another tool's flag, a shared word or a mention mean something else: only a near spelling
         // that no file has is taken for the flag meant
@@ -173,7 +186,7 @@ pub fn teach(
         fix.push((value.to_string(), answer));
     }
     if fix.iter().any(|(_, v)| v.is_none()) {
-        return tips;
+        return out;
     }
     let mut words: Vec<String> = vec![];
     let mut changed = false;
@@ -202,7 +215,7 @@ pub fn teach(
     if changed && parses(&words) {
         let mut line = vec!["ffmpeg-skill".to_string(), tool.to_string()];
         line.extend(words);
-        tips.push_str(&format!("\ntry: {}", cmdline(&line)));
+        out.tips.push(format!("try: {}", cmdline(&line)));
     }
-    tips
+    out
 }

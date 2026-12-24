@@ -215,7 +215,7 @@ ffmpeg-skill review talk.mp4
 
 ## もっと知る
 
-- [skill/SKILL.md](skill/SKILL.md): エージェントが読むのはこれだけ
+- [skills/ffmpeg-skill/SKILL.md](skills/ffmpeg-skill/SKILL.md): エージェントが読むのはこれだけ
 - [CONTRIBUTING.md](CONTRIBUTING.md) と [SECURITY.md](SECURITY.md)（英語）
 - 元になった考え方: Kajiyama, S. (2026). *What Is Verification-Driven Coding? A Discipline for Not Trusting Generation.*Zenodo. [doi.org/10.5281/zenodo.23720216](https://doi.org/10.5281/zenodo.23720216)
 

@@ -58,6 +58,20 @@ pub const ABOUT: &[(&str, &str)] = &[
     ("waveform", "The sound as a moving picture: wave or spectrum"),
 ];
 
+/// What the environment can set, for whoever sets up a machine once and not each call.
+#[rustfmt::skip]
+pub const SETTINGS: &[(&str, &str)] = &[
+    ("FFMPEG_SKILL_ROOTS", "Folders, with `:` between them (`;` on Windows): everything read or written has to lie in one of them"),
+    ("FFMPEG_SKILL_READ_ONLY", "`1`: `probe`, `check` and `cropdetect` write no file at all"),
+    ("FFMPEG_SKILL_TIMEOUT", "Seconds one FFmpeg run may take: 1800 unless set, `0` for no limit"),
+    ("FFMPEG_SKILL_HW", "`1`: the single tools encode on the graphics card, as with `--hw`"),
+    ("FFMPEG_SKILL_ENCODE", "How the single tools encode: `codec=h264,quality=18,preset=medium,hw=0`; with `locked`, no call may ask for something else"),
+    ("FFMPEG_SKILL_EMOJI_ASSETS", "A folder of emoji pictures (`1f389.png`) for `caption` and `graphics`, in place of the system's"),
+    ("FFMPEG_SKILL_CACHE", "Where is kept what was heard and seen in a clip; `off` keeps nothing"),
+    ("FFMPEG_SKILL_MODELS", "Where the speech models lie"),
+    ("FFMPEG_SKILL_USAGE_LOG", "`1`, or a file of your own: a line for each run, which `doctor --usage` counts. Nothing is recorded unless it is set"),
+];
+
 /// What a command is for, in one line.
 pub fn about(name: &str) -> &'static str {
     ABOUT.iter().find(|(n, _)| *n == name).map_or("", |a| a.1)
@@ -198,7 +212,11 @@ pub fn contract(call: impl Fn(&str) -> String) -> Value {
         json!({"name": tool, "about": about(tool), "call": call(tool), "options": options})
     };
     let tools: Vec<Value> = crate::tools::TOOLS.iter().map(|t| one(t.0)).collect();
-    json!({"status": "completed", "version": crate::VERSION, "time": crate::args::TIMES, "tools": tools})
+    let settings: serde_json::Map<String, Value> = SETTINGS
+        .iter()
+        .map(|(n, s)| (n.to_string(), json!(s)))
+        .collect();
+    json!({"status": "completed", "version": crate::VERSION, "time": crate::args::TIMES, "tools": tools, "settings": settings})
 }
 
 /// The whole of a command's `--help`. `files` is what it takes besides options: "INPUT", "INPUT...".
