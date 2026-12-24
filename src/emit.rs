@@ -474,7 +474,7 @@ fn option_value(line: &str, key: &str) -> Option<String> {
     found
 }
 
-fn encoder_report(doc: &mut Map<String, Value>) {
+fn encoder_report(doc: &mut Map<String, Value>, extra: &[(String, Value)]) {
     let (commands, fast, gpu, dry) = {
         let s = st();
         (s.commands.clone(), s.fast, s.gpu.clone(), s.dry_run)
@@ -505,7 +505,8 @@ fn encoder_report(doc: &mut Map<String, Value>) {
     // a rough copy is one whose encoder was hurried, not every run --fast was given to
     let hurried = doc.get("encode").and_then(|e| e["preset"].as_str());
     let hurried = hurried.is_some_and(|p| p == "veryfast" || p.parse::<u8>().is_ok());
-    let rows = doc.get("results").and_then(Value::as_array);
+    let rows = extra.iter().find(|(k, _)| k == "results");
+    let rows = rows.and_then(|(_, all)| all.as_array());
     let in_steps = rows.is_some_and(|all| all.iter().any(|r| r["preview"] == true));
     if fast && (hurried || in_steps) {
         doc.insert("preview".into(), json!(true));
@@ -908,7 +909,7 @@ pub fn emit(output: &str, mut extra: Vec<(String, Value)>) {
             doc.insert("unverified".into(), json!(list));
         }
     }
-    encoder_report(&mut doc);
+    encoder_report(&mut doc, &extra);
     let plan = crate::planfile::write(Some(output), &extra);
     for (k, v) in extra {
         doc.insert(k, v);
@@ -1343,7 +1344,7 @@ pub fn emit_none_with(mut extra: Vec<(String, Value)>, verification_paths: &[Str
     doc.insert("verified".into(), json!(passed && evidence));
     doc.insert("lossless".into(), json!(false));
     doc.insert("verification".into(), Value::Array(steps));
-    encoder_report(&mut doc);
+    encoder_report(&mut doc, &extra);
     let plan = crate::planfile::write(None, &extra);
     for (k, v) in extra {
         doc.insert(k, v);

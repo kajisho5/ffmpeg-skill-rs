@@ -3983,7 +3983,9 @@ SEQUENCE_CASES.append(("path: an absolute --dir", ["COPY:frames", "--dir", "ABS:
 # packets once, with the same command and document. A difference there is checked against a
 # second run of each side before it counts. On Windows (FFmpeg 9.1) x264 itself does: the same
 # command wrote other H.264 bytes in 3 of about 500 cases, so there every tool gets the second run.
-REFERENCE_MAY_VARY = set(WRITE_TOOLS) if os.name == "nt" else {"stabilize", "audio"}
+# On Linux it does so for letters of a CJK font: three runs of one command of 4.x, three files,
+# although the frames that reach the encoder are the same each time.
+REFERENCE_MAY_VARY = set(WRITE_TOOLS) if os.name == "nt" else {"stabilize", "audio", "caption", "overlay", "graphics"}
 
 
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):

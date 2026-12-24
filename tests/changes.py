@@ -26,6 +26,8 @@ def _value(argv, *names):
 def call(tool, argv, name=""):
     """(the case for 4.x, the case for 5.0), or None where 5.0 answers it in a way of its own."""
     old, new = list(argv), list(argv)
+    if any(re.match(r"-\.?\d", a) and not re.fullmatch(r"-(\d+(\.\d+)?|\.\d+)", a) for a in argv):
+        return None  # a value below zero with a unit, an exponent or a second number: an option to 4.x
     if tool == "redact" and (at := _value(new, "--rect")):
         i, value, joined = at
         numbers = re.fullmatch(r"(\d+)[:,x](\d+)[:,x](\d+)[:,x](\d+)", value)
@@ -39,10 +41,16 @@ def call(tool, argv, name=""):
             return None
         new[i - 1:i + 1] = ["--denoise-floor", "-" + value]
     if tool in ("caption", "graphics") and (at := _value(new, "--color", "--outline-color", "--highlight-color", "--upcoming-color",
-                                                         "--primary", "--text-color")) and at[1].isalpha() and len(at[1]) != 6:
+                                                         "--primary", "--text-color")) and at[1].isalpha() and not re.fullmatch("[0-9a-fA-F]{6}", at[1]):
         return None  # a colour by its name
+    if tool == "graphics" and name in ("title --brand with a bad colour", "title --brand with a safe_margin string"):
+        return None  # "red" is a colour now, and a margin that is no number is said; 4.x met that with a traceback
+    if tool == "caption" and any("\U0001f389" in a for a in argv) and "--emoji-assets" not in argv:
+        return None  # an emoji has its colours now: tests/emoji.py
     if tool == "audio" and any(a.startswith("WRITE:") and "NaN" in a for a in argv):
         return None  # no JSON
+    if tool == "overlay" and (at := _value(new, "--position")) and re.search(r"\d{19}", at[1]):
+        return None  # farther than any picture reaches: refused, where 4.x wrote a file without the layer
     if tool == "fit" and ((at := _value(new, "--aspect")) and max(map(len, at[1].split(":"))) > 30 or name == "a number with its unit"):
         return None
     if tool == "export" and "--allow-long" in argv and (at := _value(old, "--preset")) and at[1] not in CUT_AT:
@@ -146,7 +154,7 @@ def rendered(o, new, tool="render"):
 
 # what a batch is asked for that 4.x met with a traceback, or that means something else now: tests/changed.py has it
 OWN_BATCHES = re.compile(r"a work directory that is a file|an output_dir that is a file|glob \"\.\"|--timeout that runs out|"
-                         r"a project whose clips? (is|are) |a step that names no \{out\}, text|roots: a project outside")
+                         r"a project whose clips? (is|are) |a step that names no \{out\}, text|roots: a project outside|a step that is no number")
 
 
 def batched(o, new, tool="batch"):
@@ -161,6 +169,8 @@ def batched(o, new, tool="batch"):
             for _, row in (r for r in rows if isinstance(r, list) and len(r) == 2 and isinstance(r[1], dict)):
                 if row.get("ok") is not True or row.get("written") is False:
                     row["output"] = None
+                if new:
+                    row.pop("preview", None)
     if new:  # each row says that it is a preview, 4.x said it of all of them
         for r in (o.get("doc") or {}).get("results") or [] if isinstance(o.get("doc"), dict) else []:
             r.pop("preview", None)
@@ -298,7 +308,10 @@ def _either(text):
     text = re.sub(r"colour must be six hex digits RRGGBB \(e\.g\. FFD200 or #ffd200\), got ('.*?'); colour names are not accepted here", r"\1 is no colour", text)
     text = re.sub(r"('.*?') is no colour( \(did you mean \w+\?\))?: give a name \(yellow, navy\) or six hex digits \(FFD200, #ffd200\)", r"\1 is no colour", text)
     text = re.sub(r"(nor six or eight hex digits; use a name such as) \w+", r"\1 white", text)
+    text = re.sub(r"--allow-silent( takes input numbers|'?.*'?: no input of this call).*", "--allow-silent: no such clip", text)
     text = re.sub(r"\b(\d+) of \d+ (\w+ )?checks failed", r"\1 checks failed", text)  # the shown ones do not count
+    # Python's reader takes NaN for a number and the project was refused later; JSON has no such word
+    text = re.sub(r"cannot read project: NaN is no JSON value: .*", "clips[0]: speed must be a positive number, got nan", text)
     if "invalid choice: " in text:  # a number's choices, which newer Pythons quote and older ones do not
         text = re.sub(r"'(-?\d+)'", r"\1", text)
     return re.sub(r"(plan_version '?)\d('?) is not \d", r"\1N\2 is not M", text)
@@ -315,6 +328,8 @@ def _sayings(tool, text):
                             "give the rectangle: --x --y --width --height, in pixels of the picture as it is shown")
     if tool == "audio":
         text = text.replace("--denoise-strength", "--denoise-floor")
+    if "the keys read: " in text:  # of a brand file: the one no tool reads, and an old name
+        text = text.replace(" loudness,", "").replace(", styles", "")
     if tool in ("render", "batch"):
         text = re.sub(r"^(\s*→ export .*) --normalize\b", r"\1", text)
         text = re.sub(r"^(\s*)-> ffmpeg-skill (\w+) ", r"\1→ \2 ", text)

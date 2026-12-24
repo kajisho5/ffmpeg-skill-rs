@@ -363,25 +363,30 @@ class Run:
         ff("-i", str(d / "m.mp4"), "-c", "copy", "-output_ts_offset", "90", str(d / "m.ts"))
         ff("-i", str(d / "m.mp4"), "-c:v", "mpeg2video", "-q:v", "2", "-c:a", "mp2", str(d / "m.mpg"))
 
+        def levels(file):
+            r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(file), "-map", "0:v", "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+                                "-f", "null", "-"], capture_output=True, text=True).stdout
+            return [float(x) for x in re.findall(r"YAVG=([\d.]+)", r)]
+        # as each clip holds it: x264 releases differ by a level or two on so slow a change
+        made = {k: levels(d / f"m.{k}") for k in ("mp4", "mkv", "ts", "mpg")}
+
         def one(job):
             name, words, starts = job
             out = d / f"{name}_{abs(hash(words))}.mp4"
             code, said = self.call(["edit", *words.replace("IN", f"m.{name}").split(), "-o", out.name, "--crf", "6"], d)
             if code:
                 return f"{name} {words}", False, said
-            r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(out), "-map", "0:v", "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
-                                "-f", "null", "-"], capture_output=True, text=True).stdout
-            got = [float(x) for x in re.findall(r"YAVG=([\d.]+)", r)]
-            want = [16 + 10 * (a + i / 25) for a, b in starts for i in range(round((b - a) * 25))]
-            off = max([abs(a - b) for a, b in zip(got, want)] or [999])
+            got = levels(out)
+            want = [made[name][round(a * 25) + i] for a, b in starts for i in range(round((b - a) * 25))]
+            # where the sound begins a little before the picture, the whole file is that much longer: its first picture stands
+            late = len(got) - len(want) == 1 and starts == [(0, 20)]
+            off = max([abs(a - b) for a, b in zip(got[late:], want)] or [999])
             tone = subprocess.run(["ffmpeg", "-v", "info", "-i", str(out), "-af", "silencedetect=n=-40dB:d=0.2", "-f", "null", "-"],
                                   capture_output=True, text=True).stderr
             first = re.search(r"silence_end: ([\d.]+)", tone)
             at = 13 - starts[0][0]  # where the tone has to begin in what was made
             heard = first is not None and abs(float(first[1]) - at) < 0.05
-            # where the sound begins a little before the picture, the whole file is that much longer
-            more = (0, 1) if starts == [(0, 20)] else (0,)
-            return f"{name} {words}", len(got) - len(want) in more and off <= 1.6 and heard, f"{len(got)} frames for {len(want)}, off by {off}, tone at {first and first[1]} for {at}"
+            return f"{name} {words}", len(got) - late == len(want) and off <= 1.6 and heard, f"{len(got)} frames for {len(want)}, off by {off}, tone at {first and first[1]} for {at}"
         jobs = [(n, w, s) for n in ("mp4", "mkv", "ts", "mpg") for w, s in (
             ("IN --from 12 --to 14", [(12, 14)]), ("IN --only 12-14,16-17", [(12, 14), (16, 17)]), ("IN@12-14 m.ts@16-17", [(12, 14), (16, 17)]),
             ("IN --size 160x90", [(0, 20)]))]

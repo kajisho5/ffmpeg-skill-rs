@@ -14,7 +14,7 @@ defect in one of the two; find out in which before changing either.
 
 ```sh
 cargo build --release
-python3 tests/compare.py --py ../ffmpeg-skill --rs target/release            # every tool, about an hour
+python3 tests/compare.py --py ../ffmpeg-skill --rs target/release            # every tool: two to three hours on four cores
 python3 tests/compare.py --py ../ffmpeg-skill --rs target/release --tool fit --only blur
 ```
 

@@ -320,6 +320,18 @@ def a_logo_is_named_as_in_edit(run):
 
 
 @case
+def a_value_below_zero_is_a_value(run):
+    """To 4.x's parser -30dB and -10,-20 were options nobody knows; they need no equals sign now."""
+    run("silence a.mp4 --threshold -30dB -o o.mp4 --dry-run")
+    placed = run("overlay a.mp4 --text Hi --position -10,-20 -o o.mp4 --dry-run")["commands"][0]
+    assert "main_w-text_w-10" in placed and "main_h-text_h-20" in placed, placed
+    for words, said in (("silence a.mp4 -o o.mp4 --threshold -1e7", "--threshold -1e+07 is outside"),
+                        ("loudness a.mp4 --versions -100/-1", "LUFS must be -70..-5"),
+                        ("look a.mp4 -o o.png --tiles -1x3", "--tiles must look like 4x3")):
+        assert said in run(words, fails=1)["error"]["message"], words
+
+
+@case
 def a_colour_is_a_name_or_its_digits(run):
     """Everywhere letters are drawn, and in brand files; 4.x took six digits there."""
     (run.at / "c.txt").write_text("0-1 Hello\n")
@@ -330,6 +342,8 @@ def a_colour_is_a_name_or_its_digits(run):
     (run.at / "b.json").write_text('{"caption": {"color": "gold"}}')
     run("caption a.mp4 --text c.txt --brand b.json --write-ass x.ass -o o.mp4")
     assert "&H0000D7FF" in (run.at / "x.ass").read_text()
+    (run.at / "b.json").write_text('{"safe_margin": "abc"}')  # 4.x: a traceback
+    assert "must be a number" in run("graphics a.mp4 --template title --title Hi --brand b.json -o o.mp4", fails=1)["error"]["message"]
     assert "did you mean yellow?" in run("caption a.mp4 --text c.txt --color yelow -o o.mp4", fails=1)["error"]["message"]
     assert "such as gray" in run("overlay a.mp4 --text Hi --font-color grey -o o.mp4", fails=1)["error"]["message"]
 
@@ -372,10 +386,13 @@ def a_batch_answers_what_it_cannot_do(run):
         recipe(project="p1.json")
         d = run("batch bin1 --recipe r1.json", fails=1)
         assert "clips" in json.dumps(d) and "INTERNAL" not in json.dumps(d), (clips, d)
+    (run.at / "r1.json").write_text('{"steps": [["fit.py", "{in}", "-o", "{out}", NaN]]}')  # Python reads that, JSON has no such word
+    assert "no JSON value" in run("batch bin1 --recipe r1.json", fails=1)["error"]["message"]
     (run.at / "away").mkdir()
     (run.at / "away" / "p1.json").write_text('{"clips": [{}], "output": "x.mp4"}')
     recipe(project=str(run.at / "away" / "p1.json"))
-    roots = {"FFMPEG_SKILL_ROOTS": f"{run.at / 'bin1'}:{run.at / 'r1.json'}"}
+    (run.at / "tmp").mkdir()  # the folder for temporary files may always be read
+    roots = {"FFMPEG_SKILL_ROOTS": os.pathsep.join(map(str, (run.at / "bin1", run.at / "r1.json"))), "TMPDIR": str(run.at / "tmp")}
     d = run("batch bin1 --recipe r1.json", fails=1, env=roots)  # one document, and it says why
     assert "outside the directories" in d["results"][0]["error"]["message"], d["results"]
     recipe(steps=[step])

@@ -713,18 +713,18 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
         # the two sides at once, each in its own folder: a render is a dozen processes in turn
         with ThreadPoolExecutor(2) as pool:
             got = dict(zip(("py", "rs"), pool.map(side, (("py", py_base), ("rs", py_base if py_twice else rs_base)))))
-        same = got["py"] == got["rs"]
+        def flat(o):  # as text: a NaN in a project is not equal to itself
+            return json.dumps(o, indent=1, sort_keys=True, ensure_ascii=False)
+        same = flat(got["py"]) == flat(got["rs"])
         if not same and may_vary and not py_twice:
             # as the other tools' second run: one exact pair of runs is enough, since a port that
             # does something else differs on every run
             py2, rs2 = side(("py", py_base), "2"), side(("rs", rs_base), "2")
-            same = any(a == b for a in (got["py"], py2) for b in (got["rs"], rs2))
+            same = any(flat(a) == flat(b) for a in (got["py"], py2) for b in (got["rs"], rs2))
         failures += not same
         ends = ",".join(str(o["exit"]) for o in got["py"])
         print(f"{'same' if same else 'DIFF'}  render {name} (exit {ends})", flush=True)
         if not same:
-            a = json.dumps(got["py"], indent=1, sort_keys=True, ensure_ascii=False).splitlines()
-            b = json.dumps(got["rs"], indent=1, sort_keys=True, ensure_ascii=False).splitlines()
-            for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
+            for line in list(difflib.unified_diff(flat(got["py"]).splitlines(), flat(got["rs"]).splitlines(), "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:400])
     return len(cases), failures
