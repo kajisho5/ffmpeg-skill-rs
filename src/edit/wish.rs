@@ -612,7 +612,7 @@ pub fn read() -> Wish {
         let Some(all) = a.again.get(k) else {
             return a.str(k).filter(|v| !v.trim().is_empty());
         };
-        if ["cut", "only", "captions_to", "flip"].contains(&k) {
+        if ["cut", "only", "captions_to", "flip", "chapters"].contains(&k) {
             return Some(all.join(","));
         }
         misread(

@@ -45,9 +45,9 @@ fn tools() -> Value {
     \"left\" or \"350,360\" is kept in view instead; bars: true shows all of it), size (\"720p\"), width, max_mb, smaller: \
     true; for (tiktok reels shorts x linkedin youtube: that place's frame and loudness); rotate (90), flip (\"h\"), fps, \
     grayscale: true, brightness (\"+10%\"), contrast, saturation; captions (a file, or \"auto\" from the speech), \
-    captions_to (\"out.srt\" or \"track\", not on the picture), title, text ([\"ANNA@1-4\"], text_at \"bottom-left\"), logo, behind (a photo or video in place of a green screen); \
+    captions_to (\"out.srt\" or \"track\", not on the picture; to track a list of files is several languages), title, text ([\"ANNA@1-4\"], text_at \"bottom-left\"), logo, behind (a photo or video in place of a green screen); \
     fade, fade_in, fade_out (seconds); speed (2), no_pauses: true, no_ums: true (every um and uh out), trim: true (silence at both ends); mute: true, lufs \
-    (-14), clean: true (hum and noise out), gain (dB), audio (instead of its own), music (under it); chapters (\"0:00 \
+    (-14), clean: true (hum and noise out), gain (6 dB, or [\"-6@0:30-0:40\"] for a while), audio (instead of its own), music (under it); chapters (\"0:00 \
     Intro, 0:20 Talk\"), tag ([\"artist=Anna\"]); at (the moment, for one picture); overwrite: true"
                     }
                 },
@@ -118,7 +118,10 @@ fn options(given: &Value, repeated: &[&str]) -> Result<Vec<String>, String> {
                 match v {
                     Value::Null | Value::Bool(false) => {}
                     Value::Bool(true) => out.push(name),
-                    Value::Array(l) if repeated.contains(&name.as_str()) => {
+                    // each on its own, so that nothing is joined that was meant apart; numbers are one value: [350, 360]
+                    Value::Array(l)
+                        if repeated.contains(&name.as_str()) || !l.iter().all(Value::is_number) =>
+                    {
                         for v in l {
                             out.extend([name.clone(), one(v)?]);
                         }
@@ -541,7 +544,7 @@ mod tests {
         let a = json!({"inputs": ["a.mp4", "b.mp4@5-12"], "output": "o.mp4",
             "wishes": {"max_mb": 10, "mute": true, "title": "Don't go", "bars": false, "only": ["1-2", "3-4"], "lufs": -14}});
         let c = command("edit", &a).unwrap();
-        let want = "edit|a.mp4|b.mp4@5-12|-o|o.mp4|--max-mb|10|--mute|--title|Don't go|--only|1-2,3-4|--lufs|-14";
+        let want = "edit|a.mp4|b.mp4@5-12|-o|o.mp4|--max-mb|10|--mute|--title|Don't go|--only|1-2|--only|3-4|--lufs|-14";
         assert_eq!(c.join("|"), want);
     }
 
@@ -568,6 +571,12 @@ mod tests {
             "make|short|t.mp4|--for|x|--take-out|um|--take-out|you know|--page"
         );
         assert!(command("make_short", &json!({})).is_err());
+        let a =
+            json!({"captions": ["en.srt", "ja.srt"], "focus": [350, 360], "gain": [3, "-6@1-2"]});
+        assert_eq!(
+            options(&a, &[]).unwrap().join("|"),
+            "--captions|en.srt|--captions|ja.srt|--focus|350,360|--gain|3|--gain|-6@1-2"
+        );
     }
 
     #[test]
