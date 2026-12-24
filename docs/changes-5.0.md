@@ -66,6 +66,22 @@ one check of the result:
 Captions, chapters and tags move with whatever is cut out or played faster. A sound of one channel stays one, as loud as
 it was.
 
+## Several agents, one video
+
+In 4.x two agents that worked on the same thing at the same time did it twice, or wrote over each other. In 5.0:
+
+| What is shared | How |
+|---|---|
+| what is heard and seen in a file | the first run finds it out, the others wait for it and have the same answer |
+| the captions of one video | `caption --split 4` divides it at silences, with about as much talk in each part; every part is a file of its own; `caption --merge` checks all of them and puts them together |
+| reading a long talk | `make short --sentences --part 2/4`; the numbers are those of the whole |
+| looking through a video | `look --part 2/4`, `look --from 10:00 --to 15:00` |
+| a folder of files | the same `batch` call by every agent: each file is made once, and every run reports all of them. In 4.x four at once made each file four times, and most rows ended as errors |
+
+`--merge` writes nothing while a part is missing, a caption lies outside its part or over another, a line cannot be read,
+somebody talks for eight seconds or more without a caption (`--allow-gaps` when that is meant), or a name is written
+another way than in the glossary. It names the part and the caption, and only that part has to be done again.
+
 ## Subtitles that are in the picture already
 
 4.x did not notice them: a clip brought to 9:16 with new captions said everything twice, and every check passed

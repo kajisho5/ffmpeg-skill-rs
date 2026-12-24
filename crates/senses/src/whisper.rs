@@ -52,9 +52,10 @@ pub struct Track<'a> {
     pub pcm: &'a [f32],
     /// Where somebody speaks in it: [`voice::chances`].
     pub chances: &'a [f32],
-    /// The windows outside this stretch are left out. What is heard in the others is what is heard in
-    /// them when all of it is listened to, and the times stay those of the track.
-    pub within: Option<(f64, f64)>,
+    /// Only the windows in these stretches are listened to, all of them when there is none. What is heard
+    /// in a window is what is heard in it when all of the track is listened to, and the times stay those
+    /// of the track.
+    pub within: &'a [(f64, f64)],
 }
 
 impl Track<'_> {
@@ -711,7 +712,7 @@ impl Listener {
         let track = Track {
             pcm,
             chances: &voice::chances(pcm),
-            within: None,
+            within: &[],
         };
         self.listen_so(track, language, |_| Manner::default(), told)
     }
@@ -731,8 +732,10 @@ impl Listener {
         // the last digits of a sum depend on how many cores work on it: a window gets as many when only
         // a part of the track is listened to, and what is heard in it is the same to the thousandth
         let side_by_side = parts.len().clamp(1, cores.min(AT_ONCE));
-        if let Some((from, to)) = track.within {
-            parts.retain(|w| (from..to).contains(&((w.0 + w.1) / 2.0)));
+        // a window reaches a little into the silence before and after it
+        let inside = |w: &(f64, f64), s: &(f64, f64)| w.1.min(s.1) - w.0.max(s.0) > 1.5 * MARGIN;
+        if !track.within.is_empty() {
+            parts.retain(|w| track.within.iter().any(|s| inside(w, s)));
         }
         let speaking = voice::sure(chances);
         let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());

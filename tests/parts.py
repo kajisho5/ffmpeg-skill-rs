@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""One video, several agents: what has to be so when `caption --split`, `--part` and `--merge` are used by
-many at the same time. Needs the speech model (FFMPEG_SKILL_MODELS) and a video in which somebody talks for a
+"""Several agents at the same time: what has to be so when many of them use `caption --split`, `--part` and
+`--merge` on one video, run the same `batch`, or look at a part each. Needs the speech model (FFMPEG_SKILL_MODELS) and a video in which somebody talks for a
 few minutes, with captions of its own for the checks that need no listening.
 
     python3 tests/parts.py --program target/release/ffmpeg-skill --talk TALK.mp4 [--language en] [--quick]
@@ -184,7 +184,35 @@ def at_the_same_time():
     d.drop()
 
 
+def one_batch():
+    d = Desk()
+    (d.at / "in").mkdir()
+    for i in range(6):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-ss", str(i), "-t", "2", "-i", TALK, "-vf", "scale=320:-2", "-c:v", "libx264",
+                        "-preset", "ultrafast", "-c:a", "aac", d.at / f"in/c{i}.mp4"], check=True)
+    (d.at / "r.json").write_text(json.dumps({"output_dir": str(d.at / "out"), "steps": [["proxy", "{in}", "-o", "{out}"]]}))
+    for jobs in ("1", "3"):
+        shutil.rmtree(d.at / "out", ignore_errors=True)
+        done = [d.end(r) for r in [d.start("--recipe", "r.json", "--jobs", jobs, tool="batch", video="in") for _ in range(4)]]
+        rows = [doc.get("items") or doc.get("results") or [] for _, doc in done]
+        made = [sum(1 for r in rows for x in r if x["file"].endswith(f"c{i}.mp4") and not x.get("cached")) for i in range(6)]
+        kept = json.loads((d.at / "out/.ffskill_cache.json").read_text())
+        say(f"four runs of one batch, {jobs} at a time, make every file once and report all of them",
+            made == [1] * 6 and all(rc == 0 and len(r) == 6 and all(x["ok"] for x in r) for (rc, _), r in zip(done, rows)) and len(kept) == 6, made)
+    d.drop()
+
+
+def parts_of_a_picture():
+    d = Desk()
+    done = [d.end(r) for r in [d.start("--part", f"{k}/4", "--tiles", "2x2", tool="look") for k in range(1, 5)]]
+    say("four agents look at a quarter each, in pictures of their own", all(rc == 0 for rc, _ in done)
+        and len({doc["output"] for _, doc in done}) == 4, [doc.get("output") for _, doc in done])
+    d.drop()
+
+
 without_listening()
+one_batch()
+parts_of_a_picture()
 if os.environ.get("FFMPEG_SKILL_MODELS"):
     at_the_same_time()
 print(f"{len(failed)} failed" if failed else "all as it has to be")

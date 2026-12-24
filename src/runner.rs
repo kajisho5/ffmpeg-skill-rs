@@ -1849,6 +1849,22 @@ pub fn check_existing_output(cmd: &[String]) {
     refuse_existing_outputs(std::slice::from_ref(output));
 }
 
+/// A command as it is shown while it runs. An agent pays for every letter it reads, and a graph of some
+/// thousand tells it nothing: such a one is named by what it writes. A dry run and `--json` have all of it.
+fn in_short(cmd: &[String], line: &str) -> String {
+    const LONG: usize = 1200;
+    if line.len() <= LONG {
+        return line.into();
+    }
+    let writes = cmd.last().map_or("", String::as_str);
+    format!(
+        "{} ... {} ({} characters, all of them with --json)",
+        basename(&cmd[0]),
+        crate::py::shell_quote(writes),
+        line.chars().count()
+    )
+}
+
 /// refuse_existing_outputs(paths): every file a run writes, each inside the allowed directories,
 /// and refused together when one is there already and --overwrite was not given.
 pub fn refuse_existing_outputs(paths: &[String]) {
@@ -2484,10 +2500,11 @@ fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
         s.dry_run
     };
     if echo && !matches!(crate::args::tool().split(' ').next(), Some("make" | "edit")) {
-        info(&format!(
-            "{}{line}",
-            if dry { "[dry-run] $ " } else { "$ " }
-        ));
+        if dry {
+            info(&format!("[dry-run] $ {line}"));
+        } else {
+            info(&format!("$ {}", in_short(&cmd, &line)));
+        }
     }
     if dry {
         return Output {

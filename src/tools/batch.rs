@@ -54,6 +54,16 @@ enum Fail {
     Interrupted,
 }
 
+/// Whose an item is when several agents run the same batch at the same time.
+enum Turn {
+    /// This run's, for as long as the lock is held.
+    Mine(Option<Lock>),
+    /// Another run is at it.
+    Theirs,
+    /// Another run made it.
+    Made(Row),
+}
+
 struct Watched {
     path: String,
     before: Option<Value>,
@@ -748,6 +758,38 @@ impl Batch {
         }
     }
 
+    // ---- the same batch, run by several at the same time
+
+    /// Whether this run makes the item: every item is made once, by whichever run comes to it first.
+    fn turn(&self, key: Option<&str>) -> Turn {
+        let Some(key) = key.filter(|_| !dry()) else {
+            return Turn::Mine(None);
+        };
+        let work = &crate::py::sha256_hex(key.as_bytes())[..24];
+        let Some(mine) = Lock::if_free(&path_join(&self.outdir, work)) else {
+            return Turn::Theirs;
+        };
+        if !self.force {
+            self.read_again(&mut lock(&self.cache));
+            let made = lock(&self.cache).get(key).cloned();
+            if let Some(row) = made.filter(Value::is_object)
+                && cached_output_changed(&row, &self.recipe).is_none()
+            {
+                return Turn::Made(served(row));
+            }
+        }
+        Turn::Mine(Some(mine))
+    }
+
+    /// The record as it is now: other runs write into it too.
+    fn read_again(&self, cache: &mut Map<String, Value>) {
+        let read = std::fs::read(&self.cache_path).ok();
+        let read = read.and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+        if let Some(Value::Object(now)) = read {
+            *cache = now;
+        }
+    }
+
     fn store(&self, key: Option<&str>, row: &Row) {
         let Some(key) = key else { return };
         if row["ok"] != true || dry() {
@@ -766,7 +808,9 @@ impl Batch {
             return;
         }
         let writes = truthy(&row["output"]) && row["written"] != false;
+        let _turn = Lock::wait(&self.cache_path, || false, || ());
         let mut cache = lock(&self.cache);
+        self.read_again(&mut cache);
         if writes {
             // an entry under another key that names this file describes bytes that are gone
             let stale: Vec<String> = cache
@@ -1005,12 +1049,7 @@ impl Batch {
             {
                 let Some(why) = cached_output_changed(&hit, &self.recipe) else {
                     info(&format!("skip (cached) {name}"));
-                    let mut row = hit;
-                    let o = row.as_object_mut().unwrap();
-                    o.shift_remove("output_identity");
-                    o.shift_remove("output_checked");
-                    o.insert("cached".into(), json!(true));
-                    slots[i] = Some(row);
+                    slots[i] = Some(served(hit));
                     continue;
                 };
                 let msg = format!(
@@ -1045,6 +1084,8 @@ impl Batch {
             r
         };
         let refusal = |r: &Row| r["error"]["reason"] == WITHOUT_OUT;
+        // how many of those that are left another run is at, one after the other
+        let mut theirs = 0;
         if self.jobs == 1 || pending.len() < 2 {
             let alone = std::mem::replace(&mut self.jobs, 1);
             while let Some((i, src, key)) = pending.pop_front() {
@@ -1057,6 +1098,25 @@ impl Batch {
                     slots[i] = Some(self.timed_out_row(&src));
                     continue;
                 }
+                let _mine = match self.turn(key.as_deref()) {
+                    Turn::Mine(turn) => turn,
+                    Turn::Made(row) => {
+                        info(&made_elsewhere(&src));
+                        slots[i] = Some(row);
+                        theirs = 0;
+                        continue;
+                    }
+                    Turn::Theirs => {
+                        pending.push_back((i, src, key));
+                        theirs += 1;
+                        if theirs >= pending.len() {
+                            std::thread::sleep(MOMENT);
+                            theirs = 0;
+                        }
+                        continue;
+                    }
+                };
+                theirs = 0;
                 info(&format!("=== {}", path_name(&src)));
                 match self.run_item(i, &src) {
                     Err(Fail::Interrupted) => {
@@ -1099,12 +1159,27 @@ impl Batch {
             std::thread::scope(|pool| {
                 // never more than `jobs` in flight, so the shared time limit can stop the rest
                 while !pending.is_empty() || !flying.is_empty() {
+                    theirs = 0;
                     while flying.len() < this.jobs
                         && !refused
                         && !interrupted
                         && !this.out_of_time()
+                        && theirs < pending.len()
                         && let Some((i, src, key)) = pending.pop_front()
                     {
+                        let mine = match this.turn(key.as_deref()) {
+                            Turn::Mine(turn) => turn,
+                            Turn::Made(row) => {
+                                lines.insert(i, vec![made_elsewhere(&src)]);
+                                slots[i] = Some(row);
+                                continue;
+                            }
+                            Turn::Theirs => {
+                                pending.push_back((i, src, key));
+                                theirs += 1;
+                                continue;
+                            }
+                        };
                         flying.insert(i, src.clone());
                         let tx = tx.clone();
                         pool.spawn(move || {
@@ -1117,11 +1192,12 @@ impl Batch {
                             {
                                 this.store(key.as_deref(), r);
                             }
+                            drop(mine);
                             let said = LINES.with(|l| l.borrow_mut().take()).unwrap_or_default();
                             let _ = tx.send((i, (r, said)));
                         });
                     }
-                    if flying.is_empty() {
+                    if flying.is_empty() && (theirs == 0 || pending.is_empty()) {
                         break;
                     }
                     let got = rx.recv_timeout(Duration::from_millis(50));
@@ -1184,6 +1260,23 @@ impl Batch {
         }
         slots.into_iter().flatten().collect()
     }
+}
+
+/// How long to wait before asking again whether another run is done.
+const MOMENT: Duration = Duration::from_millis(200);
+
+fn made_elsewhere(src: &str) -> String {
+    format!("{}: made by another run of this batch", path_name(src))
+}
+
+/// The row of an item that was made before.
+fn served(mut row: Row) -> Row {
+    if let Some(o) = row.as_object_mut() {
+        o.shift_remove("output_identity");
+        o.shift_remove("output_checked");
+        o.insert("cached".into(), json!(true));
+    }
+    row
 }
 
 /// str(exc) of what a worker raised.

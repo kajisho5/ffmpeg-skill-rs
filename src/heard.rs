@@ -340,7 +340,7 @@ pub fn words(path: &str, ask: &Ask) -> Heard {
     let cache = Cache::about(path, true);
     let folder = model.1.to_string_lossy();
     // `edit` and `make short` ask the same of the first track
-    let theirs = json!({"model": folder, "language": language, "within": null, "ums": true});
+    let theirs = json!({"model": folder, "language": language, "within": [], "ums": true});
     let ours = |within: Option<(f64, f64)>| {
         json!({"model": folder, "language": language, "stream": ask.stream.to_string(),
             "fillers": ask.fillers, "within": within.map(|w| [short(w.0), short(w.1)]),
@@ -363,7 +363,7 @@ pub fn words(path: &str, ask: &Ask) -> Heard {
         let track = Track {
             pcm: &pcm,
             chances: &chances,
-            within: ask.within,
+            within: ask.within.as_slice(),
         };
         let said = listen::hear(track, &model, language.as_deref(), how, |_, _| {});
         let list: Vec<Value> = said

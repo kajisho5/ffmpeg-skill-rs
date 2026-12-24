@@ -23,7 +23,7 @@ fn main() {
     let track = Track {
         pcm: &pcm,
         chances: &chances,
-        within: None,
+        within: &[],
     };
     let h = l.listen_so(track, language, how, |_, _| {}).unwrap();
     let took = t.elapsed().as_secs_f64();

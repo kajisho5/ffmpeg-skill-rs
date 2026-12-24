@@ -1,6 +1,6 @@
 //! Pieces of ffmpeg's filter graph that more than one job is built from.
 
-use super::source::Source;
+use super::source::{Source, open_at};
 use editing::camera::Move;
 use editing::plan::{WHOLE, Window};
 use ffskill::analysis::square_pixels;
@@ -159,6 +159,74 @@ pub fn framed(shown: (i64, i64), window: &Window, (w, h): (u32, u32), src: &Sour
         format!("crop={}:{ch}:x=0:y='{y}'", shown.0 / 2 * 2)
     };
     format!("{cut},{}", scaled(w, h, src))
+}
+
+/// The pieces of a source in groups that are read one after the other: what lies between two groups is not
+/// read at all, so two moments an hour apart cost no more than two that are close. An opening takes about
+/// 60 MB at 1920x1080, so there are only so many.
+fn groups<'a>(pieces: &'a [(u64, u64)], src: &Source) -> Vec<&'a [(u64, u64)]> {
+    /// Seconds that are read quicker than the file is opened again.
+    const NEAR: f64 = 10.0;
+    let large = (src.shown.0 * src.shown.1) as f64 / (1920.0 * 1080.0);
+    let most = (12.0 / large.max(1.0)).max(2.0) as usize;
+    let mut far: Vec<(usize, u64)> = (1..pieces.len())
+        .map(|i| (i, pieces[i].0.saturating_sub(pieces[i - 1].1)))
+        .filter(|(_, gap)| src.time(*gap) > NEAR)
+        .collect();
+    far.sort_by_key(|f| std::cmp::Reverse(f.1));
+    far.truncate(most - 1);
+    far.sort_unstable();
+    let ends = far.iter().map(|f| f.0).chain([pieces.len()]);
+    let mut from = 0;
+    ends.map(|to| &pieces[std::mem::replace(&mut from, to)..to])
+        .collect()
+}
+
+/// The chosen pieces of a source, one after the other on a clock of their own: the beginning of a chain.
+/// `open` adds an input to the command and says which one it is; `turn` is done before the choosing;
+/// `name` keeps the graph's names apart.
+pub fn chosen(
+    src: &Source,
+    pieces: &[(u64, u64)],
+    clock: bool,
+    turn: &str,
+    name: &str,
+    mut open: impl FnMut(Vec<String>) -> usize,
+) -> String {
+    let own = format!("setpts=N*{}/({}*TB)", src.rate.1, src.rate.0);
+    let mut heads = vec![];
+    for g in groups(pieces, src) {
+        let (first, last) = (g[0].0, g[g.len() - 1].1);
+        let opened = open_at(&src.meta, src.time(first), clock);
+        let long = src.time(last - first) + 0.5 + opened.early;
+        let mut args = opened.options;
+        args.extend([
+            "-t".into(),
+            format!("{long:.6}"),
+            "-i".into(),
+            src.path.clone(),
+        ]);
+        let input = open(args);
+        let choose = sum(g
+            .iter()
+            .map(|(x, y)| format!("between(n,{},{})", x - first, y - 1 - first)));
+        heads.push(format!(
+            "[{input}:V:0]{}{}{turn}fps={}/{}:start_time=0,select='{choose}',{own}",
+            begin_at(opened.at),
+            squared(src),
+            src.rate.0,
+            src.rate.1,
+        ));
+    }
+    if heads.len() == 1 {
+        return heads.remove(0);
+    }
+    let (mut graph, mut names) = (String::new(), String::new());
+    for (k, h) in heads.iter().enumerate() {
+        graph += &format!("{h}[{name}_{k}];");
+        names += &format!("[{name}_{k}]");
+    }
+    format!("{graph}{names}concat=n={}:v=1:a=0,{own}", heads.len())
 }
 
 /// The head of a picture's chain that makes the moment `at` its beginning.

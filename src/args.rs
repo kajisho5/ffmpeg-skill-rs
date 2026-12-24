@@ -657,6 +657,26 @@ pub fn parse_many(tool: &str, opts: &[Opt], name: &str, required: &[&str]) -> Pa
     parse_inner(tool, opts, 2, name, required)
 }
 
+/// `2/4`, the second of four, as every `--part` is written.
+pub fn part_of(text: &str) -> (usize, usize) {
+    let two = text.split_once('/').or_else(|| text.split_once(" of "));
+    let two = two.and_then(|(k, n)| {
+        let of = |t: &str| {
+            t.trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=200).contains(n))
+        };
+        Some((of(k)?, of(n)?)).filter(|(k, n)| k <= n)
+    });
+    two.unwrap_or_else(|| {
+        crate::state::die_hint(
+            format!("--part {text} is no part"),
+            "--part 2/4 is the second of four",
+        )
+    })
+}
+
 /// parse() for a parser with two positionals and a third that takes any number (sync.py's
 /// `reference second [SOURCE3 ...]`), each run of positionals between options taken as argparse
 /// takes it: a lone first one is `reference` and the next run starts at `second`; a run that

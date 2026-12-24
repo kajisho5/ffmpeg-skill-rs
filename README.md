@@ -174,9 +174,9 @@ else: no Python, no graphics card, no network after `setup`.
 |---|---|
 | `audio` | Clean up a voice, lay music under it, change level, fades, pan and channels |
 | `background` | A clip of one colour or a gradient, also see-through |
-| `batch` | The same steps for every file in a folder; a second run does only what changed |
+| `batch` | The same steps for every file in a folder; a second run does only what changed, and runs at the same time share it |
 | `broll` | Show another clip for a while, and come back; the first one's timeline stays |
-| `caption` | Captions from SRT, ASS, text or speech, burned in or as a track, styled and animated |
+| `caption` | Captions from SRT, ASS, text or speech, burned in or as a track; several agents can share the work |
 | `check` | Does a file meet a place's rules, or yours: length, shape, size, loudness |
 | `color` | Exposure, contrast, white balance, curves, LUTs, HDR to SDR, wrong colour tags |
 | `crop` | Keep one rectangle of the picture |
@@ -191,7 +191,7 @@ else: no Python, no graphics card, no network after `setup`.
 | `grid` | Several clips side by side in one picture |
 | `insert` | A still picture as a clip, with a slow zoom or drift |
 | `join` | Clips one after the other, with transitions; sizes, rates and sound are matched |
-| `look` | One picture that shows what is in a video |
+| `look` | One picture that shows what is in a video, or in a part of it |
 | `loop` | Repeat a clip so many times or to a length, back and forth, or without a seam |
 | `loudness` | Set the loudness in two passes (EBU R128), or only measure it |
 | `metadata` | Chapters, title, artist and other tags; nothing is encoded |

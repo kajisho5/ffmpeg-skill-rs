@@ -14,7 +14,7 @@ use editing::facts::Heard;
 use editing::places::{FRAMES, PLACES};
 use editing::plan::{OldText, WHOLE};
 use editing::{camera, pace, plan, sentences};
-use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common_of, opt, parse};
+use ffskill::args::{Opt, Parsed, Ty, Val, apply_common, choice, common_of, opt, parse, part_of};
 use ffskill::emit::emit;
 use ffskill::probe::{Role, probe};
 use ffskill::state::{die, die_hint, note, st};
@@ -429,25 +429,6 @@ fn share(all: &[sentences::Sentence], k: usize, n: usize) -> std::ops::Range<usi
     first(p.start)..first(p.end)
 }
 
-/// `2/4`, the second of four.
-fn part(text: &str) -> (usize, usize) {
-    let two = text.split_once('/').and_then(|(k, n)| {
-        let of = |t: &str| {
-            t.trim()
-                .parse::<usize>()
-                .ok()
-                .filter(|n| (1..=200).contains(n))
-        };
-        Some((of(k)?, of(n)?)).filter(|(k, n)| k <= n)
-    });
-    two.unwrap_or_else(|| {
-        die_hint(
-            format!("--part {text} is no part"),
-            "--part 2/4 is the second of four",
-        )
-    })
-}
-
 pub fn main() {
     let opts = options();
     let mut a = parse(TOOL, &opts);
@@ -458,7 +439,7 @@ pub fn main() {
     let mut e = wanted(&a);
     let src = Source::open(&a.input);
     let output = text("output").unwrap_or_else(|| super::output_for(&a.input, &e));
-    let part = text("part").map(|p| part(&p));
+    let part = text("part").map(|p| part_of(&p));
     if part.is_some() && !a.flag("sentences") {
         die_hint(
             "--part is a part of the list --sentences gives",

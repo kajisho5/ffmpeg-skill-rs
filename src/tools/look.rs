@@ -9,7 +9,7 @@ use crate::analysis::{
     PROBED_VIDEO, default_font_file, display_size, input_length, is_still_input, picture_seek,
     picture_seek_kf, run_analysis, square_pixels, square_pixels_note,
 };
-use crate::args::{Opt, Ty, Val, apply_common, choice, common_plain, opt, parse};
+use crate::args::{Opt, Parsed, Ty, Val, apply_common, choice, common_plain, opt, parse, part_of};
 use crate::color::{
     bt709_label_filter, bt2020_sdr_to_bt709_chain, hdr_to_sdr_chain, is_bt2020_sdr,
 };
@@ -23,7 +23,7 @@ use crate::py::{
 };
 use crate::round_to;
 use crate::runner::{ffmpeg_base, ffmpeg_filters, require_tool, run_ffmpeg, still_input_args};
-use crate::state::{die, info, note, record_fallback, st};
+use crate::state::{die, die_hint, info, note, record_fallback, st};
 use serde_json::{Value, json};
 
 const TOOL: &str = "look";
@@ -35,6 +35,27 @@ pub fn options() -> Vec<Opt> {
         opt(&["-o", "--output"], "output", Ty::Str, "", Val::None),
         opt(&["--at"], "at", Ty::Append, "", Val::None),
         opt(&["--tiles"], "tiles", Ty::Str, "", Val::Str("4x3".into())),
+        opt(
+            &["--from"],
+            "from",
+            Ty::Str,
+            "a sheet of what comes after this moment (default: the beginning)",
+            Val::None,
+        ),
+        opt(
+            &["--to"],
+            "to",
+            Ty::Str,
+            "a sheet of what comes before this moment (default: the end)",
+            Val::None,
+        ),
+        opt(
+            &["--part"],
+            "part",
+            Ty::Str,
+            "a sheet of one part: 2/4 is the second quarter, so several agents can look through a long video at the same time",
+            Val::None,
+        ),
         opt(
             &["--width"],
             "width",
@@ -324,6 +345,29 @@ fn comma(s: &str) -> String {
     } else {
         format!("{s},")
     }
+}
+
+/// The stretch the sheet shows, from and to in seconds: `--from` and `--to`, or a `--part` of all of it.
+fn stretch(a: &Parsed, seconds: f64, fps: f64) -> (f64, f64) {
+    let text = |k: &str| a.str(k).filter(|v| !v.is_empty());
+    let at = |flag: &str, t: String| time_arg(&t, flag, Some(fps).filter(|f| *f > 0.0));
+    let from = text("from").map_or(0.0, |t| at("--from", t));
+    let to = text("to").map_or(seconds, |t| at("--to", t)).min(seconds);
+    if from >= to {
+        die_hint(
+            format!(
+                "there is nothing between {from:.2} s and {to:.2} s: the video is {seconds:.2} s long"
+            ),
+            "--from 1:00 --to 2:00",
+        );
+    }
+    let Some(part) = text("part") else {
+        return (from, to);
+    };
+    let (k, n) = part_of(&part);
+    let each = (to - from) / n as f64;
+    let end = if k == n { to } else { from + each * k as f64 };
+    (from + each * (k - 1) as f64, end)
 }
 
 pub fn main() {
@@ -651,6 +695,9 @@ pub fn main() {
             die("cannot build a contact sheet without a known duration");
         }
         let fps = meta["video"]["fps"].as_f64().unwrap_or(0.0);
+        let (from, to) = stretch(&a, dur, fps);
+        let whole = from == 0.0 && to == dur;
+        let dur = to - from;
         let frames_avail = match (fps * dur).trunc() as i128 {
             0 => 1,
             f => f,
@@ -673,33 +720,53 @@ pub fn main() {
             ) {
             output.clone().unwrap()
         } else {
-            path_join(&outdir, &format!("{stem_part}_sheet.png"))
+            // each part has a file of its own: they may be made at the same time
+            let of = match a.str("part").filter(|p| !p.is_empty()) {
+                Some(p) => {
+                    let (k, n) = part_of(&p);
+                    format!("_{k}of{n}")
+                }
+                None if !whole => format!("_{}-{}s", g(from.round()), g(to.round())),
+                None => String::new(),
+            };
+            path_join(&outdir, &format!("{stem_part}_sheet{of}.png"))
         };
-        let seek_at = if frames_avail < 4 { 0.0 } else { step / 2.0 };
-        let (pre, head) = picture_seek_kf(&meta, seek_at, 0.0, None);
-        let vf = format!(
-            "{head}select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,{:.6})',{lab}{sq}scale={tile_w}:-2{tc},tile={cols}x{rows}:padding=2:margin=2:color=0x202020",
-            step * 0.98
-        );
+        let tile = format!("tile={cols}x{rows}:padding=2:margin=2:color=0x202020");
         let mut cmd = ffmpeg_base();
-        cmd.extend(pre);
-        cmd.extend(still_input_args(&input));
-        cmd.extend(
-            [
-                "-i",
-                &input,
-                "-map",
-                &format!("0:{PROBED_VIDEO}"),
-                "-vf",
-                &vf,
-                "-frames:v",
-                "1",
-                "-update",
-                "1",
-                &out,
-            ]
-            .map(String::from),
-        );
+        // Opened once for each tile, a long video is not read in between. Every opening takes memory, the
+        // more the larger the picture is: `large` counts them as pictures of 1920x1080.
+        let (w, h) = display_size(&meta["video"]);
+        let large = n as f64 * (w * h) as f64 / (1920.0 * 1080.0);
+        if !whole || frames_avail > 100 * n && large <= 50.0 {
+            let (mut graph, mut each) = (String::new(), String::new());
+            for i in 0..n {
+                let sec = from + step * (i as f64 + 0.5);
+                let (pre, trim) = picture_seek(&meta, sec, None);
+                if large > 12.0 {
+                    cmd.extend(["-threads", "1"].map(String::from));
+                }
+                cmd.extend(pre);
+                cmd.extend(["-i".into(), input.clone()]);
+                graph += &format!(
+                    "[{i}:{PROBED_VIDEO}]{trim}{lab}{sq}scale={tile_w}:-2{tc},trim=end_frame=1,setpts=0[t{i}];"
+                );
+                each += &format!("[t{i}]");
+            }
+            graph += &format!("{each}concat=n={n}:v=1:a=0,{tile}[sheet]");
+            cmd.extend(["-filter_complex", &graph, "-map", "[sheet]"].map(String::from));
+        } else {
+            let seek_at = if frames_avail < 4 { 0.0 } else { step / 2.0 };
+            let (pre, head) = picture_seek_kf(&meta, seek_at, 0.0, None);
+            let vf = format!(
+                "{head}select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,{:.6})',{lab}{sq}scale={tile_w}:-2{tc},{tile}",
+                step * 0.98
+            );
+            cmd.extend(pre);
+            cmd.extend(still_input_args(&input));
+            let map = format!("0:{PROBED_VIDEO}");
+            cmd.extend(["-i", &input, "-map", &map, "-vf", &vf].map(String::from));
+        }
+        cmd.extend(["-frames:v", "1", "-update", "1", &out].map(String::from));
         run_ffmpeg(cmd, true);
         outputs.push(out);
         info(&format!("contact sheet: {n} frames every {step:.2}s"));

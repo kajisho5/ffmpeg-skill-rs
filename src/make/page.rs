@@ -788,7 +788,7 @@ pub fn main() {
             file: text("captions"),
             language: text("language"),
             model: text("model"),
-            within: None,
+            within: vec![],
         },
         src,
         edit: Mutex::new(e),

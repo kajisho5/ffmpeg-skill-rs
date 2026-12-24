@@ -64,6 +64,11 @@ impl Lock {
         Lock::attempt(output, true)
     }
 
+    /// The lock of a piece of work that several runs could do: None while another one is at it.
+    pub fn if_free(name: &str) -> Option<Lock> {
+        Lock::attempt(name, false).ok()
+    }
+
     /// The lock of a file only this program reads. While another run holds it this one waits: None when
     /// `there` says that what the other was making is there. A run never waits for itself.
     pub fn wait(file: &str, there: impl Fn() -> bool, waiting: impl FnOnce()) -> Option<Lock> {

@@ -6,6 +6,7 @@
 pub mod faces;
 pub mod film;
 pub mod letters;
+pub mod loss;
 pub mod mel;
 pub mod voice;
 pub mod whisper;

@@ -28,22 +28,36 @@ pub struct Ask {
     pub file: Option<String>,
     pub language: Option<String>,
     pub model: Option<String>,
-    /// The only part of the source to listen to.
-    pub within: Option<(f64, f64)>,
+    /// The only stretches of the source to listen to, one after the other; all of it when there is none.
+    pub within: Vec<(f64, f64)>,
 }
 
-/// From the first to the last moment an edit uses, a little wider, when that is less than the source:
-/// of a talk of an hour only the two minutes asked for are listened to.
-pub fn hull(e: &Edit, src: &Source) -> Option<(f64, f64)> {
+/// What an edit uses, a little wider, when that is less than the source: of a talk of an hour only the two
+/// minutes asked for are listened to.
+pub fn hull(e: &Edit, src: &Source) -> Vec<(f64, f64)> {
     around(&e.only, src)
 }
 
 /// The same for stretches of a source.
-pub fn around(stretches: &[(f64, f64)], src: &Source) -> Option<(f64, f64)> {
-    let from = stretches.iter().map(|o| o.0).reduce(f64::min)? - 1.5;
-    let to = stretches.iter().map(|o| o.1).reduce(f64::max)? + 1.5;
-    let (from, to) = (from.max(0.0), to.min(src.seconds));
-    (to - from < 0.8 * src.seconds).then_some((from, to))
+pub fn around(stretches: &[(f64, f64)], src: &Source) -> Vec<(f64, f64)> {
+    let mut wide: Vec<(f64, f64)> = stretches
+        .iter()
+        .map(|s| ((s.0 - 1.5).max(0.0), (s.1 + 1.5).min(src.seconds)))
+        .collect();
+    wide.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = vec![];
+    for (a, b) in wide {
+        match out.last_mut() {
+            Some(o) if a - o.1 < 5.0 => o.1 = o.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    let long: f64 = out.iter().map(|o| o.1 - o.0).sum();
+    if long < 0.8 * src.seconds {
+        out
+    } else {
+        vec![]
+    }
 }
 
 /// `told`: the seconds listened to and the words so far, while it goes on.
@@ -62,22 +76,35 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
         );
     }
     if src.sound {
-        let within = ask.within.map(|w| [few(w.0), few(w.1)]);
+        let within: Vec<Value> = ask
+            .within
+            .iter()
+            .map(|w| json!([few(w.0), few(w.1)]))
+            .collect();
+        // read from the first to the last of them
+        let hull = ask
+            .within
+            .first()
+            .zip(ask.within.last())
+            .map(|(a, b)| (a.0, b.1));
         let on = json!({"model": model.as_ref().map(|m| m.1.to_string_lossy()), "language": ask.language, "within": within, "ums": true});
         let waiting = || {
             super::going_on("another run is listening to this file: waiting for what it hears ...")
         };
         let kept = cache.once("heard", &on, waiting, || {
             let mut out = nothing();
-            let pcm = sound::for_the_ear(src, ask.within);
+            let pcm = sound::for_the_ear(src, hull);
             let chances = voice::chances(&pcm);
             let mut all = vec![];
             if let Some(m) = &model {
                 let lang = ask.language.as_deref();
+                let zero = hull.map_or(0.0, |h| h.0);
+                let parts = ask.within.iter().map(|w| (w.0 - zero, w.1 - zero));
+                let parts: Vec<_> = parts.filter(|_| ask.within.len() > 1).collect();
                 let track = Track {
                     pcm: &pcm,
                     chances: &chances,
-                    within: None,
+                    within: &parts,
                 };
                 let said = listen::hear(track, m, lang, heard::thinking_aloud, told);
                 (out.language, out.from, out.known) = (said.language, said.from, true);
@@ -96,7 +123,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
                     }
                 }
             }
-            if let Some((from, _)) = ask.within {
+            if let Some((from, _)) = hull {
                 for w in &mut out.words {
                     (w.start, w.end) = (w.start + from, w.end + from);
                 }

@@ -17,7 +17,7 @@ fn overview() -> String {
         "ffmpeg-skill edit in.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:16 --lufs -14\n    \
          say what should be different, as much of it as you like: one encode, and the file is checked\n\
          ffmpeg-skill make short talk.mp4\n    \
-         somebody talking becomes a vertical clip: pauses out, face in the frame, captions on the words\n\
+         somebody talking becomes a vertical clip: ums and pauses out, face in the frame, captions on the words\n\
          ffmpeg-skill review talk.mp4\n    \
          the same by hand, in the browser: strike a word and the picture is cut\n\
          ffmpeg-skill look in.mp4\n    \

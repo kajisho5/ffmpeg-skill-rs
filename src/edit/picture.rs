@@ -5,8 +5,8 @@ use super::letters::{self, Over, Said};
 use super::out::{self, Kind};
 use super::wish::Wish;
 use super::work::{Part, Shown, Work};
-use crate::make::graph::{begin_at, colours, dimmed, even, framed, scaled, squared, sum};
-use crate::make::source::{by_clock, open_at};
+use crate::make::graph::{chosen, colours, dimmed, even, framed, scaled, squared, sum};
+use crate::make::source::by_clock;
 
 /// What ffmpeg is started with: its inputs, the graph, and the label the picture has at its end.
 #[derive(Default)]
@@ -64,38 +64,42 @@ fn lit(w: &Wish) -> String {
 /// One input's part of the picture, as `[vI]`.
 fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
     let (src, f) = (&p.src, &work.frame);
-    let first = p.pieces[0].0;
-    let last = p.pieces[p.pieces.len() - 1].1;
-    let (mut args, mut at) = (vec![], 0.0);
-    let clock = work.parts.iter().any(|p| by_clock(&p.src.meta));
-    if src.still {
-        args.extend([
-            "-loop".into(),
-            "1".into(),
-            "-framerate".into(),
-            rate(src.rate),
-            "-t".into(),
-            format!("{:.4}", src.time(last) + 0.5),
-        ]);
-    } else {
-        let open = open_at(&src.meta, src.time(first), clock);
-        args.extend(open.options);
-        let long = src.time(last - first) + 0.5 + open.early;
-        args.extend(["-t".into(), format!("{long:.6}")]);
-        at = open.at;
-    }
-    let begin = begin_at(at);
-    args.extend(["-i".into(), src.path.clone()]);
-    let input = g.input(&args);
-    let choose = sum(p
-        .pieces
-        .iter()
-        .map(|(a, b)| format!("between(n,{},{})", a - first, b - 1 - first)));
     let turn = match w.turn {
         90 => "transpose=1,",
         180 => "hflip,vflip,",
         270 => "transpose=2,",
         _ => "",
+    };
+    let clock = work.parts.iter().any(|p| by_clock(&p.src.meta));
+    let head = if src.still {
+        let last = p.pieces[p.pieces.len() - 1].1;
+        let long = format!("{:.4}", src.time(last) + 0.5);
+        let input = g.input(&[
+            "-loop".into(),
+            "1".into(),
+            "-framerate".into(),
+            rate(src.rate),
+            "-t".into(),
+            long,
+            "-i".into(),
+            src.path.clone(),
+        ]);
+        let first = p.pieces[0].0;
+        let choose = sum(p
+            .pieces
+            .iter()
+            .map(|(a, b)| format!("between(n,{},{})", a - first, b - 1 - first)));
+        format!(
+            "[{input}:V:0]{}{turn}fps={}:start_time=0,select='{choose}',setpts=N*{}/({}*TB)",
+            squared(src),
+            rate(src.rate),
+            src.rate.1,
+            src.rate.0
+        )
+    } else {
+        chosen(src, &p.pieces, clock, turn, &format!("s{i}"), |args| {
+            g.input(&args)
+        })
     };
     let slower = if w.speed == 1.0 {
         String::new()
@@ -108,12 +112,8 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
         format!("fps={}:start_time=0,", rate(f.rate))
     };
     let head = format!(
-        "[{input}:V:0]{begin}{}{turn}fps={}:start_time=0,select='{choose}',setpts=N*{}/({}*TB){slower},{pace}tpad=stop_mode=clone:stop_duration=2,trim=end_frame={},",
-        squared(src),
-        rate(src.rate),
-        src.rate.1,
-        src.rate.0,
-        p.frames,
+        "{head}{slower},{pace}tpad=stop_mode=clone:stop_duration=2,trim=end_frame={},",
+        p.frames
     );
     let (fw, fh) = (f.width, f.height);
     let (flags, colours) = colours(src);
