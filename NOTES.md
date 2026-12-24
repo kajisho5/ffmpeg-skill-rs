@@ -36,3 +36,6 @@ boat-1 01a2a8e7-751d-7333-a9bf-7055b7bb73d7
 sunrise-2 01a2a8e7-750b-7103-b039-3805b65e92a5
 (ten clips, 93 s: $1.34; with the trials $1.60 of the $2; the account: $4.08 + $1.60 = $5.68 of $10)
 all ten are done, whole, 2560x1440, same frames; the service had made the sound 44.1 kHz, so the original sound was put back (same md5). big/ = to use, big/raw/ = as they came
+## The quay as one picture (2026-12-24, "はい、2枚作って": two, about $0.3)
+google/nano-banana-3/edit, 4K, 3:2 -> 4992x3328; layout.png + the man's sheet + the harbour sheet
+quay-a (standing) $0.146 01a2a8f0-4b79-7272-bd04-a3721c9cfaab; quay-b (a slow step, hand in pocket) $0.165 01a2a8f0-4b7b-74d0-b955-5e40d8d83b45; copies in ../mix/quay. The account: $5.68 + $0.31 = $5.99 of $10

@@ -23,3 +23,7 @@ the town are the same everywhere. The files here are re-encoded once (H.264, CRF
 ## clips-1440p
 
 The same ten clips at 2560x1440 (enlarged with fal-ai/bytedance-upscaler, preset aigc, fidelity high), with the original sound. `NOTES.md` lists every request and what it cost.
+
+## look
+
+The look being tried for 5.0: a photograph of the quay (`pictures/quay-b.jpg`, made as one picture), the row of glass (`quay.rs`, `layout.py`, `q6.txt`: a small path tracer and where each block stands) and the words (`mix.html`, `shot.js`). `mock_1_plus_2_v2.jpg` is the result.
