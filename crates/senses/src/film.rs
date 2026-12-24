@@ -52,11 +52,6 @@ impl Strip {
         if wanted.iter().all(|(p, _)| p.empty) {
             return Ok(false);
         }
-        // ffmpeg shows the last picture of a film no longer than its beginning: here it is there once more, past
-        // the end
-        if let Some((last, _)) = wanted.last().copied() {
-            wanted.push((last, 1));
-        }
         let mut all = std::fs::File::open(&self.path)?;
         let to = io::BufWriter::new(std::fs::File::create(out)?);
         let mut film = Film::new(to, self.width, self.height, self.rate)?;
@@ -157,6 +152,11 @@ impl<W: Write + Seek> Film<W> {
 
     /// Write the index and close the file.
     pub fn finish(mut self) -> io::Result<W> {
+        // ffmpeg shows the last picture of a film for a moment only, however long it is meant to stay: here it is
+        // there once more, past the end
+        if let Some(last) = self.pictures.last().copied() {
+            self.pictures.push(Shown { frames: 1, ..last });
+        }
         // the box's own size field holds 32 bits: past that its size goes into `wide`'s place
         let size = self.at - self.data_at;
         if size > u32::MAX as u64 {

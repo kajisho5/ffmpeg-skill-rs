@@ -40,7 +40,7 @@ agent for what you want.
   "env": {"FFMPEG_SKILL_ROOTS": "/Users/me/Movies"}}}}
 ```
 
-Four tools (`edit`, `make_short`, `look`, `tool`), about 700 tokens for the whole list. `FFMPEG_SKILL_ROOTS` names the
+Four tools (`edit`, `make_short`, `look`, `tool`), under 1,000 tokens for the whole list. `FFMPEG_SKILL_ROOTS` names the
 folders it may read and write; leave it out to allow all.
 
 </details>
@@ -202,7 +202,7 @@ else: no Python, no graphics card, no network after `setup`.
 | `caption` | Captions from SRT, ASS, text or speech, burned in or a track; agents can share the work |
 | `check` | Does a file meet a place's rules, or yours: length, shape, size, loudness |
 | `color` | Exposure, contrast, white balance, curves, LUTs, HDR to SDR, wrong colour tags |
-| `crop` | Keep one rectangle of the picture |
+| `crop` | Keep one rectangle of the picture: `fit --rect` under a name of its own |
 | `cropdetect` | Find black bars, and the rectangle without them |
 | `cut` | Keep one stretch or several, without encoding where it can; by time, beat or word |
 | `deinterlace` | Make interlaced footage progressive |

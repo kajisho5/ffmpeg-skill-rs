@@ -126,6 +126,12 @@ of a second. Past five minutes only key pictures are read: ten minutes of 1920x1
 how close to it a pixel has to be are read from the picture's edges; white and grey always stay. A file without such a
 screen is refused. `--text-color` colours the captions too; before, it said nothing and left them white.
 
+## What was reported, tried again
+
+`tests/issues.py` makes the situation of every open issue and pull request of ffmpeg-skill again and tries it with 5.0: 16
+groups, all right. On the way: `edit` and `make short` say when a file has several sound tracks and only the first is
+used; an MCP tool refuses a key it does not know; captions that last until the end of the picture stay on it.
+
 ## Hearing and seeing less often
 
 - What was heard is known by its sound: a copy, another name or another picture over the same sound is not listened to

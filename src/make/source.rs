@@ -4,7 +4,7 @@ use editing::facts::Clip;
 use ffskill::analysis::{display_size, is_still_input};
 use ffskill::decision::fps_value;
 use ffskill::probe::{Role, probe};
-use ffskill::state::die;
+use ffskill::state::{die, note};
 use serde_json::Value;
 
 #[derive(Clone)]
@@ -83,6 +83,19 @@ impl Source {
             sound: !meta["audio"].is_null(),
             still: is_still_input(&meta),
             meta,
+        }
+    }
+
+    /// Say so where only the first of several sound tracks is used: another language or a second microphone would
+    /// be gone without a word.
+    pub fn first_track_only(&self) {
+        let all = &self.meta["audio_streams"];
+        if let Some(n) = all.as_array().map(Vec::len).filter(|n| *n > 1) {
+            note(format!(
+                "{} has {n} sound tracks ({}): only the first is in what was made",
+                self.path,
+                ffskill::probe::track_layouts(all)
+            ));
         }
     }
 

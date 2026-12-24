@@ -81,7 +81,7 @@ fn tools() -> Value {
             "description": "See what is in a video: one picture of its moments, each with its time.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"input": {"type": "string"}, "at": text("one moment instead: 4.5 or 1:20")},
+                "properties": {"input": {"type": "string"}, "at": text("one moment instead: 4.5 or 1:20"), "strip": {"type": "boolean", "description": "all of it from left to right, and when something changes"}},
                 "required": ["input"]
             }
         },
@@ -196,6 +196,23 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
             .filter(|v| !v.is_empty())
             .map(|v| [format!("--{k}"), v.to_string()])
     };
+    // one form for each tool: what it does not know is refused, not left out without a word
+    let known: &[&str] = match name {
+        "edit" => &["inputs", "output", "wishes"],
+        "make_short" => &["input", "output", "for", "title", "keep", "more"],
+        "look" => &["input", "at", "from", "to", "part", "strip"],
+        "tool" => &["name", "args"],
+        _ => &[],
+    };
+    let odd = a.as_object().into_iter().flatten();
+    if let Some((k, _)) = odd.into_iter().find(|(k, _)| !known.contains(&k.as_str()))
+        && !known.is_empty()
+    {
+        return Err(format!(
+            "{name} has no {k:?}: it takes {}",
+            known.join(", ")
+        ));
+    }
     Ok(match name {
         "edit" => {
             let inputs = match &a["inputs"] {
@@ -232,7 +249,8 @@ fn command(name: &str, a: &Value) -> Result<Vec<String>, String> {
         }
         "look" => {
             let mut c = vec!["look".into(), need("input")?];
-            c.extend(options(&json!({"at": a["at"]}), &["--at"])?);
+            let more = json!({"at": a["at"], "from": a["from"], "to": a["to"], "part": a["part"], "strip": a["strip"]});
+            c.extend(options(&more, &["--at"])?);
             c
         }
         "tool" => {

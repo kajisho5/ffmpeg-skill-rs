@@ -21,7 +21,7 @@ pub const ABOUT: &[(&str, &str)] = &[
     ("caption", "Captions from SRT, ASS, text or speech, burned in or a track; agents can share the work"),
     ("check", "Does a file meet a place's rules, or yours: length, shape, size, loudness"),
     ("color", "Exposure, contrast, white balance, curves, LUTs, HDR to SDR, wrong colour tags"),
-    ("crop", "Keep one rectangle of the picture"),
+    ("crop", "Keep one rectangle of the picture: `fit --rect` under a name of its own"),
     ("cropdetect", "Find black bars, and the rectangle without them"),
     ("cut", "Keep one stretch or several, without encoding where it can; by time, beat or word"),
     ("deinterlace", "Make interlaced footage progressive"),
@@ -209,7 +209,13 @@ pub fn contract(call: impl Fn(&str) -> String) -> Value {
         let hidden = |o: &&Opt| o.names.iter().any(|n| crate::old::hidden(tool, n));
         let shown = own.iter().filter(|o| !hidden(o));
         let options: Vec<Value> = shown.map(|o| described(tool, o)).collect();
-        json!({"name": tool, "about": about(tool), "call": call(tool), "options": options})
+        let mut one =
+            json!({"name": tool, "about": about(tool), "call": call(tool), "options": options});
+        // another name for a tool that is counted already
+        if tool == "crop" {
+            one["same_as"] = json!("fit");
+        }
+        one
     };
     let tools: Vec<Value> = crate::tools::TOOLS.iter().map(|t| one(t.0)).collect();
     let settings: serde_json::Map<String, Value> = SETTINGS

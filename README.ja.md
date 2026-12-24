@@ -39,7 +39,7 @@ Claude Code、Cursor、Codex がスキルを探す場所に入れ、FFmpeg が�
   "env": {"FFMPEG_SKILL_ROOTS": "/Users/me/Movies"}}}}
 ```
 
-ツールは4つ（`edit`、`make_short`、`look`、`tool`）で、一覧は全部で約700トークンです。`FFMPEG_SKILL_ROOTS` は、読み書きしてよいフォルダの指定です。書かなければ、どこでも使えます。
+ツールは4つ（`edit`、`make_short`、`look`、`tool`）で、一覧は全部で1,000トークン未満です。`FFMPEG_SKILL_ROOTS` は、読み書きしてよいフォルダの指定です。書かなければ、どこでも使えます。
 
 </details>
 

@@ -438,6 +438,7 @@ pub fn main() {
     let mut clock = Clock::start();
     let mut e = wanted(&a);
     let src = Source::open(&a.input);
+    src.first_track_only();
     let output = text("output").unwrap_or_else(|| super::output_for(&a.input, &e));
     let part = text("part").map(|p| part_of(&p));
     if part.is_some() && !a.flag("sentences") {
