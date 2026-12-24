@@ -404,7 +404,7 @@ pub fn over(w: &Wish, work: &Work, dir: &str, said: Option<&mut Said>, g: &mut G
         let begin = if span.0 == 0 {
             String::new()
         } else {
-            format!("setpts=PTS+{:.6}/TB,", f.seconds(span.0))
+            format!("setpts=round(PTS+{:.6}/TB),", f.seconds(span.0))
         };
         let even = |v: f64| (v / 2.0).round() as i64 * 2;
         out.push(Over {

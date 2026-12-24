@@ -210,7 +210,8 @@ pub fn chosen(
     name: &str,
     mut open: impl FnMut(Vec<String>) -> usize,
 ) -> String {
-    let own = format!("setpts=N*{}/({}*TB)", src.rate.1, src.rate.0);
+    // rounded: at 30000/1001 the division falls just short of a whole tick, and every picture would come one early
+    let own = format!("setpts=round(N*{}/({}*TB))", src.rate.1, src.rate.0);
     let mut heads = vec![];
     for g in groups(pieces, src) {
         let (first, last) = (g[0].0, g[g.len() - 1].1);
@@ -251,6 +252,6 @@ pub(crate) fn begin_at(at: f64) -> String {
     if at == 0.0 {
         String::new()
     } else {
-        format!("setpts=PTS{:+.6}/TB,", -at)
+        format!("setpts=round(PTS{:+.6}/TB),", -at)
     }
 }

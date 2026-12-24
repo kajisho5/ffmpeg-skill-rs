@@ -501,6 +501,41 @@ class Run:
         out.append(("a tool says that only the last counts", code == 0 and "--segments was given 2 times: only the last counts, 1-1.5" in said, said))
         return out
 
+    def clock(self):
+        """Every picture carries its number in twelve dark or bright fields: which come out, and when?"""
+        d = self.work / "clock"
+        d.mkdir()
+        w, h = 192, 108
+        out = []
+
+        def numbers(name):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(d / name), "-map", "0:v:0", "-vf", f"scale={w}:{h}", "-fps_mode", "passthrough",
+                                  "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+            at = [int((b // 6 + 0.5) * h / 2) * w + int((b % 6 + 0.5) * w / 6) for b in range(12)]
+            return [sum((raw[i + a] > 128) << b for b, a in enumerate(at)) for i in range(0, len(raw) - w * h + 1, w * h)]
+
+        def times(name):
+            r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(d / name)],
+                               capture_output=True, text=True).stdout
+            return sorted(float(x.strip(",")) for x in r.split())
+        for rate in ("30000/1001", "60000/1001", "24/1"):
+            a, b = map(int, rate.split("/"))
+            f = f"n{a}.mp4"
+            ff("-f", "lavfi", "-i", f"color=black:s=384x216:r={rate}:d=3,format=yuv420p,geq=lum='if(mod(floor(N/pow(2,floor(X/64)+6*floor(Y/108))),2),235,16)':cb=128:cr=128",
+               "-f", "lavfi", "-i", "sine=d=3:r=48000", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", "-g", "30", "-colorspace", "bt709", "-c:a", "aac", str(d / f))
+            every = list(range(len(times(f))))
+            one, two = round(a / b), round(2 * a / b)
+            for words, want in ((f"{f} --size 192x108", every), (f"{f} --grayscale --cut 1-2", every[:one] + every[two:]), (f"{f} {f} --grayscale", every * 2),
+                                (f"{f} --from 1 --to 2 --grayscale", every[one:two])):
+                code, said = self.call(["edit", *words.split(), "-o", "o.mp4", "--overwrite"], d)
+                got, when = (numbers("o.mp4"), times("o.mp4")) if code == 0 else ([], [])
+                late = [i for i, t in enumerate(when) if abs(t - when[0] - i * b / a) > 0.002]
+                out.append((f"{rate} {words}", got == want and not late, f"{len(got)} pictures for {len(want)}, {len(late)} at another time\n{said}"))
+            code, said = self.call(["edit", f, "-o", "o.png", "--at", "1", "--overwrite"], d)
+            got = numbers("o.png") if code == 0 else []
+            out.append((f"{rate} --at 1", got == [one], f"{got} for {one}\n{said}"))
+        return out
+
     def local(self):
         """FFmpeg and ffprobe are stood in for by scripts that write down how they are called."""
         if os.name == "nt":
@@ -565,7 +600,7 @@ class Run:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", default=str(ROOT / "target" / "release" / "ffmpeg-skill"))
-    ap.add_argument("--part", default="ordinary,whole,wishes,awkward,colour,moment,old,guessed,twice,local")
+    ap.add_argument("--part", default="ordinary,whole,wishes,awkward,colour,moment,old,guessed,twice,clock,local")
     ap.add_argument("--only", action="append", help="one request, clip or wish, by name")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--keep", help="work in this folder, and leave it")

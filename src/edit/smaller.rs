@@ -137,7 +137,7 @@ fn cut(work: &Work, moments: &[(usize, u64)], to: &str) -> bool {
         };
         let (shape, light) = (scaled(w, h, &p.src), dimmed(&p.src));
         graph += &format!(
-            "{head},{fit}{shape}{light},setsar=1,format=yuv420p,trim=end_frame={LONG},setpts=N/(25*TB)[k{k}];"
+            "{head},{fit}{shape}{light},setsar=1,format=yuv420p,trim=end_frame={LONG},setpts=round(N/(25*TB))[k{k}];"
         );
         names += &format!("[k{k}]");
     }

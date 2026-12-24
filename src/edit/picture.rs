@@ -91,7 +91,7 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
             .iter()
             .map(|(a, b)| format!("between(n,{},{})", a - first, b - 1 - first)));
         format!(
-            "[{input}:V:0]{}{turn}fps={}:start_time=0,select='{choose}',setpts=N*{}/({}*TB)",
+            "[{input}:V:0]{}{turn}fps={}:start_time=0,select='{choose}',setpts=round(N*{}/({}*TB))",
             squared(src),
             rate(src.rate),
             src.rate.1,
@@ -110,8 +110,8 @@ fn part(w: &Wish, work: &Work, i: usize, p: &Part, g: &mut Graph) {
     } else {
         format!(",settb=AVTB,setpts=PTS/{}-2", w.speed)
     };
-    // also where nothing changes: FFmpeg 7.1 forgets the rate at `setpts`, and `tpad` then holds no picture
-    let pace = format!("fps={}:start_time=0,", rate(f.rate));
+    // `pass`: the last picture is kept, however short it is. Also where nothing changes: FFmpeg 7.1 forgets the rate at `setpts`, and `tpad` then holds no picture
+    let pace = format!("fps={}:start_time=0:eof_action=pass,", rate(f.rate));
     let head = format!(
         "{head}{slower},{pace}tpad=stop_mode=clone:stop_duration=2,trim=end_frame={},",
         p.frames
