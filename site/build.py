@@ -76,7 +76,7 @@ def speed(lang):
     out = []
     for job, en, ja in SPEED:
         (four, five), calls = rows[job]["seconds"], rows[job]["calls"][0]
-        s, x = (" s", " times") if lang == "en" else ("秒", "倍")
+        s, x = (" s", "×") if lang == "en" else ("秒", "倍")
         more = "" if calls == 1 else f"<small>{calls} calls</small>" if lang == "en" else f"<small>{calls}回</small>"
         out.append(f'<tr><th scope="row">{en if lang == "en" else ja}</th><td>{four:.1f}{s}{more}</td><td class="me">{five:.1f}{s}</td><td>{four / five:.1f}{x}</td></tr>')
     return "".join(out)
