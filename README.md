@@ -29,3 +29,5 @@ The same ten clips at 2560x1440 (enlarged with fal-ai/bytedance-upscaler, preset
 The look being tried for 5.0: a photograph of the quay (`pictures/quay-b.jpg`, made as one picture), the row of glass (`quay.rs`, `layout.py`, `q6.txt`: a small path tracer and where each block stands) and the words (`mix.html`, `shot.js`). `mock_1_plus_2_v2.jpg` is the result.
 
 `moving/`: the same picture with the films running inside the glass. `play.rs` traces the light once and lays every frame of the films (`film-*.mp4`, made by 5.0) into it; `play.html` and `playshot.js` put the words over it; `moving_v2.mp4` is the result, a loop of 182 frames.
+
+`pages/`: the look on the link card, the README and the website (`mocks/`), with the four examples in glass (`card_*.jpg`, traced by `card.rs` from `a.txt` and `b2.txt`). Left of the green line is what one has, right of it is what 5.0 made.

@@ -1,0 +1,32 @@
+<meta charset="utf-8"><link rel="stylesheet" href="base.css"><style>
+@font-face{font-family:K;src:url(mono.woff2)}
+body{width:1960px;display:grid;grid-template-columns:1fr 1fr;font-family:-apple-system,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;background:#fff}
+.g{padding:44px 40px 60px;font-size:16px;line-height:1.5}.g.l{background:#fff;color:#1f2328;--b:#d1d9e0;--s:#59636e;--c:#f6f8fa;--a:#0969da}.g.d{background:#0d1117;color:#f0f6fc;--b:#3d444d;--s:#9198a1;--c:#151b23;--a:#4493f8}
+.hero{position:relative;width:900px;height:506px;border-radius:14px;overflow:hidden;font-family:M}.hero .in{position:absolute;left:0;top:0;width:1440px;height:810px;transform:scale(.625);transform-origin:0 0;color:#fff}.hero img{position:absolute;left:0;top:-78px;width:1440px;height:960px}.hero .sh{position:absolute;inset:0;background:linear-gradient(180deg,rgba(3,18,38,.36),rgba(3,18,38,0) 40%)}
+.hero h1{position:absolute;left:44px;top:30px;font-weight:400;font-size:74px;line-height:1.04;letter-spacing:-.04em;border:0;padding:0}.hero p{position:absolute;left:770px;top:36px;font-size:24px;line-height:1.4;letter-spacing:-.01em;margin:0;color:rgba(255,255,255,.92)}.hero .pill{position:absolute;left:768px;top:116px;width:560px;height:62px;font-size:21px;border-radius:32px}.hero .pill em{width:50px;height:50px}
+h1.t{text-align:center;font-size:32px;font-weight:600;margin:26px 0 14px;padding-bottom:10px;border-bottom:1px solid var(--b)}.c{text-align:center;margin:0 0 14px}.c small{color:var(--s);font-size:13.5px}
+.bd{display:flex;justify-content:center;gap:5px;margin:0 0 12px;font:11px Verdana,"DejaVu Sans",sans-serif}.bd span{background:#0c2d4d;color:#fff;padding:4px 7px;border-radius:3px}.rk{display:flex;justify-content:center;gap:12px;margin-bottom:14px}.rk img{height:44px}.ln{text-align:center;margin-bottom:16px}.ln a,.g a{color:var(--a)}
+pre{background:var(--c);border-radius:6px;padding:15px 16px;font:13.6px/1.5 K,monospace;margin:0 0 16px;overflow:hidden}h2{font-size:24px;font-weight:600;border-bottom:1px solid var(--b);padding-bottom:7px;margin:26px 0 14px}
+.ex{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--b);border-radius:6px;overflow:hidden;margin:0 0 16px}.ex div{padding:10px 10px 12px;border-right:1px solid var(--b);border-bottom:1px solid var(--b)}.ex div:nth-child(2n){border-right:0}.ex div:nth-child(n+3){border-bottom:0}.ex img{width:100%;display:block;border-radius:6px;margin-bottom:9px}.ex b{font-weight:600}.ex{font-size:15px}p.x{margin:0 0 14px}
+</style>
+<div class="g l" id="g">
+<div class="hero"><div class="in"><img src="stage.jpg"><div class="sh"></div><h1>Say what<br>should change.</h1><p>Video editing for AI agents. It runs on your<br>own computer and checks its own work.</p><div class="pill">Cut the pauses, make it vertical, add captions<i></i><em><svg viewBox="0 0 18 18" fill="none" stroke="#0b1a2c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 15V3.5M4 8.5l5-5 5 5"/></svg></em></div></div></div>
+<h1 class="t">Video editing for your AI agent</h1>
+<p class="c">You say what should change. One command makes it, in one encode, and checks the file it wrote.<br><small>Runs on your machine · needs only FFmpeg · no account, no API key, nothing uploaded</small></p>
+<div class="bd"><span>npm v5.0.0</span><span>license MIT</span><span>sponsor ♥</span></div>
+<div class="rk"><img src="trend.svg"><img src="star.svg"></div>
+<p class="ln"><b>English</b> · <a>日本語</a> · <a>Português</a></p>
+<pre>npx ffmpeg-skill setup</pre>
+<p class="x">It puts the skill where Claude Code, Cursor and Codex look for it, and gets FFmpeg when it is missing. Then ask your agent for what you want.</p>
+<h2>You say it, it is done</h2>
+<p class="x">Left of the green line is what you have. Right of it is what you get.</p>
+<div class="ex"><div><img src="card_a.jpg"><b>“Cut the pauses, make it vertical, add captions.”</b></div><div><img src="card_b.jpg"><b>“Put her in front of the harbour.”</b></div><div><img src="card_c.jpg"><b>“It looks grey. Give it some colour.”</b></div><div><img src="card_d.jpg"><b>“Make one film of these, and call it The boat.”</b></div></div>
+<p class="x">For the first one your agent makes one call, and reads the answer:</p>
+<pre>$ ffmpeg-skill make short talk.mp4
+1080x1920, 5.6 s, all 7 checks passed
+took out 5.5 of 11.2 s
+face in the frame in 29 of 29 looks
+2 captions from whisper small
+loudness -14.1 LUFS</pre>
+</div>
+<script>const d = document.getElementById('g').cloneNode(true); d.className = 'g d'; document.body.append(d);</script>
