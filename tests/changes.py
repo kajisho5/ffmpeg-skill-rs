@@ -398,7 +398,7 @@ def _either(text):
 
 def _sayings(tool, text):
     """A sentence of 4.x."""
-    text = _either(text)
+    text = _either(text).replace("an approximate SSIM fit (docs/design-decisions.md)", "an approximate SSIM fit")
     if re.search("None|True|False", text):  # Python's own words, in ordinary ones
         for was, now_ in (("None NonexNone @ None None", "no picture"), ("audio None Nonech", "no sound"), ("Nones, ", "length unknown, "),
                           ("largest unchanged window None dB", "no unchanged window"), ("plan done: None", "plan done"),

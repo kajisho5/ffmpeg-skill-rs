@@ -433,7 +433,8 @@ WATCH_CASES = [
     ("watch, an edited source and an edited output", R(_PROXY), _IN,
      {"argv": _W, "do": [("watching", "DAMAGE:in/out/a_out.mp4"), ("=== a", ""), ("=== a", "INT")]}),
     ("watch, an export measured and normalized", R(["export.py", "{in}", "--preset", "youtube", "-o", "{out}"]), _IN,
-     {"argv": _W, "do": [("watching", "WRITE:in/a.mp4=b.mov"), ("=== a", ""), ("skip .cached. a|=== a", "INT")]}),
+     {"argv": _W, "do": [("watching", "WRITE:in/a.mp4=b.mov"), ("=== a", ""), ("(?:→|->) ", ""),
+                                 ("skip .cached. a|(?:→|->) ", "INT")]}),
     ("watch, a recipe that writes with no {out}", R(["metadata.py", "{in}", "--title", "x"]), _IN, {"argv": _W, "do": []}),
     ("watch, a negative interval", R(_PROXY), _IN, {"argv": _RUN + ["--watch", "-1"], "do": []}),
     ("stopped while a step runs", R(_LONG), _THREE, {"argv": _RUN, "do": [(r"→ proxy(\.py)? .*long", "WAIT:2.5"), ("", "INT")]}),
@@ -710,6 +711,9 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
                 n = next((i for i, x in enumerate(o["said"]) if x.startswith("=== ")), 0)
                 o["said"][:n] = sorted(o["said"][:n])
         o["files"] = _files(d)
+        if sys.platform == "darwin" and "--hw" in run + json.dumps(files).split('"'):
+            # the encoder of a Mac's chip writes the same pictures into other bytes each time
+            o["files"] = {n: "a video" if n.endswith((".mp4", ".mov")) and "out/" in n else f for n, f in o["files"].items()}
         o["outside"] = sorted(n for n in o["files"] if n.startswith("outside/") and n not in had)
         tool = next((a[5:] for a in run if a.startswith("TOOL:")), "batch")
         seen.append(o if new is None else changes.batched(o, new, tool))
