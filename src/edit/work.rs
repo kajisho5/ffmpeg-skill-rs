@@ -588,6 +588,7 @@ fn can_listen(w: &Wish, work: &Work) {
             "--captions FILE.srt",
         );
     }
+    ffskill::listener::ready();
     if listen::model(None).is_none() {
         die_hint(
             "there is no speech model on this machine yet, so nothing can be written down",

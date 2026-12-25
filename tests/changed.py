@@ -378,6 +378,30 @@ def words_need_a_model_and_a_dry_run_says_so_too(run):
 
 
 @case
+def another_program_can_do_the_listening(run):
+    """Whatever it is, its transcript is read and the rest is the same; nothing is fetched for it."""
+    (run.at / "hears.py").write_text("""import json, sys, wave
+w = wave.open(sys.argv[1]); assert (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (16000, 1, 2)
+said = [("Hello", 0.2, 0.6), ("there,", 0.7, 1.1), ("um,", 1.3, 1.8), ("friends.", 2.0, 2.6)]
+doc = {"language": sys.argv[2] if sys.argv[2] != "auto" else "english", "words": [{"word": t, "start": a, "end": b} for t, a, b in said]}
+print("loading ...")
+print(json.dumps(doc))
+""")
+    line = f'"{sys.executable}" hears.py {{wav}} {{language:auto}}'
+    env = {"FFMPEG_SKILL_LISTENER": line, "FFMPEG_SKILL_MODELS": str(run.at / "no models"), "FFMPEG_SKILL_CACHE": "off"}
+    run("caption a.mp4 --transcribe --write-srt heard.srt -o o.mp4", env=env)
+    assert "Hello there" in " ".join((run.at / "heard.srt").read_text().split()), (run.at / "heard.srt").read_text()
+    said = run("edit a.mp4 --captions auto -o o.mp4", env=env)
+    assert "hears" in json.dumps(said), said
+    for wrong, why in (("no-such-listener {wav}", "is not on this machine"), (f'"{sys.executable}" hears.py', "where the sound goes")):
+        for dry in ("", " --dry-run"):
+            e = run("edit a.mp4 --captions auto -o o.mp4" + dry, fails=1, env=dict(env, FFMPEG_SKILL_LISTENER=wrong))["error"]
+            assert why in e["message"], e
+    e = run("edit a.mp4 --captions auto -o o.mp4", fails=1, env=dict(env, FFMPEG_SKILL_LISTENER=f'"{sys.executable}" -c "raise SystemExit(3)" {{wav}}'))["error"]
+    assert "ended with 3" in e["message"], e
+
+
+@case
 def what_was_seen_is_kept_for_its_owner_or_not_at_all(run):
     kept, call = run.at / "kept", "edit a.mp4 --frame 9:16 -o o.mp4"
     run(call, env={"FFMPEG_SKILL_CACHE": str(kept)})

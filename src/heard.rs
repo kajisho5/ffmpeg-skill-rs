@@ -5,6 +5,7 @@
 use crate::analysis::run_analysis;
 use crate::cache::{Cache, short};
 use crate::listen;
+use crate::listener;
 use crate::runner::ffmpeg_base;
 use crate::state::{DieOpts, die_with, info, note};
 use crate::text_tables::{FILLER_AMBIGUOUS, FILLER_WORDS};
@@ -73,7 +74,7 @@ impl Heard {
 }
 
 /// A language as the listener names it: `en` for `en-US` and `English`, none for `auto`.
-fn code(language: Option<&str>) -> Option<String> {
+pub fn code(language: Option<&str>) -> Option<String> {
     let named = language?.trim().to_lowercase().replace('_', "-");
     match named.as_str() {
         "" | "auto" => None,
@@ -313,6 +314,9 @@ fn from_kept(v: &Value) -> Option<Heard> {
 
 /// Which model will listen: its name and its folder. Refused where there is none, so a dry run asks too.
 pub fn listener(ask: &Ask) -> (String, PathBuf) {
+    if ask.model.is_none() {
+        listener::ready();
+    }
     let model = listen::model(ask.model).or_else(|| {
         let other = listen::model(None)?;
         if let Some(asked) = ask.model {
@@ -340,7 +344,7 @@ pub fn listener(ask: &Ask) -> (String, PathBuf) {
     };
     if let Some(engine) = ask.engine.filter(|e| *e != "auto") {
         note(format!(
-            "--engine {engine}: ffmpeg-skill listens by itself, with {}, and calls no other program",
+            "--engine {engine}: not used, {} listens; for another program see FFMPEG_SKILL_LISTENER",
             model.0
         ));
     }

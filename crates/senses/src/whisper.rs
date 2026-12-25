@@ -36,7 +36,7 @@ const LONG_SILENCE: f64 = 4.0;
 /// Heard before and after a window's speech.
 const MARGIN: f64 = 0.2;
 /// Seconds of silence the encoder is given after a window's sound: it was taught with sounds that end in one.
-const SPARE: f64 = 2.0;
+const SPARE: f64 = 4.0;
 /// Tokens one window can hold (whisper's own limit is 224).
 const MOST_TOKENS: usize = 220;
 /// Windows that are heard at the same time, at most: each needs about 300 MB while it is.
@@ -323,6 +323,8 @@ fn spoken(told: &[Vec<f32>], english: Option<usize>) -> Option<usize> {
 
 /// Seconds of voice without a word that are worth a second question; an "um" is shorter.
 const SKIPPED: f64 = 0.7;
+/// Nobody says one word for longer: a single "um" that is said to last till the window ends covers nothing.
+const LONGEST: f64 = 1.5;
 
 /// The stretches of `from..to` in which somebody certainly speaks and no word was written down.
 fn skipped(speaking: &[bool], words: &[Word], from: f64, to: f64) -> Vec<(f64, f64)> {
@@ -331,7 +333,7 @@ fn skipped(speaking: &[bool], words: &[Word], from: f64, to: f64) -> Vec<(f64, f
     let mut out: Vec<(f64, f64, f64)> = vec![];
     let voiced = speaking.iter().enumerate().filter(|(_, v)| **v);
     for t in voiced.map(|(i, _)| (i as f64 + 0.5) * step) {
-        let told = |w: &Word| w.start - 0.25 < t && t < w.end + 0.25;
+        let told = |w: &Word| w.start - 0.25 < t && t < w.end.min(w.start + LONGEST) + 0.25;
         if t < from || t > to || words.iter().any(told) {
             continue;
         }
@@ -931,9 +933,10 @@ impl Listener {
         let manner = how(&language);
         let wanted: Vec<String> = manner.rather.iter().map(|w| plain(w)).collect();
         let leaning = self.leaning(&manner);
+        let plainly = Leaning::default();
         type Turns = (f64, Vec<f32>);
         // the words of a stretch, and where the sound changes in it, to find the ends of an "um"
-        let hear = |from: f64, to: f64, known: Option<Value>, on: &RunOptions| {
+        let hear = |from: f64, to: f64, known: Option<Value>, so: &Leaning, on: &RunOptions| {
             let part = part(from, to);
             let mel = log_mel(part, self.bands);
             let turns = match wanted.is_empty() {
@@ -951,13 +954,13 @@ impl Listener {
                     (a..=b).any(|i| speaking.get(i) == Some(&true))
                 })
                 .collect();
-            let tokens = self.decode(&sound, code, &leaning, &voiced, on)?;
+            let tokens = self.decode(&sound, code, so, &voiced, on)?;
             let mut words = self.words(&tokens, &language);
             for w in &mut words {
                 w.start += from;
                 w.end = (w.end + from).min(to);
             }
-            Ok::<_, String>((words, (from, turns)))
+            Ok::<_, String>((words, (from, turns), sound))
         };
         let window = |i: usize, on: &RunOptions| -> Result<(Vec<Word>, Vec<Turns>), String> {
             let (from, to) = parts[i];
@@ -965,18 +968,36 @@ impl Listener {
                 let at = e.iter().position(|k| k.0 == from)?;
                 Some(e.swap_remove(at).1)
             });
-            let (mut words, turns) = hear(from, to, known, on)?;
+            let (mut words, turns, sound) = hear(from, to, known, &leaning, on)?;
             let mut turns = vec![turns];
+            let mut sound = Some(sound);
             // the model sometimes passes over a sentence or two: what it said nothing about, although
             // somebody speaks, it is asked about on its own
             for (a, b) in skipped(&speaking, &words, from, to) {
-                let (more, t) = hear(a, b, None, on)?;
+                let all = words.is_empty() && a - from < 1.0 && to - b < 1.0;
+                let mut more = vec![];
+                if !all {
+                    let (w, t, _) = hear(a, b, None, &leaning, on)?;
+                    more = w;
+                    turns.push(t);
+                }
+                // asked for every "um" it now and then says little or nothing about a talk it hears well
+                let silent =
+                    |w: &[Word]| skipped(&speaking, w, a, b).iter().any(|s| s.1 - s.0 > 2.0);
+                if silent(&more) {
+                    let plain = match sound.take().filter(|_| all) {
+                        Some(s) => hear(from, to, Some(s), &plainly, on)?.0,
+                        None => hear(a, b, None, &plainly, on)?.0,
+                    };
+                    if plain.len() > more.len() {
+                        more = plain;
+                    }
+                }
                 let at = words
                     .iter()
                     .position(|w| w.start >= a)
                     .unwrap_or(words.len());
                 words.splice(at..at, more);
-                turns.push(t);
             }
             Ok((words, turns))
         };
@@ -1145,6 +1166,21 @@ fn place(m: &[f32], rows: usize, voiced: &[bool]) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_word_does_not_answer_for_a_whole_window() {
+        // twelve seconds of talk, and all that was heard is an "um" that never ends
+        let speaking = vec![true; (12.0 * RATE / voice::STEP as f64) as usize];
+        let um = Word {
+            text: "um".into(),
+            start: 5.0,
+            end: 12.0,
+            sure: 1.0,
+        };
+        let missed = skipped(&speaking, &[um], 0.0, 12.0);
+        assert_eq!(missed.len(), 2, "{missed:?}");
+        assert!(missed[1].0 < 7.0 && missed[1].1 > 11.9, "{missed:?}");
+    }
 
     #[test]
     fn english_with_an_accent_is_english() {

@@ -87,11 +87,49 @@ pub fn transcript(data: &Value) -> Transcript {
             _ => out.untimed.push(said_by(w)),
         }
     }
+    if out.words.is_empty() {
+        out.words = parakeet(data);
+    }
     if out.words.is_empty()
         && let Some(list) = data.get("transcription").and_then(Value::as_array)
     {
         out.words = whisper_cpp(data);
         out.segments |= !list.is_empty();
+    }
+    out
+}
+
+/// What parakeet-mlx writes with --output-format json: pieces of words, times in seconds. One with a space
+/// before it begins a word, and so does the one after a piece that is only a space.
+fn parakeet(data: &Value) -> Vec<Timed> {
+    let mut out: Vec<Timed> = vec![];
+    for sentence in dicts(data.get("sentences")) {
+        let mut begins = true;
+        for piece in dicts(sentence.get("tokens")) {
+            let text = piece.get("text").map_or(String::new(), py_str);
+            let at = |k: &str| piece.get(k).and_then(py_float);
+            let (Some(start), Some(end)) = (at("start"), at("end")) else {
+                continue;
+            };
+            let word = pystrip(&text);
+            if word.is_empty() {
+                begins = true;
+                continue;
+            }
+            match out.last_mut() {
+                Some(w) if !begins && !text.starts_with(' ') => {
+                    w.word.push_str(&text);
+                    w.end = end;
+                }
+                _ => out.push(Timed {
+                    word: word.to_string(),
+                    start,
+                    end,
+                    confidence: None,
+                }),
+            }
+            begins = false;
+        }
     }
     out
 }

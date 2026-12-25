@@ -62,16 +62,16 @@ ffmpeg-skill make short talk.mp4 --title "Say what should change"
 
 ```
 talk_short.mp4
-1080x1920, 5.2 s, all 7 checks passed
-took out 7.8 of 13.0 s: 5 ums and the pauses
-face in the frame in 26 of 26 looks
+1080x1920, 5.6 s, all 7 checks passed
+took out 7.4 of 13.0 s: 5 ums and the pauses
+face in the frame in 28 of 28 looks
 2 captions from whisper small
 title over the first seconds
 loudness -14.1 LUFS
 before and after: talk_short.png
 ```
 
-<p><img src="brand/short.png" alt="動画と一緒に書き出される1枚。左が使う前: 1280×720、13.0秒の横長の画面で、残した範囲が黄色い枠で囲まれている。右が使った後: 1080×1920、5.2秒の縦長の画面が2つ、話している言葉だけが黄色い。下の帯は、残した部分と取った部分。"></p>
+<p><img src="brand/short.png" alt="動画と一緒に書き出される1枚。左が使う前: 1280×720、13.0秒の横長の画面で、残した範囲が黄色い枠で囲まれている。右が使った後: 1080×1920、5.6秒の縦長の画面が2つ、話している言葉だけが黄色い。下の帯は、残した部分と取った部分。"></p>
 
 だれも話していないところを見つけて詰め、話している人を縦の枠に収め続け、言葉を話すのに合わせて出し、音量をアプリの基準にそろえ、最後にできたファイルを測ります。上の1枚は毎回一緒に書き出されるので、何をしたのかがひと目で分かります。
 
@@ -121,7 +121,7 @@ without its pauses this is 20.7 s and may be 8 s: name the sentences to keep
 ffmpeg-skill make short talk.mp4 --keep NUMBERS
 ```
 
-字幕は、話した言葉から、話した言語のまま作ります。これには音声認識のモデルが要るので、最初に1回だけ `ffmpeg-skill setup speech` を実行してください（250 MB）。なくても動画はでき、何が足りないかを伝えます。
+字幕は、話した言葉から、話した言語のまま作ります。これには音声認識のモデルが要るので、最初に1回だけ `ffmpeg-skill setup speech` を実行してください（250 MB）。なくても動画はでき、何が足りないかを伝えます。whisper.cpp、faster-whisper、Parakeet など、別の聞き取りソフトを使いたいときは、[設定1つ](docs/listeners.md)で差し替えられます。
 
 ### `review`: 自分の手で直す、最後に決める
 

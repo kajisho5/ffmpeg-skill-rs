@@ -514,6 +514,17 @@ def _refused(stdout: str, d: Path):
         return _mask(stdout, d)
 
 
+def _without(text: str, d: Path) -> str:
+    """The case's own folder as `<d>`. Windows also gives a path in small letters, by its long name in
+    place of the short one (RUNNER~1), and with its backslashes doubled."""
+    if os.name != "nt":
+        return text.replace(str(d), "<d>")
+    for name in {str(d), str(d.resolve())}:
+        for form in (name.replace("\\", "\\\\"), name):
+            text = re.sub(re.escape(form), "<d>", text, flags=re.IGNORECASE)
+    return text
+
+
 def _mask(value, d: Path):
     if isinstance(value, dict):
         value = {k: "<sha>" if k == "plan_sha256" and v else v for k, v in value.items()}
@@ -521,7 +532,7 @@ def _mask(value, d: Path):
     if isinstance(value, list):
         return [_mask(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<d>").replace(str(d).replace("\\", "\\\\"), "<d>")
+        value = _without(value, d)
         for pattern, to in _MASKS:
             value = pattern.sub(to, value)
         value = now(value)
@@ -633,20 +644,25 @@ def _run(cmd, cwd, env, script, d: Path, fx: Path):
     for r in readers:
         r.start()
     at, until = 0, time.time() + 90
-    for pattern, what in script:
-        while time.time() < until and p.poll() is None:
-            lines = err[at:]
-            if not pattern or (pattern.startswith("FILE:") and being_written(d / pattern[5:])):
-                break
-            hit = next((i for i, x in enumerate(lines) if re.search(pattern, x)), None)
-            if hit is not None:
-                at += hit + 1
-                break
-            time.sleep(0.02)
-        if what in ("INT", "TERM"):
-            p.send_signal(getattr(signal, "SIG" + what))
-        elif what:
-            _act(d, fx, what)
+    try:
+        for pattern, what in script:
+            while time.time() < until and p.poll() is None:
+                lines = err[at:]
+                if not pattern or (pattern.startswith("FILE:") and being_written(d / pattern[5:])):
+                    break
+                hit = next((i for i, x in enumerate(lines) if re.search(pattern, x)), None)
+                if hit is not None:
+                    at += hit + 1
+                    break
+                time.sleep(0.02)
+            if what in ("INT", "TERM"):
+                # Windows knows neither signal: there a program that waits is ended from outside
+                p.terminate() if os.name == "nt" else p.send_signal(getattr(signal, "SIG" + what))
+            elif what:
+                _act(d, fx, what)
+    except BaseException:  # nobody else would end a program that watches a folder
+        p.kill()
+        raise
     try:
         p.wait(timeout=60)
     except subprocess.TimeoutExpired:
@@ -731,6 +747,10 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
         (fx / name).write_text(text, encoding="utf-8")
     py_base, rs_base = [sys.executable, str(py_tool)], [str(rs_tool)]
     cases = [c for c in (CASES if cases is None else cases) if only in c[0] and (py_twice or not changes.OWN_BATCHES.search(c[0]))]
+    if os.name == "nt":  # a program there is not asked to stop, so it cannot tidy up what it was writing
+        asked = [c for c in cases if c[0].startswith("stopped")]
+        cases = [c for c in cases if c not in asked]
+        print(f"  batch: {len(asked)} cases of a run that is asked to stop have no counterpart on Windows")
     failures = 0
     for i, (name, files, tree, argv) in enumerate(cases):
         def side(who):

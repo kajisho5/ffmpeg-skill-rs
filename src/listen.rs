@@ -2,6 +2,7 @@
 //! speech model that was fetched once (`ffmpeg-skill setup speech`).
 
 use crate::captions::{parse_srt, strip_markup, whisper_word_timings};
+use crate::listener;
 use crate::state::{die_hint, going_on};
 use editing::breaks;
 use senses::whisper::{FILES, Listener, Manner, Track, Word};
@@ -44,6 +45,10 @@ fn whole(folder: &Path) -> bool {
 
 /// The model folder `--model` names (a size or a folder), or the best one that is here.
 pub fn model(asked: Option<&str>) -> Option<(String, PathBuf)> {
+    // the caller's own choice of a listener, unless the call names a model
+    if let (None, Some(other)) = (asked, listener::asked()) {
+        return Some(other);
+    }
     let here = models();
     if let Some(name) = asked {
         let folder = here.join(format!("whisper-{name}"));
@@ -86,30 +91,7 @@ pub fn from_file(path: &str, language: &str) -> Said {
         sure: 1.0,
     };
     let words = if timed.is_empty() {
-        cues.iter()
-            .flat_map(|(a, b, text)| {
-                let text = strip_markup(text).replace('\n', " ");
-                let parts: Vec<String> = breaks::words(&text, &language)
-                    .into_iter()
-                    .map(|p| p.trim().to_string())
-                    .filter(|p| !p.is_empty())
-                    .collect();
-                let long: Vec<f64> = parts
-                    .iter()
-                    .map(|p| p.chars().count() as f64 + 1.0)
-                    .collect();
-                let each = (b - a) / long.iter().sum::<f64>().max(1.0);
-                let mut at = *a;
-                parts
-                    .into_iter()
-                    .zip(long)
-                    .map(|(p, n)| {
-                        at += n * each;
-                        word(p, at - n * each, at)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        shared_out(&cues, &language)
     } else {
         timed
             .into_iter()
@@ -127,6 +109,40 @@ pub fn from_file(path: &str, language: &str) -> Said {
     }
 }
 
+/// Every word of some lines, each with a share of its line's time by its length.
+pub fn shared_out(cues: &[(f64, f64, String)], language: &str) -> Vec<Word> {
+    let word = |text: String, start: f64, end: f64| Word {
+        text,
+        start,
+        end,
+        sure: 1.0,
+    };
+    cues.iter()
+        .flat_map(|(a, b, text)| {
+            let text = strip_markup(text).replace('\n', " ");
+            let parts: Vec<String> = breaks::words(&text, language)
+                .into_iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect();
+            let long: Vec<f64> = parts
+                .iter()
+                .map(|p| p.chars().count() as f64 + 1.0)
+                .collect();
+            let each = (b - a) / long.iter().sum::<f64>().max(1.0);
+            let mut at = *a;
+            parts
+                .into_iter()
+                .zip(long)
+                .map(|(p, n)| {
+                    at += n * each;
+                    word(p, at - n * each, at)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Listen to a track with the model that is here, in the manner `how` gives for the language. `told`: the
 /// seconds done and the words so far.
 pub fn hear(
@@ -136,6 +152,9 @@ pub fn hear(
     how: impl Fn(&str) -> Manner,
     told: impl FnMut(f64, &[Word]),
 ) -> Said {
+    if listener::is(folder) {
+        return listener::hear(track, name, language);
+    }
     going_on(&format!("listening with {name} ..."));
     let opened = Listener::open(folder).unwrap_or_else(|e| {
         die_hint(

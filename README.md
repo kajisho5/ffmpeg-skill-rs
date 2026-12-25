@@ -64,16 +64,16 @@ and reads the answer:
 
 ```
 talk_short.mp4
-1080x1920, 5.2 s, all 7 checks passed
-took out 7.8 of 13.0 s: 5 ums and the pauses
-face in the frame in 26 of 26 looks
+1080x1920, 5.6 s, all 7 checks passed
+took out 7.4 of 13.0 s: 5 ums and the pauses
+face in the frame in 28 of 28 looks
 2 captions from whisper small
 title over the first seconds
 loudness -14.1 LUFS
 before and after: talk_short.png
 ```
 
-<p><img src="brand/short.png" alt="The picture written beside the clip. Before: a wide shot, 1280×720, 13.0 s, with the part that was kept outlined in yellow. After: two upright moments, 1080×1920, 5.2 s, with the word being said in yellow. Under them a bar of what was kept and what was taken out."></p>
+<p><img src="brand/short.png" alt="The picture written beside the clip. Before: a wide shot, 1280×720, 13.0 s, with the part that was kept outlined in yellow. After: two upright moments, 1080×1920, 5.6 s, with the word being said in yellow. Under them a bar of what was kept and what was taken out."></p>
 
 It listened for where nobody talks, kept the speaker in an upright frame, wrote each word as it is said, set the
 loudness the apps play at, and then measured the file. That picture is written beside every clip, so you see at a
@@ -128,6 +128,7 @@ ffmpeg-skill make short talk.mp4 --keep NUMBERS
 
 Captions come from what is said, in the language it is said in. That needs a speech model on your machine, once:
 `ffmpeg-skill setup speech` (250 MB). Without one you still get the clip, and are told what is missing.
+Would you rather have whisper.cpp, faster-whisper or Parakeet listen? [One setting](docs/listeners.md) plugs any of them in.
 
 ### `review`: do it by hand, or have the last word
 
@@ -259,6 +260,7 @@ Environment variables. None has to be set.
 | `FFMPEG_SKILL_EMOJI_ASSETS` | A folder of emoji pictures (`1f389.png`) for `caption` and `graphics`, in place of the system's |
 | `FFMPEG_SKILL_CACHE` | Where is kept what was heard and seen in a clip; `off` keeps nothing |
 | `FFMPEG_SKILL_MODELS` | Where the speech models lie |
+| `FFMPEG_SKILL_LISTENER` | Another program that listens in place of the model ffmpeg-skill brings, as its command line: `whisper-cli -m small.bin -ojf -of {out} -l {language:auto} -f {wav}` ([more](docs/listeners.md)) |
 | `FFMPEG_SKILL_USAGE_LOG` | `1`, or a file of your own: a line for each run, which `doctor --usage` counts. Nothing is recorded unless it is set |
 
 <!-- /settings -->

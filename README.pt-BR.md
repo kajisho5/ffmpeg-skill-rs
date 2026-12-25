@@ -27,7 +27,7 @@ O agente faz uma chamada só:
 ffmpeg-skill make short talk.mp4 --title "Diga o que deve mudar"
 ```
 
-<p><img src="brand/short.png" alt="A imagem gravada junto com o vídeo. Antes: plano aberto, 1280×720, 13,0 s, com a parte mantida em destaque. Depois: dois momentos verticais, 1080×1920, 5,2 s, com a palavra dita em amarelo."></p>
+<p><img src="brand/short.png" alt="A imagem gravada junto com o vídeo. Antes: plano aberto, 1280×720, 13,0 s, com a parte mantida em destaque. Depois: dois momentos verticais, 1080×1920, 5,6 s, com a palavra dita em amarelo."></p>
 
 ## Três comandos
 

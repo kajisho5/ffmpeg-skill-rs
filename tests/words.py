@@ -56,7 +56,7 @@ def now(text: str) -> str:
 # what an option means where 5.0 does it another way: it hears for itself and calls no other program
 _LISTENS = "ffmpeg-skill hears it by itself; `ffmpeg-skill setup speech` fetches the model once"
 _MODEL = "which speech model of this machine listens for --transcribe: small, base, or a folder that holds one (default: the best one there is)"
-_ENGINE = "taken so that a call written for 4.x runs, and not used: ffmpeg-skill listens by itself"
+_ENGINE = "taken so that a call written for 4.x runs, and not used: ffmpeg-skill listens by itself, or the program that FFMPEG_SKILL_LISTENER names does"
 _OWN = (
     # caption --transcribe
     ("generate the SRT from the audio with a local speech-to-text engine if one is installed (parakeet-mlx / parakeet.cpp / whisper-cli / whisper / faster-whisper); never required",

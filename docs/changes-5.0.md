@@ -249,7 +249,7 @@ A folder of that name that holds something else is left alone, and `setup` says 
 | 4.x | 5.0 |
 |---|---|
 | `--transcribe` runs a speech engine you installed (whisper.cpp, faster-whisper, openai-whisper, Parakeet) | the program listens by itself; `ffmpeg-skill setup speech` fetches its model once |
-| `--engine NAME` picks one of them | taken, so that an old call runs, and not used |
+| `--engine NAME` picks one of them | taken, so that an old call runs, and not used; `FFMPEG_SKILL_LISTENER` holds the command line of another program that listens ([docs/listeners.md](listeners.md)) |
 | `--model`: a Whisper model's name or file, or a Parakeet model | `small`, `base`, or a folder that holds one |
 | `FFMPEG_SKILL_ASR_ENGINE`, `FFMPEG_SKILL_ASR_MODEL`, `PARAKEET_MODEL`, `PARAKEET_CPP_MODEL` | not read any more |
 

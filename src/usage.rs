@@ -69,6 +69,7 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ("FFMPEG_SKILL_EMOJI_ASSETS", "A folder of emoji pictures (`1f389.png`) for `caption` and `graphics`, in place of the system's"),
     ("FFMPEG_SKILL_CACHE", "Where is kept what was heard and seen in a clip; `off` keeps nothing"),
     ("FFMPEG_SKILL_MODELS", "Where the speech models lie"),
+    ("FFMPEG_SKILL_LISTENER", "Another program that listens in place of the model ffmpeg-skill brings, as its command line: `whisper-cli -m small.bin -ojf -of {out} -l {language:auto} -f {wav}` ([more](docs/listeners.md))"),
     ("FFMPEG_SKILL_USAGE_LOG", "`1`, or a file of your own: a line for each run, which `doctor --usage` counts. Nothing is recorded unless it is set"),
 ];
 

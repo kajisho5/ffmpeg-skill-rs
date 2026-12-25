@@ -17,10 +17,17 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 - `prove "ffmpeg ..."` says what an FFmpeg command of your own would make, before it touches a file.
 - `look --strip` draws a whole video as one picture and names the moments at which something changes.
 - `setup`, `setup speech` and `doctor`. Speech is heard by the program itself; no other engine is needed.
+- `edit --no-ums` and `make short` take the hesitating out and leave the words beside it whole. Where an "um" ends is read from
+  the sound itself (English; other languages by what is heard).
+  In 15 minutes of English meetings with 339 ums, 72 % of them go and 95 % of the cuts are ums; of 1,622 words 12 are lost
+  and 48 lose an edge, and another listener understands the result as well as the original.
+- The spoken language is found out by itself: right for 48 of 48 talks in 13 languages, English with a Dutch accent among them.
 - Several agents can hear, correct and caption one video, or work through one folder, at the same time
   (`caption --split`, `--part`, `--merge`). 15 minutes of talk, 224 captions put into another language by one small model:
   99 s for one agent, 74 s for two, 55 s for four; all captions there and no time changed. Hearing the 15 minutes takes
   110 s on four cores whoever asks, and is done once.
+- Another program can do the listening, whisper.cpp, faster-whisper or Parakeet for one: `FFMPEG_SKILL_LISTENER` holds its
+  command line ([docs/listeners.md](docs/listeners.md)).
 - `edit --captions en.srt --captions ja.srt --captions-to track`: several languages to choose from. `edit --gain -6@0:30-0:40`:
   quieter or louder for a while.
 - Subtitles that are in the picture already are found, and left out of a cropped frame (#902).
@@ -47,10 +54,6 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 - A caption without a place to break (Chinese between Japanese lines, Korean without spaces, a long address) goes on in the
   next line; a long word drawn smaller keeps its first and last letters.
 - `edit --frame 9:16` gives 1080x1920 from 720p on, and an upright video stays upright with `--for x`, `linkedin` and `youtube`.
-- An "um" that is cut leaves the words beside it whole: where it ends is read from the sound, and nothing that belongs to a
-  heard word is taken. In 15 minutes of English meetings with 339 ums, words lost to the cuts went from 92 to 14 and words
-  with a shaved edge from 170 to 46, with as many ums gone (73 %, 75 % before).
-- English with an accent is taken for English: whisper had 5 of 32 meetings for Welsh or Dutch and wrote nonsense.
 - A second sound track that is left out is named by every command (#935, #939).
 - A mono cutaway in a 5.1 video is heard where it is placed (#947).
 - `render --init` and `--write-project` write nothing in a dry run (#942); six more from #940.
