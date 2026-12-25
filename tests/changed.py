@@ -209,6 +209,19 @@ def what_is_asked_for_is_done(run):
 
 
 @case
+def a_file_has_its_name_only_when_it_is_whole(run):
+    left = lambda: sorted(f.name for f in run.at.iterdir() if "ffskill" in f.name)  # noqa: E731
+    for profile, out in (("sns-short", "o.mkv"), ("podcast-natural", "o.mp4")):  # these have steps of their own that name no -y
+        run(f"silence a.mp4 -o {out} --profile {profile}")
+        assert run(f"probe {out}")["duration"] > 0.1
+    # a first pass that a second had to put right, which failed: what the first wrote does not stay
+    for f in run.at.glob("o.m4a"):
+        f.unlink()
+    run("loudness a.mp4 -o o.m4a -I -5 --tp -9", fails=1)
+    assert not (run.at / "o.m4a").exists() and not left(), left()
+
+
+@case
 def a_number_may_have_its_unit(run):
     for words in ("audio a.mp4 -o o.mp4 --gain -3dB", "fit a.mp4 -o o.mp4 --width 160px", "speedramp a.mp4 -o o.mp4 --speed 2x",
                   "loudness a.mp4 -o o.mp4 --lufs -16LUFS", "fit a.mp4 -o o.mp4 --fps 25fps"):

@@ -4065,7 +4065,13 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             # sizes). Two identical runs of each side that still disagree are a DIFF.
             py2 = run("py", sides[0][1], f"{tool}_{i:02d}_py2")
             rs2 = run("rs", sides[1][1], f"{tool}_{i:02d}_rs2")
-            if any(a == b for a in (results["py"], py2) for b in (results["rs"], rs2)):
+            of_py, of_rs = [results["py"], py2], [results["rs"], rs2]
+            for n in range(3 if tool == "overlay" else 0):  # letters: one of a few files, by chance
+                if any(a == b for a in of_py for b in of_rs):
+                    break
+                of_py.append(run("py", sides[0][1], f"{tool}_{i:02d}_py{n + 3}"))
+                of_rs.append(run("rs", sides[1][1], f"{tool}_{i:02d}_rs{n + 3}"))
+            if any(a == b for a in of_py for b in of_rs):
                 same, label = True, "same (on a second run)"
             elif py2 != results["py"] or rs2 != results["rs"]:
                 for side, base in sides:

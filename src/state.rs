@@ -41,6 +41,8 @@ pub struct State {
     pub skipped: Vec<Value>,
     /// real paths this run wrote itself
     pub written: HashSet<String>,
+    /// the output of a pass that is running, where an earlier pass of this run has written it already
+    pub earlier_pass: Option<String>,
     /// real path -> (size, mtime_ns) of a file that was at an output before the run
     pub preexisting: HashMap<String, (u64, i128)>,
     pub first_input: Option<FirstInput>,
@@ -115,6 +117,7 @@ impl Default for State {
             warnings: vec![],
             fallbacks: vec![],
             skipped: vec![],
+            earlier_pass: None,
             written: HashSet::new(),
             preexisting: HashMap::new(),
             first_input: None,

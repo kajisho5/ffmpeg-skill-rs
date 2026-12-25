@@ -1931,6 +1931,7 @@ fn cleanup_partial_output(cmd: &[String]) {
     if !is_ffmpeg(cmd) {
         return;
     }
+    drop_earlier_pass();
     let output = cmd.last().unwrap();
     if output.starts_with('-') || output.starts_with("pipe:") || !Path::new(output).exists() {
         return;
@@ -1943,6 +1944,15 @@ fn cleanup_partial_output(cmd: &[String]) {
         return;
     }
     let _ = std::fs::remove_file(output);
+}
+
+/// What an earlier pass of this run wrote under the name this one writes over: once this one goes wrong or is
+/// stopped, it is not what was asked for, and does not stay there.
+fn drop_earlier_pass() {
+    let earlier = st().earlier_pass.take();
+    if let Some(earlier) = earlier {
+        let _ = std::fs::remove_file(earlier);
+    }
 }
 
 fn remember_output(cmd: &[String]) {
@@ -2563,10 +2573,16 @@ fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
         let tmp = reserve_sibling(&output);
         let mut c = cmd.clone();
         *c.last_mut().unwrap() = tmp.clone();
+        // the hidden name is there already, empty, and ffmpeg has to be told that it may write it
+        if !c.iter().any(|w| w == "-y") {
+            c.insert(1, "-y".into());
+        }
         (c, Some(tmp))
     } else {
         (cmd.clone(), None)
     };
+    let again = tmp.is_some() && st().written.contains(&realpath(&output));
+    st().earlier_pass = again.then(|| output.clone());
     let (mut proc, mut tried) = run_at_an_even_size(exec_cmd.clone(), &output);
     if let Some(tmp) = &tmp {
         proc.stderr = proc.stderr.replace(tmp.as_str(), &output);
@@ -2583,10 +2599,16 @@ fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
         crate::gpu::retried(&reason, proc.code == 0);
     }
     if proc.code != 0 && check {
+        drop_earlier_pass();
         fail(&tried, proc.code, &proc.stderr, None);
     }
+    st().earlier_pass = None;
     if let Some(tmp) = tmp {
-        if proc.code == 0 {
+        let nothing = std::fs::metadata(&tmp).is_ok_and(|m| m.len() == 0);
+        if proc.code == 0 && nothing && !Path::new(&output).exists() {
+            // ffmpeg ended well and wrote no byte: there is no file, and no empty one is left
+            let _ = std::fs::remove_file(&tmp);
+        } else if proc.code == 0 {
             refuse_changed_output(&output, Some(&tmp));
             if let Err(e) = std::fs::rename(&tmp, &output) {
                 cleanup_partial_output(&exec_cmd);

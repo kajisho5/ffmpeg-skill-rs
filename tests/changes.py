@@ -92,6 +92,10 @@ def call(tool, argv, name=""):
     if tool == "check" and not any(a.startswith("--platform") for a in argv):
         # no place means none now; 4.x took YouTube's rules and softened them
         old, new = old + ["--platform", "youtube"], new + ["--platform", "youtube"]
+    if tool == "waveform" and (at := _value(old, "--platform")) and at[2] is None:
+        old[at[0]] = at[1].lower()  # capitals are taken
+    if tool in ("fit", "crop") and (at := _value(old, "--rect")) and re.fullmatch(r"\d+x\d+", at[1]) and at[2] is None:
+        old[at[0]] = at[1].replace("x", ":")  # a size is taken as it is said
     if tool == "join" and (at := _value(new, "--allow-silent")):
         i, value, joined = at
         if joined or not re.fullmatch(r"[1-9]\d*(,[1-9]\d*)*", value):
@@ -625,6 +629,15 @@ def outcome(tool, o, new=False):
             o["sidecars"] = {k: _sayings(tool, v) if '"tool": ' in v else v for k, v in o["sidecars"].items()}
     if tool in ("redact", "audio", "join", "export"):  # a plan holds the call as it was given
         o["sidecars"] = {k: re.sub(r'"argv": \[[^\]]*\]', '"argv": []', v) for k, v in o.get("sidecars", {}).items()}
+    if new:  # an option given twice is said now: tests/changed.py
+        twice = re.compile(r"--[\w-]+ was given \d+ times: only the last counts")
+        if isinstance(o.get("said"), list):
+            o["said"] = [x for x in o["said"] if not twice.match(str(x))]
+        doc = o.get("doc")
+        if isinstance(doc, dict) and isinstance(doc.get("notes"), list):
+            doc["notes"] = [n for n in doc["notes"] if not twice.match(str(n))]
+            if not doc["notes"]:
+                del doc["notes"]
     if "order" in o:
         o["order"] = ["command_count" if k == "commands" else k for k in o["order"]]
     if new and tool == "export" and "said" in o:

@@ -628,7 +628,7 @@ def _run(cmd, cwd, env, script, d: Path, fx: Path):
     for pattern, what in script:
         while time.time() < until and p.poll() is None:
             lines = err[at:]
-            if not pattern or (pattern.startswith("FILE:") and (d / pattern[5:]).is_file()):
+            if not pattern or (pattern.startswith("FILE:") and being_written(d / pattern[5:])):
                 break
             hit = next((i for i, x in enumerate(lines) if re.search(pattern, x)), None)
             if hit is not None:
@@ -647,6 +647,11 @@ def _run(cmd, cwd, env, script, d: Path, fx: Path):
     for r in readers:
         r.join()
     return p.returncode, "".join(out), "".join(err)
+
+
+def being_written(at: Path):
+    """Whether a file is there, or on its way: 5.0 writes it under a hidden name and names it when it is whole."""
+    return at.is_file() or any(at.parent.glob(f".{at.stem}.ffskill-*{at.suffix}"))
 
 
 def run_case(base, new, files, tree, argv, d: Path, fx: Path):
