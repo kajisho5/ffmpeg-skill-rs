@@ -82,6 +82,20 @@ In 4.x two agents that worked on the same thing at the same time did it twice, o
 somebody talks for eight seconds or more without a caption (`--allow-gaps` when that is meant), or a name is written
 another way than in the glossary. It names the part and the caption, and only that part has to be done again.
 
+Measured on 15 minutes of talk, 224 captions that one small model puts into another language: 99 s for one agent, 74 s
+for two, 55 s for four. Every caption was there in the end, and no time had changed. Hearing the 15 minutes takes 110 s on
+four cores whoever asks, and is done once.
+
+## Said twice, or never done
+
+- A wish of `edit` that is said twice adds up where it can: `--cut 1-2 --cut 5-6`, `--only`, `--chapters`, `--flip h --flip v`,
+  `--gain -6@0:30-0:40 --gain 3`, and `--captions en.srt --captions ja.srt --captions-to track`, which makes a track of each.
+  Anything else, two titles for one, is asked about. The tools take the last one, as 4.x did, and now say so.
+- `join --sample-rate` was not heeded, and nothing said about it, when the clips had a picture. It is now.
+- A time over a thousand hours and a sample rate that nothing plays (under 1000 Hz) are refused. 4.x worked on them for days.
+- `tests/odd.py` throws options together that nobody would write, thousands of times, and looks for a call that ends in a
+  defect, hangs, or says that it wrote what is not there.
+
 ## A command that is proven before it is run
 
 `ffmpeg-skill prove "ffmpeg ..."` is new. It runs a command, or several with `&&` between them, on doubles of the
