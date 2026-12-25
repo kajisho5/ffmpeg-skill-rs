@@ -261,7 +261,7 @@ fn elsewhere(words: &[String], s: &Stands, dir: &str) -> Vec<String> {
             let name = l.strip_prefix("file '").and_then(|l| l.strip_suffix('\''));
             name.map_or(l.to_string(), |n| format!("file '{}'", one(n)))
         });
-        let _ = std::fs::write(&to, lines.collect::<Vec<_>>().join("\n"));
+        let _ = ffskill::files::own(&to, lines.collect::<Vec<_>>().join("\n"));
         to
     });
     all.collect()

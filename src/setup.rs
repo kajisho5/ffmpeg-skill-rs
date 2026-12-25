@@ -1,6 +1,9 @@
 //! `setup speech` fetches a speech model once; `doctor` says in a few lines what works on this machine
 //! and what to run for what does not.
 
+// opens and names files with the system's own means: a lock, a log, the program itself put in place
+#![allow(clippy::disallowed_methods)]
+
 use crate::make::listen;
 use ffskill::args::{Ty, Val, apply_common, common_of, opt, parse_optional_input, refused};
 use ffskill::py::sha256_hex;

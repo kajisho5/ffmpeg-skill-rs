@@ -33,6 +33,7 @@ pub mod decision;
 pub mod emit;
 pub mod emoji;
 pub mod eq;
+pub mod files;
 pub mod fitting;
 pub mod fonts;
 pub mod gpu;

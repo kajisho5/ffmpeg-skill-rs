@@ -1670,7 +1670,7 @@ pub fn main() {
                     .iter()
                     .map(|p| crate::decision::concat_list_line(p) + "\n")
                     .collect();
-                let _ = crate::os::write_text(&listfile, body);
+                crate::files::own_text(&listfile, body);
                 let checked = plans.is_some() && !dry;
                 let joined = if checked {
                     sibling_temp(&output, "join")

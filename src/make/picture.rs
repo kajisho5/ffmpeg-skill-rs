@@ -233,5 +233,6 @@ pub fn draw(s: &Shown, out: &str) -> Option<()> {
         let size = 21.0 * (44.0 / l.chars().count() as f32).min(1.0);
         write(&mut on, l, x, 916.0 + row * 40.0, size, TEXT);
     }
-    std::fs::write(out, on.encode_png().ok()?).ok()
+    let png = on.encode_png().ok()?;
+    ffskill::files::whole_bytes(out, &png).ok()
 }

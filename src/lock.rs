@@ -5,6 +5,9 @@
 //! an hour after the date its time limit is over. A lock whose process is gone, that is past that time, or
 //! that cannot be read is stale.
 
+// opens and names files with the system's own means: a lock, a log, the program itself put in place
+#![allow(clippy::disallowed_methods)]
+
 use crate::os::{self, abspath, basename, dirname, path_join};
 use crate::py::repr;
 use crate::runner::child_limit;

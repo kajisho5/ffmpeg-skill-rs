@@ -2,6 +2,9 @@
 //! of its own and onto PATH, the skill to where each coding agent looks for it, and FFmpeg is fetched with
 //! the system's package manager when it is missing. `--uninstall` takes all of it away again.
 
+// opens and names files with the system's own means: a lock, a log, the program itself put in place
+#![allow(clippy::disallowed_methods)]
+
 use crate::make::listen;
 use ffskill::args::Parsed;
 use ffskill::state::{die, die_hint, st};

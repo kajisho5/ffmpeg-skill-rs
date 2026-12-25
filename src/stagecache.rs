@@ -438,9 +438,7 @@ impl Cache {
         }
         let _ = std::fs::create_dir_all(crate::py::path_parent(dest));
         let _ = std::fs::remove_file(dest);
-        if std::fs::hard_link(&art, dest).is_err()
-            && let Err(e) = std::fs::copy(&art, dest)
-        {
+        if let Err(e) = crate::files::share(&art, dest) {
             let why = os_error(&e, dest);
             crate::state::die_with(
                 "output",
@@ -468,19 +466,18 @@ impl Cache {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64());
         let kept = (|| {
-            std::fs::copy(produced, &art).map_err(|e| os_error(&e, &art))?;
+            crate::files::copy(produced, &art).map_err(|e| os_error(&e, &art))?;
             // shutil.copy2(): the times come along
             if let Ok(m) = std::fs::metadata(produced)
                 && let Ok(t) = m.modified()
-                && let Ok(f) = std::fs::File::options().write(true).open(&art)
             {
-                let _ = f.set_modified(t);
+                crate::files::dated(Path::new(&art), t);
             }
             let size = std::fs::metadata(&art).map_or(0, |m| m.len());
             let entry = json!({"stage": stage, "ffmpeg": self.ffmpeg, "made_by": crate::VERSION,
                 "created": created, "size": size, "seconds": crate::round_to(seconds, 2),
                 "artifact": name, "result": stage_result(doc)});
-            crate::os::write_text(&side, crate::pretty(&entry)).map_err(|e| os_error(&e, &side))
+            crate::files::whole_text(&side, &crate::pretty(&entry)).map_err(|e| os_error(&e, &side))
         })();
         match kept {
             Ok(()) => self.entries += 1,

@@ -9,10 +9,11 @@ use crate::bounds::{refuse_changed_output, refuse_output_outside, remember};
 use crate::cache::Cache;
 use crate::captions::{Cue, parse_srt, splitext_root, srt_text, strict_cues};
 use crate::emit::emit_none_with;
+use crate::files;
 use crate::heard::{self, Word};
 use crate::lock::Lock;
 use crate::names::{self, Name};
-use crate::os::write_text;
+use crate::os::text_mode;
 use crate::py::shell_quote;
 use crate::runner::{refuse_existing_outputs, sibling_temp};
 use crate::state::{die, die_hint, die_with, note, refuse, st};
@@ -299,7 +300,7 @@ fn put(path: &str, text: &str) {
         let _lock = Lock::take(path);
         refuse_changed_output(path, None);
         let new = sibling_temp(path, "part");
-        let wrote = write_text(&new, text).and_then(|_| std::fs::rename(&new, path));
+        let wrote = files::own(&new, text_mode(text)).and_then(|_| files::put(&new, path));
         let _ = std::fs::remove_file(&new);
         if let Err(e) = wrote {
             let msg = format!("could not write {path}: {e}");

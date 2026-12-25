@@ -1374,42 +1374,17 @@ struct KeyFill<'a> {
 
 /// runner._reserve(d, stem, ext, tag): `.<stem>.ffskill-<tag>-<pid><ext>` created exclusively.
 fn reserve_tagged(path: &str, tag: &str) -> String {
-    let d = crate::runner::dirname(path);
-    let base = crate::runner::basename(path);
-    let ext = crate::runner::ext_of(&base);
-    let stem = base[..base.len() - ext.len()].to_string();
-    let mut n = 1;
-    loop {
-        let name = format!(
-            ".{stem}.ffskill-{tag}-{}{}{ext}",
-            std::process::id(),
-            if n > 1 {
-                format!("-{n}")
-            } else {
-                String::new()
-            }
-        );
-        let p = path_join(&d, &name);
-        let mut o = std::fs::OpenOptions::new();
-        match crate::os::new_file(o.write(true).create_new(true), 0o666, false).open(&p) {
-            Ok(_) => return p,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(_) => {
-                let dir = if d.is_empty() {
-                    ".".to_string()
-                } else {
-                    d.clone()
-                };
-                refuse(
-                    "input",
-                    "output_dir_not_writable",
-                    format!("cannot create a temporary file in {}", repr(&dir)),
-                    None,
-                    json!({"output": path, "directory": dir}),
-                )
-            }
-        }
-    }
+    crate::files::reserve(path, Some(tag)).unwrap_or_else(|_| {
+        let d = crate::runner::dirname(path);
+        let dir = if d.is_empty() { ".".to_string() } else { d };
+        refuse(
+            "input",
+            "output_dir_not_writable",
+            format!("cannot create a temporary file in {}", repr(&dir)),
+            None,
+            json!({"output": path, "directory": dir}),
+        )
+    })
 }
 
 fn sha256_file(path: &str) -> String {
@@ -1518,8 +1493,12 @@ fn key_fill(k: &KeyFill) {
         );
         crate::bounds::refuse_changed_output(output, None);
         crate::bounds::refuse_changed_output(&key, None);
-        let _ = std::fs::rename(f, output);
-        let _ = std::fs::rename(kt, &key);
+        for (from, to) in [(f, output), (kt, key.as_str())] {
+            if let Err(e) = crate::files::put(from, to) {
+                let _ = (std::fs::remove_file(f), std::fs::remove_file(kt));
+                crate::files::not_placed(to, &e);
+            }
+        }
     }
     restore(&fill_tmp, &key_tmp);
     for p in [output, key.as_str()] {
@@ -1884,11 +1863,13 @@ fn png_sequence(
     let mut text = String::new();
     dump_indent1(&manifest, 0, &mut text);
     text.push('\n');
-    let _ = crate::os::write_text(&path_join(&stage, "manifest.json"), text);
+    crate::files::own_text(&path_join(&stage, "manifest.json"), text);
     if Path::new(output).is_dir() {
         let _ = std::fs::remove_dir(output);
     }
-    let _ = std::fs::rename(&stage, output);
+    if let Err(e) = crate::files::put(&stage, output) {
+        crate::files::not_placed(output, &e);
+    }
     restore(&stage);
     st().temp_dirs.retain(|d| d != &stage);
     let failed: Vec<&str> = steps
@@ -2702,7 +2683,7 @@ pub fn main() {
                 }
                 let lock = crate::runner::Lock::take(&output);
                 crate::bounds::refuse_changed_output(&output, Some(&tmp));
-                if let Err(e) = std::fs::rename(&tmp, &output) {
+                if let Err(e) = crate::files::put(&tmp, &output) {
                     let _ = std::fs::remove_file(&tmp);
                     die_with(
                         "output",

@@ -25,7 +25,7 @@ use crate::py::{g, path_join, path_name, path_stem, path_str, repr};
 use crate::pyjson::{os_error, parse_json, read_json, utf8};
 use crate::runner::{
     Lock, abspath, basename, child_args, child_limit, dirname, make_dir_in, realpath,
-    reserve_sibling, run_tool_within,
+    run_tool_within,
 };
 use crate::signals;
 use crate::stage::{py_text, shortened};
@@ -414,23 +414,12 @@ impl Batch {
         {
             return Err(exists());
         }
-        if std::fs::rename(made, out).is_err() {
-            // another filesystem: a copy beside the final path, then a rename
-            let tmp = reserve_sibling(out);
-            let placed = std::fs::File::open(made)
-                .and_then(|mut i| {
-                    let mut o = std::fs::File::create(&tmp)?;
-                    std::io::copy(&mut i, &mut o)
-                })
-                .and_then(|_| std::fs::rename(&tmp, out));
-            if let Err(e) = placed {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(item_error(
-                    "output",
-                    None,
-                    format!("could not deliver {made} to {out}: {}", os_error(&e, made)),
-                ));
-            }
+        if let Err(e) = crate::files::put(made, out) {
+            return Err(item_error(
+                "output",
+                None,
+                format!("could not deliver {made} to {out}: {}", os_error(&e, made)),
+            ));
         }
         let id = owned_identity(out);
         log(format!("  delivered the last written file to {out}"));
@@ -504,7 +493,7 @@ impl Batch {
         }
         proj["output"] = json!(realpath(out));
         let pj = path_join(work, "project.json");
-        if let Err(e) = std::fs::write(&pj, pretty(&proj)) {
+        if let Err(e) = crate::files::whole_bytes(&pj, pretty(&proj).as_bytes()) {
             return Err(Fail::Storage(os_error(&e, &pj)));
         }
         Ok(pj)
@@ -830,11 +819,9 @@ impl Batch {
         };
         entry["output_checked"] = json!(true);
         cache.insert(key.into(), entry);
-        let tmp = format!("{}.tmp{}", self.cache_path, std::process::id());
-        let wrote = std::fs::write(&tmp, pretty(&Value::Object(cache.clone())))
-            .and_then(|_| std::fs::rename(&tmp, &self.cache_path));
-        if let Err(e) = wrote {
-            let why = os_error(&e, &tmp);
+        let text = pretty(&Value::Object(cache.clone()));
+        if let Err(e) = crate::files::whole_bytes(&self.cache_path, text.as_bytes()) {
+            let why = os_error(&e, &self.cache_path);
             die_with(
                 "output",
                 format!("the record of what is done cannot be kept: {why}"),

@@ -282,7 +282,7 @@ mod tests {
     fn only_this_page_on_this_machine_is_answered() {
         let s: &'static Server = Box::leak(Box::new(Server::open(0).unwrap()));
         let file = std::env::temp_dir().join(format!("ffs-server-{}.bin", std::process::id()));
-        std::fs::write(&file, b"0123456789").unwrap();
+        ffskill::files::own(&file.to_string_lossy(), b"0123456789").unwrap();
         let path = file.to_string_lossy().to_string();
         std::thread::spawn(move || {
             s.run(|a| match a.path.as_str() {

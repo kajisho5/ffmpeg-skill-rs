@@ -1564,7 +1564,7 @@ pub fn join_from_source(
     }
     let listfile = os_path_join(tmp, "chunks.txt");
     let body: String = chunks.iter().map(|p| concat_list_line(p) + "\n").collect();
-    let _ = crate::os::write_text(&listfile, body);
+    crate::files::own_text(&listfile, body);
     let audio: Vec<String> = if !truthy(&meta["audio"]) {
         vec![]
     } else if has_v {

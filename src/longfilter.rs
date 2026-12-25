@@ -3,7 +3,7 @@
 //! characters, and a graph grows with the items it is built from (scenes, cues, clips). The
 //! command a run records and prints keeps the graph inline.
 
-use crate::os::{LONG_FILTER_CHARS, mkstemp, write_text};
+use crate::os::{LONG_FILTER_CHARS, mkstemp};
 
 /// The files a command's graphs were moved to, removed when it has ended.
 #[derive(Default)]
@@ -49,7 +49,7 @@ pub fn in_files(cmd: &[String]) -> (Vec<String>, Files) {
             && let Ok(path) = mkstemp("ffmpeg-skill-graph-", ".txt")
         {
             files.0.push(path.clone());
-            if write_text(&path, &cmd[i + 1]).is_ok() {
+            if crate::files::own(&path, crate::os::text_mode(&cmd[i + 1])).is_ok() {
                 (out[i], out[i + 1]) = (option, path);
             }
         }

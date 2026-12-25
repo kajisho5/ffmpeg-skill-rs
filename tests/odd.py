@@ -3,11 +3,12 @@
 
     python3 tests/odd.py --program target/release/ffmpeg-skill [--count 2000] [--seed 1] [--tool overlay] [--jobs 3]
 
-First every option of every tool by itself, with the values its help names: these run to their end. Then each call
-takes one tool, or edit, and one to four of its options with values of the right kind, of the wrong kind and
-at the edges. It may be refused, with a reason. It may not end in an internal error, hang, say that it wrote a file that
-is not there, leave a file of its own behind, or answer --json with something that is no JSON. A call that does is printed and can be run again:
-the folder with the files is kept with --keep."""
+First every option of every tool by itself, with the values its help names: these run to their end. Then every tool is
+killed on its way, and may leave nothing half done under a name somebody asked for. Then each call takes one tool, or
+edit, and one to four of its options with values of the right kind, of the wrong kind and at the edges. It may be
+refused, with a reason. It may not end in an internal error, hang, say that it wrote a file that is not there, leave a
+file of its own behind, or answer --json with something that is no JSON. A call that does is printed and can be run
+again: the folder with the files is kept with --keep."""
 import argparse
 import json
 import os
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -150,6 +152,31 @@ def wrong(program, words, base, at, env):
         shutil.rmtree(at, ignore_errors=True)
 
 
+def killed(program, tool, base, at, env):
+    """The tool's plain call, killed at five moments: what is there under its name afterwards is whole, or is not there."""
+    words = [program, tool, *BASE.get(tool, "a.mp4 -o O.mp4").split()]
+
+    def start(where):
+        shutil.copytree(base, where)
+        return subprocess.Popen(words, cwd=where, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    made = lambda where: {f.name: f for f in where.rglob("*") if f.is_file() and "ffskill" not in str(f.relative_to(where)) and not (base / f.relative_to(where)).exists()}  # noqa: E731
+    begun = time.monotonic()
+    if start(at / "whole").wait(120):
+        return None  # refused as it stands: nothing to stop
+    took = time.monotonic() - begun
+    whole = {n: f.stat().st_size for n, f in made(at / "whole").items()}
+    for i, part in enumerate((0.3, 0.5, 0.7, 0.85, 0.95)):
+        p = start(at / str(i))
+        time.sleep(took * part)
+        p.kill()
+        p.wait()
+        time.sleep(0.2)  # its ffmpeg goes as well
+        for n, f in made(at / str(i)).items():
+            if n in whole and f.stat().st_size < 0.9 * whole[n]:  # encoded twice, a file may differ by a little
+                return f"killed at {part:.0%}: {n} is there with {f.stat().st_size} of {whole[n]} bytes"
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--program", default=str(ROOT / "target" / "release" / "ffmpeg-skill"))
@@ -172,6 +199,14 @@ def main() -> int:
     calls = [] if a.odd_only else list(one_by_one(all_, names))
     calls += [call(rnd, all_, names[i % len(names)]) for i in range(a.count)]
     seen, bad = {}, 0
+    if os.name == "posix" and not a.odd_only:
+        with ThreadPoolExecutor(a.jobs) as pool:
+            for tool, why in zip(names, pool.map(lambda t: killed(program, t, base, work / f"kill_{t}", env), names)):
+                if why:
+                    bad += 1
+                    print(f"WRONG {tool}: {why}", flush=True)
+        print(f"{len(names)} tools were killed at five moments each", flush=True)
+    bad_calls = -bad
     with ThreadPoolExecutor(a.jobs) as pool:
         for words, why in zip(calls, pool.map(lambda n: wrong(program, n[1], base, work / str(n[0]), env), enumerate(calls))):
             if why:
@@ -181,7 +216,8 @@ def main() -> int:
                 if seen[kind] <= 2:
                     print(f"WRONG {json.dumps(words, ensure_ascii=False)[:600]}\n      {why[:400]}", flush=True)
     shutil.rmtree(work, ignore_errors=True)
-    print(f"{len(calls) - bad} of {len(calls)} calls end as they may")
+    bad_calls += bad
+    print(f"{len(calls) - bad_calls} of {len(calls)} calls end as they may")
     return bool(bad)
 
 

@@ -97,7 +97,7 @@ impl Pictures {
             .and_then(|p| {
                 let dry = st().dry_run;
                 let file = crate::os::path_join(&crate::runner::text_tmpdir(!dry), &name);
-                (dry || std::fs::write(&file, p.encode_png().ok()?).is_ok()).then_some(file)
+                (dry || crate::files::own(&file, p.encode_png().ok()?).is_ok()).then_some(file)
             });
         self.drawn.push((name, file.clone()));
         file
@@ -309,7 +309,7 @@ fn drawn(text: &str, side: usize, style: &str, fonts_dir: Option<&str>) -> Optio
     let exe = crate::runner::which("ffmpeg")?;
     let dir = make_temp_dir("ffmpeg-skill-emoji-");
     let srt = crate::os::path_join(&dir, "e.srt");
-    let written = std::fs::write(&srt, format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n"));
+    let written = crate::files::own(&srt, format!("1\n00:00:00,000 --> 00:00:01,000\n{text}\n"));
     let mut filter = format!("subtitles={}{style}", escape_filter_path(&srt));
     if let Some(d) = fonts_dir.filter(|d| !d.is_empty()) {
         filter += &format!(":fontsdir={}", escape_filter_path(d));

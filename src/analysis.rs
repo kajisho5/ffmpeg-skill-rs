@@ -637,19 +637,18 @@ pub fn write_sidecar(path: &str, text: &str) {
     {
         let _lock = Lock::take(path);
         refuse_changed_output(path, None);
-        let wrote = if Path::new(path).exists() {
-            crate::os::write_text(path, text)
-        } else {
-            let tmp = sibling_temp(path, "side");
-            let done = crate::os::write_text(&tmp, text).and_then(|_| {
-                std::fs::hard_link(&tmp, path).or_else(|_| {
-                    refuse_changed_output(path, Some(&tmp));
-                    std::fs::rename(&tmp, path)
-                })
-            });
-            let _ = std::fs::remove_file(&tmp);
-            done
-        };
+        let tmp = sibling_temp(path, "side");
+        let there = Path::new(path).exists();
+        let wrote = crate::files::own(&tmp, crate::os::text_mode(text)).and_then(|_| {
+            if there {
+                return crate::files::renew(&tmp, path);
+            }
+            crate::files::put_new(&tmp, path).or_else(|_| {
+                refuse_changed_output(path, Some(&tmp));
+                crate::files::put(&tmp, path)
+            })
+        });
+        let _ = std::fs::remove_file(&tmp);
         if let Err(e) = wrote {
             crate::state::die_with(
                 "output",

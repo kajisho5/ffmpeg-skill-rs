@@ -231,6 +231,13 @@ fn capture_child(
     if signals::pending() != 0 && !signals::reports() {
         interrupted(&[]);
     }
+    debug_assert!(
+        !is_ffmpeg(cmd)
+            || cmd
+                .last()
+                .is_none_or(|o| !one_file(o) || crate::files::is_own(o)),
+        "ffmpeg writes a file under the name somebody asked for, not through run_ffmpeg: {cmd:?}"
+    );
     let shown = cmd;
     let (cmd, _graphs) = if is_ffmpeg(cmd) {
         crate::longfilter::in_files(cmd)
@@ -2342,32 +2349,11 @@ fn sweep_siblings(d: &str, stem: &str, ext: &str) {
 }
 
 pub fn reserve_sibling(output: &str) -> String {
-    let (d, base) = (dirname(output), basename(output));
+    let base = basename(output);
     let ext = ext_of(&base);
-    let stem = &base[..base.len() - ext.len()];
-    let pid = std::process::id();
-    sweep_siblings(&d, stem, &ext);
-    let mut n = 1;
-    loop {
-        let name = format!(
-            ".{stem}.ffskill-{pid}{}{ext}",
-            if n > 1 {
-                format!("-{n}")
-            } else {
-                String::new()
-            }
-        );
-        let path = path_join(&d, &name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => return path,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(_) => return path,
-        }
-    }
+    sweep_siblings(&dirname(output), &base[..base.len() - ext.len()], &ext);
+    // where no file can be made, ffmpeg says why of the name it was given
+    crate::files::reserve(output, None).unwrap_or_else(|(path, _)| path)
 }
 
 fn record_media_write(cmd: &[String], output: &str) {
@@ -2610,7 +2596,7 @@ fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
             let _ = std::fs::remove_file(&tmp);
         } else if proc.code == 0 {
             refuse_changed_output(&output, Some(&tmp));
-            if let Err(e) = std::fs::rename(&tmp, &output) {
+            if let Err(e) = crate::files::put(&tmp, &output) {
                 cleanup_partial_output(&exec_cmd);
                 die_with(
                     "output",
@@ -2639,14 +2625,12 @@ pub fn place_output_move(src: &str, dst: &str) {
     let _lock = Lock::take(dst);
     refuse_changed_output(dst, None);
     let copied = st().stream_copy_outputs.contains(&realpath(src));
-    // shutil.move(): a rename, or a copy and a delete across filesystems
-    let moved = std::fs::rename(src, dst).is_ok()
-        || (std::fs::copy(src, dst).is_ok() && std::fs::remove_file(src).is_ok());
-    if moved {
-        remember_output(&cmd);
-        if copied {
-            st().stream_copy_outputs.insert(realpath(dst));
-        }
+    if let Err(e) = crate::files::put(src, dst) {
+        crate::files::not_placed(dst, &e);
+    }
+    remember_output(&cmd);
+    if copied {
+        st().stream_copy_outputs.insert(realpath(dst));
     }
 }
 
@@ -2659,15 +2643,7 @@ pub fn place_output(src: &str, dst: &str) {
     let _lock = Lock::take(dst);
     refuse_changed_output(dst, None);
     let copied = st().stream_copy_outputs.contains(&realpath(src));
-    let tmp = reserve_sibling(dst);
-    // the bytes, not the mode: the sibling was made as a new file of this run
-    let placed = std::fs::File::open(src)
-        .and_then(|mut i| {
-            std::fs::File::create(&tmp).and_then(|mut o| std::io::copy(&mut i, &mut o))
-        })
-        .and_then(|_| std::fs::rename(&tmp, dst));
-    if let Err(e) = placed {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = crate::files::copy(src, dst) {
         die_with(
             "output",
             format!(
@@ -3068,7 +3044,7 @@ pub fn flush_pending_files(cmd: &[String]) {
         if !joined.contains(&basename(&path)) || Path::new(&path).exists() {
             continue;
         }
-        let _ = os::write_private(&path, &body);
+        os::write_private(&path, &body).unwrap_or_else(|e| no_room(&e));
     }
 }
 
@@ -3176,7 +3152,7 @@ pub fn make_folder(path: &str) {
 
 /// A file the run makes for itself, in its own temporary folder.
 pub fn write_own(path: &str, text: &str) {
-    crate::os::write_text(path, text).unwrap_or_else(|e| no_room(&e));
+    crate::files::own_text(path, text);
 }
 
 /// tempfile.mkdtemp(prefix=...) under the temp root: a private directory the run removes when it

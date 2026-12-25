@@ -290,9 +290,9 @@ impl Run {
         {
             self.own_files.insert(real, id);
             let doc = json!({"files": self.own_files});
-            let _ = crate::os::write_text(
+            let _ = crate::files::whole_text(
                 self.own_manifest.as_ref().unwrap(),
-                crate::indented(&doc, 1),
+                &crate::indented(&doc, 1),
             );
         }
     }

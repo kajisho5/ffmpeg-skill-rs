@@ -207,7 +207,7 @@ pub fn write(f: &Facts, output: &str, conditions: &[Condition], name: &str) {
         data["planner"] = json!(packed(PLANNER));
         data["font"] = json!(packed(senses::letters::OWN_FACE));
     }
-    if let Err(e) = std::fs::write(name, html(&data, &film)) {
+    if let Err(e) = ffskill::files::whole_bytes(name, html(&data, &film).as_bytes()) {
         die(format!("could not write {name}: {e}"));
     }
 }
@@ -393,7 +393,7 @@ impl Session {
         let output = self.next_output(&e);
         let start = || -> Result<std::process::Child, String> {
             let file = format!("{}/edit.json", self.work);
-            std::fs::write(&file, e.to_json().to_string()).map_err(|e| e.to_string())?;
+            ffskill::files::own(&file, e.to_json().to_string()).map_err(|e| e.to_string())?;
             let me = std::env::current_exe().map_err(|e| e.to_string())?;
             let mut c = Command::new(me);
             c.args([
@@ -624,7 +624,7 @@ impl Session {
             ffskill::captions::splitext_root(&self.src.path)
         );
         let text = serde_json::to_string_pretty(&e.to_json()).map_err(|e| e.to_string())?;
-        std::fs::write(&name, text + "\n").map_err(|e| e.to_string())?;
+        ffskill::files::whole_bytes(&name, (text + "\n").as_bytes()).map_err(|e| e.to_string())?;
         Ok(json!({"saved": name}))
     }
 

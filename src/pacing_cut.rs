@@ -429,7 +429,7 @@ fn carry_out(cmd: Vec<String>, measuring: bool) {
 /// The lossless master: the frames that stay, each on its own time, and their samples.
 fn render(path: &str, dest: &str, plan: &Plan, p: &Profile, tmp: &str, measuring: bool) {
     let raw = path_join(tmp, "audio.raw");
-    let mut file = std::fs::File::create(&raw).unwrap_or_else(|e| crate::runner::no_room(&e));
+    let mut file = crate::files::own_file(&raw).unwrap_or_else(|e| crate::runner::no_room(&e));
     kept_sound(plan, p, |bytes| {
         file.write_all(bytes)
             .unwrap_or_else(|e| crate::runner::no_room(&e));

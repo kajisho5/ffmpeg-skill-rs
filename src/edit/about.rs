@@ -164,7 +164,7 @@ pub fn options(w: &Wish, work: &Work, dir: &str) -> Option<(Option<String>, Vec<
         return Some((None, more));
     }
     let file = format!("{dir}/about.txt");
-    if let Err(e) = std::fs::write(&file, text) {
+    if let Err(e) = ffskill::files::own(&file, text) {
         die(format!(
             "could not write what the file says about itself: {e}"
         ));

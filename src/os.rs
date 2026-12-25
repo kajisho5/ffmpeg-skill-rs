@@ -7,6 +7,9 @@
 //! Everything here is std: the few calls it lacks (access(), a file's id and its 8.3 name on
 //! Windows) are declared where they are used.
 
+// opens and names files with the system's own means: a lock, a log, the program itself put in place
+#![allow(clippy::disallowed_methods)]
+
 mod font;
 mod path;
 
@@ -247,11 +250,6 @@ pub fn text_mode(text: &str) -> String {
     } else {
         text.to_string()
     }
-}
-
-/// Path(path).write_text(text), or an `open(path, "w")` written once.
-pub fn write_text(path: &str, text: impl AsRef<str>) -> std::io::Result<()> {
-    std::fs::write(path, text_mode(text.as_ref()))
 }
 
 /// A line put to the end of a file of the user's own, made where it is missing, for nobody else to read.
@@ -590,12 +588,12 @@ mod tests {
     fn a_file_is_itself_under_any_name() {
         let dir = mkdtemp(&temp_root(), "ffskill_same_").unwrap();
         let (a, b) = (path_join(&dir, "a.txt"), path_join(&dir, "b.txt"));
-        write_text(&a, "x\n").unwrap();
+        std::fs::write(&a, "x\n").unwrap();
         assert!(!same_file(&a, &b));
         std::fs::hard_link(&a, &b).unwrap();
         assert!(same_file(&a, &b) && same_file(&path_join(&dir, "./a.txt"), &a));
         let c = path_join(&dir, "c.txt");
-        write_text(&c, "x\n").unwrap();
+        std::fs::write(&c, "x\n").unwrap();
         assert!(!same_file(&a, &c) && writable(&dir) && readable(&a));
         // a lock held open, and then let go
         let lock = path_join(&dir, "lock");

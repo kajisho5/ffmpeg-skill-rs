@@ -24,10 +24,8 @@ fn r3(x: f64) -> f64 {
 
 /// A text file staged beside its path and swapped in.
 pub fn write_staged(path: &str, text: &str) {
-    let full = crate::runner::abspath(path);
-    let dir = crate::runner::dirname(&full);
-    let tmp = crate::os::path_join(&dir, &format!(".tm{}.tmp", crate::os::temp_name()));
-    if let Err(e) = crate::os::write_text(&tmp, text) {
+    let tmp = crate::runner::sibling_temp(path, "text");
+    if let Err(e) = crate::files::own(&tmp, crate::os::text_mode(text)) {
         let _ = std::fs::remove_file(&tmp);
         die_with(
             "output",
@@ -38,7 +36,7 @@ pub fn write_staged(path: &str, text: &str) {
     // under the map's lock, and only while it is the file the output check decided about
     let _lock = crate::runner::Lock::take(path);
     crate::bounds::refuse_changed_output(path, Some(&tmp));
-    if let Err(e) = std::fs::rename(&tmp, path) {
+    if let Err(e) = crate::files::put(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         die_with(
             "output",

@@ -1451,7 +1451,7 @@ pub fn main() {
             let cmd_file = crate::os::mkstemp("ffskill_croppath_", ".cmd")
                 .unwrap_or_else(|e| crate::runner::no_room(&e));
             st().temp_files.push(cmd_file.clone());
-            let _ = crate::os::write_text(&cmd_file, crop_path_commands(&cp.points, &interp));
+            crate::files::own_text(&cmd_file, crop_path_commands(&cp.points, &interp));
             vf.push(format!("sendcmd=f={}", escape_filter_path(&cmd_file)));
             vf.push(format!("crop={ww}:{wh}:{}:{}", first.1, first.2));
             if (ww, wh) != (out_w, out_h) {

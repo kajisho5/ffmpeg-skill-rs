@@ -114,7 +114,7 @@ struct Reel(Film<std::io::BufWriter<std::fs::File>>, String);
 
 impl Reel {
     fn new(out: &str, size: (u32, u32), rate: (u32, u32)) -> Reel {
-        let film = std::fs::File::create(out)
+        let film = ffskill::files::own_file(out)
             .and_then(|f| Film::new(std::io::BufWriter::new(f), size.0, size.1, rate));
         let film = film.unwrap_or_else(|e| die(format!("could not write the letters' film: {e}")));
         Reel(film, out.into())

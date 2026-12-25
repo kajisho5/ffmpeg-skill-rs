@@ -377,7 +377,7 @@ impl Stands {
             }
             out.seconds += number(&s.doc["format"]["duration"]).unwrap_or(0.0);
             let to = format!("{dir}/double{i}.mov");
-            let file = std::fs::File::create(&to).map_err(|e| format!("{to}: {e}"))?;
+            let file = ffskill::files::own_file(&to).map_err(|e| format!("{to}: {e}"))?;
             write(&mut std::io::BufWriter::new(file), &tracks).map_err(|e| format!("{to}: {e}"))?;
             (stand.file, stand.itself) = (to, false);
             if maps < MOST_MAPS
@@ -395,7 +395,7 @@ impl Stands {
                     }
                 }
                 let to = format!("{dir}/place{i}.mov");
-                let file = std::fs::File::create(&to).map_err(|e| format!("{to}: {e}"))?;
+                let file = ffskill::files::own_file(&to).map_err(|e| format!("{to}: {e}"))?;
                 write(&mut std::io::BufWriter::new(file), &tracks)
                     .map_err(|e| format!("{to}: {e}"))?;
                 stand.places = Some((to, maps));

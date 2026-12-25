@@ -68,7 +68,7 @@ pub fn for_the_ear(src: &Source, within: Option<(f64, f64)>) -> Vec<f32> {
 /// Write a sound as a WAV file of 32-bit floats. `mono`: of one channel, both being the same.
 pub fn wav(sound: &[[f32; 2]], path: &str, mono: bool) {
     let write = || -> std::io::Result<()> {
-        let mut out = BufWriter::new(std::fs::File::create(path)?);
+        let mut out = BufWriter::new(ffskill::files::own_file(path)?);
         let channels = if mono { 1u8 } else { 2 };
         let each = channels * 4;
         let bytes = (sound.len() * each as usize).min(u32::MAX as usize - 44) as u32;

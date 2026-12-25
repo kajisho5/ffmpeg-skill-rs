@@ -327,7 +327,7 @@ pub fn build(
                     names.file(&file).replace('\'', r"'\''")
                 );
             }
-            std::fs::write(&own, text).map_err(|e| format!("{own}: {e}"))?;
+            ffskill::files::own(&own, text).map_err(|e| format!("{own}: {e}"))?;
             words.extend(["-f", "concat", "-safe", "0"].map(String::from));
             own
         } else if itself && f.get("f") == Some("lavfi") {

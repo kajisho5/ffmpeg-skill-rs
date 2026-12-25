@@ -151,7 +151,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let at = |n: &str| d.join(n).to_string_lossy().into_owned();
         for n in ["a.mp4", "s.mp3", "x@y.mp4"] {
-            std::fs::write(at(n), n).unwrap();
+            ffskill::files::own(&at(n), n).unwrap();
         }
         let words = [
             format!("{}@1-2", at("a.mp4")),
@@ -164,7 +164,7 @@ mod tests {
         assert_eq!(named(&words), [at("a.mp4"), at("s.mp3"), at("x@y.mp4")]);
         let files = json!([[at("a.mp4"), cache::identity(&at("a.mp4"))]]);
         assert!(as_it_was(&json!({"files": files})));
-        std::fs::write(at("a.mp4"), "another film").unwrap();
+        ffskill::files::own(&at("a.mp4"), "another film").unwrap();
         assert!(!as_it_was(&json!({"files": files})));
         assert!(!as_it_was(&json!({"files": []})));
         let _ = std::fs::remove_dir_all(d);

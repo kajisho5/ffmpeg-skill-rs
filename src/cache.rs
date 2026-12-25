@@ -149,9 +149,7 @@ impl Cache {
         let text = std::fs::read(&file).ok()?;
         let answer = serde_json::from_slice(&text).ok()?;
         // asked for again: it stays another while
-        if let Ok(f) = std::fs::File::options().append(true).open(&file) {
-            let _ = f.set_modified(SystemTime::now());
-        }
+        crate::files::dated(&file, SystemTime::now());
         Some(answer)
     }
 
@@ -218,7 +216,7 @@ impl Cache {
         }
         let part = file.with_extension(format!("{}.part", std::process::id()));
         if write_private(&part.to_string_lossy(), &answer.to_string()).is_ok() {
-            let _ = std::fs::rename(&part, &file);
+            let _ = crate::files::put(&part.to_string_lossy(), &file.to_string_lossy());
         }
         let _ = std::fs::remove_file(&part);
         forget(folder);
@@ -288,9 +286,7 @@ impl Shelf {
         let there = || Path::new(name).is_file();
         let took = |name: &str| {
             // asked for again: it stays another while
-            if let Ok(f) = std::fs::File::options().append(true).open(name) {
-                let _ = f.set_modified(SystemTime::now());
-            }
+            crate::files::dated(Path::new(name), SystemTime::now());
             true
         };
         if there() {
@@ -302,7 +298,7 @@ impl Shelf {
         }
         let stem = name.trim_end_matches(".mp4");
         let part = format!("{stem}.{}.part", std::process::id());
-        let made = make(&part) && std::fs::rename(&part, name).is_ok();
+        let made = make(&part) && crate::files::put(&part, name).is_ok();
         if !made {
             let _ = std::fs::remove_file(&part);
         }

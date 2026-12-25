@@ -93,8 +93,11 @@ four cores whoever asks, and is done once.
   Anything else, two titles for one, is asked about. The tools take the last one, as 4.x did, and now say so.
 - `join --sample-rate` was not heeded, and nothing said about it, when the clips had a picture. It is now.
 - A time over a thousand hours and a sample rate that nothing plays (under 1000 Hz) are refused. 4.x worked on them for days.
-- `tests/odd.py` throws options together that nobody would write, thousands of times, and looks for a call that ends in a
-  defect, hangs, or says that it wrote what is not there.
+- `tests/odd.py` tries every option of every tool by itself, kills every tool at five moments, and throws options
+  together that nobody would write, thousands of times. It looks for a call that ends in a defect, hangs, says that it
+  wrote what is not there, or leaves something half done.
+- Every file goes through one door, `src/files.rs`: written whole under a hidden name, then named. The rest of the
+  program cannot write, copy or rename a file any other way: `cargo clippy` refuses it (`clippy.toml`).
 
 ## A command that is proven before it is run
 

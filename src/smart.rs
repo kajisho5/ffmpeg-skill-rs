@@ -614,7 +614,7 @@ pub fn cut(j: &Job) -> Result<Map<String, Value>, Fallback> {
             text.push_str(&format!("duration {long:.9}\n"));
         }
     }
-    if let Err(e) = std::fs::write(&list, text) {
+    if let Err(e) = crate::files::own(&list, text) {
         return give_up(
             format!("the list of the parts could not be written: {e}"),
             "encode",

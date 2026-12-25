@@ -203,7 +203,7 @@ fn find(all: &[Held], script: &Script) -> Option<Vec<Vec<Option<Gap>>>> {
     let dir = make_temp_dir("ffmpeg-skill-emoji-");
     let ass = crate::os::path_join(&dir, "gaps.ass");
     let draw = || -> Option<()> {
-        std::fs::write(&ass, format!("\u{feff}{}\n", lines.join("\n"))).ok()?;
+        crate::files::own(&ass, format!("\u{feff}{}\n", lines.join("\n"))).ok()?;
         let mut filter = format!("ass=filename={}", escape_filter_path(&ass));
         if script.shaping {
             filter += ":shaping=complex";

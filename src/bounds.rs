@@ -182,9 +182,9 @@ pub fn owned_replaceable(path: &str) -> bool {
 
 fn write_report(dir: &str, r: &Report) {
     let doc = json!({"targets": r.targets, "committed": r.committed});
-    let _ = std::fs::write(
-        path_join(dir, &format!("{}.json", std::process::id())),
-        crate::compact(&doc),
+    let _ = crate::files::whole_text(
+        &path_join(dir, &format!("{}.json", std::process::id())),
+        &crate::compact(&doc),
     );
 }
 
