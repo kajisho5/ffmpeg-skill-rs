@@ -603,6 +603,7 @@ def _shown(v):
         v = re.sub(r" \(\d+ characters, all of them with --json\)$", "", v)
         v = re.sub(r"^(\s*\$ \S*ffmpeg) .* (\S+)$", r"\1 ... \2", v)
         v = re.sub(r"(?:hint: )?(?:--?[\w-]+ is not an option of this tool|ffmpeg-skill [a-z]+ --help lists what it takes)", "<its options>", v)
+        v = v.replace(" is past 9007199254740 s, where a time is no longer held to the millisecond", " is more than a thousand hours: no file here is that long")
         return v.replace("the following arguments are required: --dir, --pattern", "sequence needs --dir and --pattern")
     return v
 

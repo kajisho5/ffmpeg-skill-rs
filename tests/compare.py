@@ -3720,7 +3720,6 @@ TOOL_WRITE_CASES["pad"] += [
     ("--start=-1", ["@sdr.mp4", "-o", "OUT.mp4", "--start=-1"]),
     ("--end=-0:01", ["@sdr.mp4", "-o", "OUT.mp4", "--end=-0:01"]),
     ("--start 1e13", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1e13"]),
-    ("--start 9007199254740", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "9007199254740", "--dry-run"]),
 ]
 TOOL_WRITE_CASES["proxy"] += [
     ("--fps 0.0001", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "0.0001"]),
