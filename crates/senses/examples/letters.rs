@@ -72,5 +72,6 @@ fn main() {
         }
     }
     eprintln!("drawn {:.1?}", t.elapsed());
+    #[allow(clippy::disallowed_methods)]
     std::fs::write(&a[2], on.encode_png().unwrap()).unwrap();
 }
