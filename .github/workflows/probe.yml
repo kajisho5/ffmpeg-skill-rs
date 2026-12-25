@@ -1,0 +1,35 @@
+name: steady
+# Does the same command write the same file every time on this runner? A branch of its own, thrown away afterwards.
+on:
+  push:
+    branches: [claude/steady-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kajisho5/ffmpeg-skill
+          ref: c93344ee12df906f38285eb4fd5c45aa6fd9c0c6
+          path: reference
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/ffmpeg
+      - run: |
+          ffmpeg -version | head -1; lscpu | grep "Model name"; mkdir w; cd w
+          ffmpeg -v error -y -f lavfi -i testsrc2=s=160x120:r=30:d=8 -f lavfi -i "aevalsrc='0.4*sin(2*PI*440*t)*lt(mod(t,2),1.3)':s=44100:d=8" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac p.mp4
+          tool() { python3 ../reference/scripts/silence.py p.mp4 --threshold -50 -o "o$1.mp4" --overwrite > /dev/null 2>&1; ffmpeg -v error -i "o$1.mp4" -map 0:v -c copy -f md5 -; rm "o$1.mp4"; }
+          plain() { ffmpeg -v error -i p.mp4 -an -c:v libx264 -preset veryfast -crf 18 -f md5 -; }
+          frames() { ffmpeg -v error -i p.mp4 -an -vf "select='not(between(t,1.3,2))',setpts=N/30/TB" -f md5 -; }
+          cut() { ffmpeg -v error -i p.mp4 -an -vf "select='not(between(t,1.3,2))',setpts=N/30/TB" -c:v libx264 -preset medium -crf 18 -f md5 -; }
+          export -f tool plain frames cut
+          for what in tool plain cut frames; do echo "== $what: how many of 300 wrote which file"; seq 300 | xargs -P 4 -I{} bash -c "$what {}" | sort | uniq -c | sort -rn | head -8; done
