@@ -31,6 +31,7 @@ fn main() {
         voice,
         from: 0.0,
     };
+    #[allow(clippy::disallowed_methods)]
     let mut out = std::io::BufWriter::new(std::fs::File::create(&a[4]).unwrap());
     write(
         &mut out,

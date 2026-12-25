@@ -53,6 +53,8 @@ impl Strip {
             return Ok(false);
         }
         let mut all = std::fs::File::open(&self.path)?;
+        // into the run's own folder: whoever asks for it names the finished film
+        #[allow(clippy::disallowed_methods)]
         let to = io::BufWriter::new(std::fs::File::create(out)?);
         let mut film = Film::new(to, self.width, self.height, self.rate)?;
         for (p, frames) in wanted {
@@ -265,6 +267,7 @@ mod tests {
         let at = std::env::temp_dir().join(format!("ffskill-strip-{}", std::process::id()));
         std::fs::create_dir_all(&at).unwrap();
         let name = |n: &str| at.join(n).to_string_lossy().to_string();
+        #[allow(clippy::disallowed_methods)]
         let file = std::fs::File::create(name("all.mov")).unwrap();
         let mut f = Film::new(file, 16, 8, (30, 1)).unwrap();
         let mut p = Pixmap::new(16, 8).unwrap();

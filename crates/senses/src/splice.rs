@@ -226,6 +226,8 @@ pub fn splice(parts: &[String], to: &str) -> io::Result<u64> {
             return Err(bad("the films are not made alike"));
         }
     }
+    // into the run's own folder: whoever asks for it names the finished film
+    #[allow(clippy::disallowed_methods)]
     let mut out = io::BufWriter::new(File::create(to)?);
     out.write_all(&atom(b"ftyp", b"isom\0\0\x02\0isomiso2avc1mp41"))?;
     let start = out.stream_position()?;

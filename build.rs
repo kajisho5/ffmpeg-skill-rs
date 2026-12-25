@@ -4,6 +4,8 @@
 //!
 //! `FFMPEG_SKILL_IN_PAGE`: a planner built before, taken as it is; "none" for none; "needed": without one there
 //! is no program. What is released is built so.
+// it writes into the folder cargo gives it, before there is a program
+#![allow(clippy::disallowed_methods)]
 
 use std::path::PathBuf;
 use std::process::Command;
