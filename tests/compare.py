@@ -3983,24 +3983,22 @@ AUDIO_CASES.append(("path: a graph too long for a Windows command", ["@tone.wav"
 JOIN_CASES.append(("path: an absolute --list, copied", ["COPY:sdr.mp4", "WRITE:l.txt=sdr.mp4\nsdr.mp4\n", "--list", "ABS:l.txt", "--copy", "-o", "OUT.mp4"]))
 SEQUENCE_CASES.append(("path: an absolute --dir", ["COPY:frames", "--dir", "ABS:frames", "--pattern", "F_*.png", "-o", "OUT.mp4"]))
 
-# Tools whose output is not always reproducible from run to run on the CI runner's FFmpeg 8, where
-# FFmpeg 6.1 repeats itself: vidstab gave two different pictures for the same command with one
-# OpenMP thread, and audio's --duck (sidechaincompress fed by a second input) gave different AAC
-# packets once, with the same command and document. A difference there is checked against a
-# second run of each side before it counts. On Windows (FFmpeg 9.1) x264 itself does: the same
-# command wrote other H.264 bytes in 3 of about 500 cases, so there every tool gets the second run.
-# On Linux it does so for letters of a CJK font: three runs of one command of 4.x, three files,
-# although the frames that reach the encoder are the same each time.
-REFERENCE_MAY_VARY = set(WRITE_TOOLS) if os.name == "nt" else {"stabilize", "audio", "caption", "overlay", "graphics"}
+# The same command does not always write the same file. x264 does not: on GitHub's Linux runners (FFmpeg 8.0.1) one plain
+# encode of one clip, 300 times over and four at a time, wrote other H.264 bytes 23 to 42 times on five machines, a cut of
+# 4.x 5 to 14 times, and the frames that reach the encoder were the same in all 300 (2026-12-25). FFmpeg 9.1 on Windows
+# does it too. vidstab gave two pictures with one OpenMP thread, and audio's --duck other AAC packets. So a difference in
+# any tool that writes a file is checked against a second run of each side before it counts, and how often is said.
+REFERENCE_MAY_VARY = set(WRITE_TOOLS)
+SECOND_RUNS = []
 
 
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     if tool == "render":  # projects, not one input: its own fixtures, cases and runner
         import compare_render
-        return compare_render.compare(py_tool, rs_tool, work, py_twice, only, EVERY, "render" in REFERENCE_MAY_VARY)
+        return compare_render.compare(py_tool, rs_tool, work, py_twice, only, EVERY, may_vary=True, second=SECOND_RUNS)
     if tool == "batch":  # folders of clips, likewise
         import compare_batch
-        return compare_batch.compare(py_tool, rs_tool, work, py_twice, only)
+        return compare_batch.compare(py_tool, rs_tool, work, py_twice, only, may_vary=True, second=SECOND_RUNS)
     if tool == "background":
         cases = BACKGROUND_CASES
     elif tool == "insert":
@@ -4073,11 +4071,13 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
                 of_rs.append(run("rs", sides[1][1], f"{tool}_{i:02d}_rs{n + 3}"))
             if any(a == b for a in of_py for b in of_rs):
                 same, label = True, "same (on a second run)"
+                SECOND_RUNS.append(f"{tool} {name}")
             elif py2 != results["py"] or rs2 != results["rs"]:
                 for side, base in sides:
                     results[side] = run(side, base, f"{tool}_{i:02d}_{side}_nd", ["NONDET"])
                 same = results["py"] == results["rs"]
                 label = "same (output varies)" if same else "DIFF"
+                SECOND_RUNS.append(f"{tool} {name}")
             else:
                 results["rs"] = rs2
         failures += not same
@@ -5001,6 +5001,8 @@ def main() -> int:
     for line, call in changes.OF_PYTHON.items():
         print(f"PYTHON {line!r}\n       ... {call}")
     print(f"\n{total - failures} of {total} cases agree")
+    if SECOND_RUNS:
+        print(f"{len(SECOND_RUNS)} of them on a second run, since the first differed: {', '.join(SECOND_RUNS)}")
     return 1 if failures or changes.OF_PYTHON else 0
 
 

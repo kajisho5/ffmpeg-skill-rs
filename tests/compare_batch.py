@@ -744,7 +744,8 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
     return seen
 
 
-def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", cases=None):
+def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", cases=None, may_vary: bool = False,
+            second: list | None = None):
     fx = work / "batch_fixtures"
     fx.mkdir()
     for name, spec in FIXTURES:
@@ -768,6 +769,11 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
         with ThreadPoolExecutor(2) as pool:
             got = dict(zip(("py", "rs"), pool.map(side, (("py", py_base), ("rs", py_base if py_twice else rs_base)))))
         same = got["py"] == got["rs"]
+        if not same and may_vary and not py_twice:  # an encoder that varies: see REFERENCE_MAY_VARY in compare.py
+            py2, rs2 = side(("py", py_base)), side(("rs", rs_base))
+            same = any(a == b for a in (got["py"], py2) for b in (got["rs"], rs2))
+            if same and second is not None:
+                second.append(f"batch {name}")
         escaped = sorted({n for who in got.values() for o in who for n in o["outside"]})
         wrong = bool(escaped) and name not in KNOWN_OUTSIDE
         failures += not same or wrong

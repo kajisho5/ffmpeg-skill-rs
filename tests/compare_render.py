@@ -693,7 +693,7 @@ def run_case(base, new, project, argv, d: Path, fx: Path):
 
 
 def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", every: int = 1,
-            may_vary: bool = False):
+            may_vary: bool = False, second: list | None = None):
     fx = work / "render_fixtures"
     make_fixtures(fx)
     if not py_twice:
@@ -722,6 +722,8 @@ def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str 
             # does something else differs on every run
             py2, rs2 = side(("py", py_base), "2"), side(("rs", rs_base), "2")
             same = any(flat(a) == flat(b) for a in (got["py"], py2) for b in (got["rs"], rs2))
+            if same and second is not None:
+                second.append(f"render {name}")
         failures += not same
         ends = ",".join(str(o["exit"]) for o in got["py"])
         print(f"{'same' if same else 'DIFF'}  render {name} (exit {ends})", flush=True)
