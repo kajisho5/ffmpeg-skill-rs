@@ -12,9 +12,106 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        second: [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 0, 1, 2, 3, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 67, 68, 69, 70, 71, 72]
+        include:
+          - {"second": 0, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 1, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 17, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 18, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 19, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 27, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 28, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 43, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 44, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 45, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 46, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 47, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 48, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 49, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 54, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 55, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 56, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 57, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 62, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 63, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 64, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 65, "w": 1080, "h": 1080, "name": "second"}
+          - {"second": 52, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 53, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 54, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 55, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 56, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 57, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 58, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 59, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 60, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 61, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 62, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 63, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 64, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 65, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 66, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 4, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 5, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 6, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 7, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 8, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 9, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 10, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 11, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 12, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 13, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 14, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 15, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 16, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 17, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 28, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 29, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 30, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 31, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 32, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 33, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 34, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 35, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 36, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 37, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 38, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 0, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 1, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 2, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 3, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 18, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 19, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 20, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 21, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 22, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 23, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 24, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 25, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 26, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 27, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 39, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 40, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 41, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 42, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 43, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 44, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 45, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 46, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 47, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 48, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 49, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 50, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 51, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 67, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 68, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 69, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 70, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 71, "w": 1080, "h": 1920, "name": "tall"}
+          - {"second": 72, "w": 1080, "h": 1920, "name": "tall"}
     env:
       P: ${{ matrix.second }}
+      W: ${{ matrix.w }}
+      H: ${{ matrix.h }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
@@ -23,11 +120,11 @@ jobs:
           wait $apt; ffmpeg -version | head -1; lscpu | grep -E "Model name|^CPU"
       - run: |
           set -o pipefail; N=60; [ "$P" = 72 ] && N=48
-          time ./film run 60 $((P * 60)) $N 1080 1080 8 | ffmpeg -nostdin -v error -y -f rawvideo -pix_fmt rgb24 -s 1080x1080 -r 60 -i - -c:v libx264 -preset veryfast -crf 8 -pix_fmt yuv444p "$(printf %02d "$P").mkv"
+          time ./film run 60 $((P * 60)) $N $W $H 8 | ffmpeg -nostdin -v error -y -f rawvideo -pix_fmt rgb24 -s ${W}x$H -r 60 -i - -c:v libx264 -preset veryfast -crf 8 -pix_fmt yuv444p "$(printf %02d "$P").mkv"
           test "$(ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 "$(printf %02d "$P").mkv")" = "$N"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: second-${{ matrix.second }}
+          name: ${{ matrix.name }}-${{ matrix.second }}
           path: "*.mkv"
           retention-days: 1
           compression-level: 0
