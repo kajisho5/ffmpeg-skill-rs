@@ -22,58 +22,17 @@ fn frac(n: i128, d: i128) -> Frac {
     if d < 0 { (-n, -d) } else { (n, d) }
 }
 
-/// int(text) as Python reads one side of an aspect: whitespace around, a sign, underscores
-/// between digits; None past 30 digits (refused by the caller as not ported).
-fn py_int(text: &str) -> Result<i128, bool> {
-    let t = text.trim();
-    let (neg, body) = match t.as_bytes().first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
+/// decision.aspect_ratio(value): W:H as an exact ratio of two plain whole numbers above 0, None when it
+/// is not one.
+pub fn aspect_ratio(value: &str) -> Option<Frac> {
+    let (w, h) = value.split_once(':')?;
+    let side = |p: &str| {
+        // no picture has a side of more digits than can be reckoned with here
+        let plain = !p.is_empty() && p.len() <= 30 && p.bytes().all(|b| b.is_ascii_digit());
+        let number = p.parse::<i128>().ok().filter(|_| plain);
+        number.filter(|n| *n > 0)
     };
-    if body.is_empty()
-        || body.starts_with('_')
-        || body.ends_with('_')
-        || body.contains("__")
-        || !body.chars().all(|c| c.is_ascii_digit() || c == '_')
-    {
-        return Err(false);
-    }
-    let digits: String = body.chars().filter(|c| *c != '_').collect();
-    let digits = digits.trim_start_matches('0');
-    if digits.len() > 30 {
-        return Err(true);
-    }
-    let v: i128 = if digits.is_empty() {
-        0
-    } else {
-        digits.parse().unwrap()
-    };
-    Ok(if neg { -v } else { v })
-}
-
-/// decision.aspect_ratio(value): W:H as an exact ratio of two plain whole numbers above 0, None
-/// when it is not one. `tool` names the port that refuses a side of more than 30 digits.
-pub fn aspect_ratio(value: &str, tool: &str) -> Option<Frac> {
-    // decision.whole_numbers(value, ":", 2): each side a plain whole number, and above 0
-    let parts: Vec<&str> = value.split(':').collect();
-    if parts.len() != 2
-        || !parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    let side = |p: &str| match py_int(p) {
-        Ok(v) => Some(v),
-        Err(true) => crate::state::not_ported(tool, "an aspect side of more than 30 digits"),
-        Err(false) => None,
-    };
-    let (w, h) = (side(parts[0])?, side(parts[1])?);
-    if w == 0 || h == 0 {
-        return None;
-    }
-    Some(frac(w, h))
+    Some(frac(side(w)?, side(h)?))
 }
 
 /// round(Fraction) halves to even.
@@ -96,7 +55,39 @@ fn even(n: i64) -> i64 {
     if n % 2 == 0 { n } else { n + 1 }
 }
 
-/// decision.frame_size(ratio, width, height, src_w, src_h): the frame fit.py sizes.
+/// even() for a side derived from an aspect: an extreme aspect derives a side that rounds to 0,
+/// which is no frame.
+fn even_positive(f: Frac) -> i64 {
+    even_frac(f).max(2)
+}
+
+/// The frame for --aspect with no --width/--height: the standard canvas of the aspects people ask
+/// for by name, else the source's long side and the other side from the aspect.
+fn default_canvas(ratio: Frac, src_w: i64, src_h: i64) -> (i64, i64) {
+    match ratio {
+        (9, 16) => (1080, 1920),
+        (16, 9) => (1920, 1080),
+        (1, 1) => (1080, 1080),
+        (4, 5) => (1080, 1350),
+        _ => {
+            let long = src_w.max(src_h);
+            if ratio.0 >= ratio.1 {
+                (
+                    even(long),
+                    even_positive(frac(long as i128 * ratio.1, ratio.0)),
+                )
+            } else {
+                (
+                    even_positive(frac(long as i128 * ratio.0, ratio.1)),
+                    even(long),
+                )
+            }
+        }
+    }
+}
+
+/// decision.frame_size(ratio, width, height, src_w, src_h): the frame for an aspect and
+/// --width/--height, one rule for fit, render's stages and the exported sequence.
 pub fn frame_size(
     ratio: Option<Frac>,
     width: Option<i64>,
@@ -104,41 +95,34 @@ pub fn frame_size(
     src_w: i64,
     src_h: i64,
 ) -> (i64, i64) {
-    let src_ratio = (src_h != 0).then(|| frac(src_w as i128, src_h as i128));
-    let ratio = ratio.or(src_ratio);
     let width = width.filter(|w| *w != 0);
     let height = height.filter(|h| *h != 0);
-    let nonzero = |r: Option<Frac>| r.filter(|r| r.0 != 0);
     if let (Some(w), Some(h)) = (width, height) {
         return (even(w), even(h));
     }
+    let nonzero = |r: Option<Frac>| r.filter(|r| r.0 != 0);
+    let ratio = nonzero(ratio);
+    let shape = ratio.or_else(|| nonzero((src_h != 0).then(|| frac(src_w as i128, src_h as i128))));
     if let Some(w) = width {
         let out_w = even(w);
         return (
             out_w,
-            match nonzero(ratio) {
-                Some(r) => even_frac(frac(out_w as i128 * r.1, r.0)),
-                None => w,
-            },
+            shape.map_or(w, |r| even_positive(frac(out_w as i128 * r.1, r.0))),
         );
     }
     if let Some(h) = height {
         let out_h = even(h);
         return (
-            match nonzero(ratio) {
-                Some(r) => even_frac(frac(out_h as i128 * r.0, r.1)),
-                None => h,
-            },
+            shape.map_or(h, |r| even_positive(frac(out_h as i128 * r.0, r.1))),
             out_h,
         );
     }
-    if let (Some(r), Some(sr)) = (nonzero(ratio), nonzero(src_ratio)) {
-        if r.0 * sr.1 <= sr.0 * r.1 {
-            let out_h = even(src_h);
-            return (even_frac(frac(out_h as i128 * r.0, r.1)), out_h);
-        }
-        let out_w = even(src_w);
-        return (out_w, even_frac(frac(out_w as i128 * r.1, r.0)));
+    if let Some(r) = ratio {
+        return default_canvas(r, src_w, src_h);
+    }
+    if let Some(r) = shape {
+        let out_h = even(src_h);
+        return (even_positive(frac(out_h as i128 * r.0, r.1)), out_h);
     }
     (even(src_w), even(src_h))
 }
@@ -162,7 +146,9 @@ pub fn pad_filters(
     blank: bool,
 ) -> String {
     if fill == "blur" {
-        let radius = blur.min(1.max(out_w.min(out_h).div_euclid(2) - 1));
+        // a 2 px side (an extreme --aspect) takes no radius at all
+        let side = out_w.min(out_h);
+        let radius = blur.min(((side - 1).div_euclid(2).min(1)).max(side.div_euclid(2) - 1));
         let chroma = boxblur_chroma_radius(radius);
         let bg = if blank {
             "drawbox=c=black:t=fill".to_string()
@@ -191,7 +177,7 @@ pub fn pad_filters(
             if part < 0.5 {
                 warn(
                     &format!(
-                        "the picture fills {} of the {out_w}x{out_h} frame and the rest is bars: the source is {d0}x{d1}, another shape. --fit crop fills the frame; a frame of the source's shape keeps all of it (export.py: reels, shorts and tiktok are 9:16, youtube and facebook 16:9)",
+                        "the picture fills {} of the {out_w}x{out_h} frame and the rest is bars: the source is {d0}x{d1}, another shape. --fit crop fills the frame; a frame of the source's shape keeps all of it (export: reels, shorts and tiktok are 9:16, youtube and facebook 16:9)",
                         percent0(part)
                     ),
                     "picture_small_in_frame",
@@ -409,7 +395,7 @@ pub fn measure_picture(
             .unwrap_or_else(|| json!({"left": 0, "right": 0, "top": 0, "bottom": 0}))});
     if scale < 1.0 && !sized {
         note(format!(
-            "picture: scaled to {:.1}% of the source's width ({w}x{h} in a {fw}x{fh} frame): with no --width or --height the frame keeps the source's height or width (give --width/--height for a larger frame)",
+            "picture: scaled to {:.1}% of the source's width ({w}x{h} in a {fw}x{fh} frame): give --width/--height for a larger frame",
             scale * 100.0
         ));
     }
@@ -417,9 +403,8 @@ pub fn measure_picture(
 }
 
 /// fit.parse_aspect(value): the ratio, or the die() fit.py gives a bad one.
-pub fn parse_aspect(value: &str, tool: &str) -> Frac {
-    aspect_ratio(value, tool)
-        .unwrap_or_else(|| die(format!("bad aspect '{value}', use W:H like 16:9")))
+pub fn parse_aspect(value: &str) -> Frac {
+    aspect_ratio(value).unwrap_or_else(|| die(format!("bad aspect '{value}', use W:H like 16:9")))
 }
 
 /// format(x, ".{p}g")
@@ -474,6 +459,15 @@ pub fn cfr_filter_seek(meta: &Value, seek: f64) -> String {
 }
 
 /// repr() of a JSON value as Python prints the dict/list json.loads made of it.
+/// [`json_repr`] for a sentence: a value that is not there, and yes and no, in JSON's own words.
+pub fn json_said(v: &Value) -> String {
+    match v {
+        Value::Null => "nothing".into(),
+        Value::Bool(b) => b.to_string(),
+        other => json_repr(other),
+    }
+}
+
 pub fn json_repr(v: &Value) -> String {
     match v {
         Value::Null => "None".into(),
@@ -515,9 +509,14 @@ pub fn big(digits: &str) -> Num {
     (v, text.to_string())
 }
 
-/// re.fullmatch(r"\d+:\d+(:\d+:\d+)?", s): the numbers of a --rect.
+/// The numbers of a --rect: W:H:X:Y or W:H, and the same as image programs write it, WxH+X+Y or WxH.
 pub fn rect_numbers(s: &str) -> Option<Vec<Num>> {
-    let parts: Vec<&str> = s.split(':').collect();
+    let sized = s.replacen(['x', 'X'], ":", 1);
+    let sized = match s.contains(':') {
+        true => s.to_string(),
+        false => sized.replace('+', ":"),
+    };
+    let parts: Vec<&str> = sized.split(':').collect();
     if !(parts.len() == 2 || parts.len() == 4)
         || parts
             .iter()
@@ -534,7 +533,6 @@ fn shown(v: &Option<Num>) -> String {
 
 /// The call of fit.crop_rect(): the box, and the run's own settings.
 pub struct RectCall<'a> {
-    pub tool: &'a str,
     pub input: &'a str,
     pub output: Option<String>,
     pub suffix: &'a str,
@@ -578,7 +576,9 @@ pub fn crop_rect(c: &RectCall, w: Num, h: Num, x: Option<Num>, y: Option<Num>) -
         (Some(x), Some(y)) => (x, y),
         _ => {
             if ws.len() > 30 || hs.len() > 30 {
-                crate::state::not_ported(c.tool, "a centred box of more than 30 digits");
+                die(format!(
+                    "a box of {ws}x{hs} is larger than the picture ({sw}x{sh})"
+                ));
             }
             let (cx, cy) = ((sw - wv).div_euclid(2), (sh - hv).div_euclid(2));
             ((cx, cx.to_string()), (cy, cy.to_string()))
@@ -619,7 +619,7 @@ pub fn crop_rect(c: &RectCall, w: Num, h: Num, x: Option<Num>, y: Option<Num>) -
     }
     let dropped = run_keeping_subtitles(cmd, &output);
     let result = probe(&output, Role::Output);
-    let v = crate::emit::result_video(&result);
+    let v = crate::emit::result_video(&output, &result);
     crate::state::info(&format!(
         "wrote {output} ({}, {}x{})",
         fmt_secs(result["duration"].as_f64()),
@@ -630,5 +630,5 @@ pub fn crop_rect(c: &RectCall, w: Num, h: Num, x: Option<Num>, y: Option<Num>) -
         &output,
         vec![("dropped_non_av_streams".into(), json!(dropped))],
     );
-    std::process::exit(0)
+    crate::state::leave()
 }

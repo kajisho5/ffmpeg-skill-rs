@@ -1,25 +1,21 @@
-//! What cut.py has that no other ported tool uses yet: where a stream copy lands (the file's
+//! What a cut is made with: where a stream copy lands (the file's
 //! origin, ffmpeg's seek shift, the keyframe a `-ss` lands on), the video packets a --segments
 //! copy join is planned and checked against (read in windows around the segments), the join's
 //! checks (packet counts, presentation steps, each part's sound against its picture by CRC32 of
-//! its audio packets), the re-cut from the source through the concat filter (cut.join_from_source,
-//! the same as src/silence_plan.rs on its branch, with the declick fades and the dropped-stream
-//! report), the VFR guard's sampled frame timing and the keyframes near a time.
+//! its audio packets), the re-cut from the source through the concat filter (join_from_source, which
+//! `silence` and the clips of `--audition` use too), the VFR guard's sampled frame timing and the
+//! keyframes near a time.
 
 use crate::analysis::{PROBED_AUDIO, PROBED_VIDEO, py_strip, sound_clock};
 use crate::decision::{
-    aac_args, audio_codec_for, cfr_args, concat_list_line, grid_at_or_after,
+    aac_args, audio_codec_for, audio_codec_of, cfr_args, concat_list_line, grid_at_or_after,
     source_codec_video_args, timecode_args, truthy,
 };
 use crate::runner::{
     ext_of, ffmpeg_base, require_tool, run_ffmpeg, run_quiet, with_mapped_chapters,
 };
-// the helpers silence.py's join shares with cut.py's: one implementation, in silence_plan
-pub use crate::silence_plan::{
-    fin, fraction_rate, graph_with_cfr, is_audio_output, os_path_join, own_end, seek_margin,
-    segments_map,
-};
-use crate::state::{die_with, parse_py_float, st};
+use crate::shared::{Held, Shared};
+use crate::state::{die_with, info, parse_py_float, st};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
@@ -51,17 +47,90 @@ pub struct Globals {
     pub declick: f64,
 }
 
-pub static G: LazyLock<Mutex<Globals>> = LazyLock::new(|| {
-    Mutex::new(Globals {
-        dropped: vec![],
-        nearest: vec![],
-        keep_hevc: false,
-        declick: 0.02,
-    })
+static G: Shared<Globals> = Shared::new(Globals {
+    dropped: vec![],
+    nearest: vec![],
+    keep_hevc: false,
+    declick: 0.02,
 });
 
-pub fn g() -> std::sync::MutexGuard<'static, Globals> {
-    G.lock().unwrap_or_else(|e| e.into_inner())
+#[track_caller]
+pub fn g() -> Held<'static, Globals> {
+    G.hold()
+}
+
+pub use crate::os::path_join as os_path_join;
+
+/// decision.is_audio_output(path): an audio-only container this skill writes.
+pub fn is_audio_output(path: &str) -> bool {
+    audio_codec_of(&ext_of(path).to_lowercase()).is_some()
+}
+
+pub fn fin(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|x| x.is_finite())
+}
+
+/// emit.own_end(stream): where one probed stream ends on the file's own timestamps.
+pub fn own_end(s: &Value) -> Option<f64> {
+    if let Some(d) = fin(&s["duration"])
+        && d > 0.0
+    {
+        return Some(fin(&s["start_time"]).unwrap_or(0.0) + d);
+    }
+    crate::analysis::own_length(s)?;
+    fin(&s["tagged_duration"])
+}
+
+/// decision.seek_margin(meta, at): how far before `at` an input seek starts.
+pub fn seek_margin(meta: &Value, at: f64) -> f64 {
+    let fmt = meta["format"].as_str().unwrap_or("");
+    let by_ts = fmt.split(',').any(|f| f == "mpegts" || f == "mpeg");
+    let m = if by_ts { 10.0 } else { 1.0 };
+    0.0f64.max(if at < m { at } else { m })
+}
+
+/// decision.graph_with_cfr(graph, label, meta): the conform's fps filter after `label`.
+pub fn graph_with_cfr(graph: String, label: &str, meta: &Value) -> (String, String) {
+    let args = cfr_args(meta, None);
+    if args.is_empty() {
+        return (graph, label.to_string());
+    }
+    let rate = &args[args.iter().position(|a| a == "-r").unwrap() + 1];
+    let bare = label.trim_matches(|c| c == '[' || c == ']');
+    (
+        format!("{graph};[{bare}]fps={rate}[{bare}cfr]"),
+        format!("[{bare}cfr]"),
+    )
+}
+
+/// runner.segments_map(segments) applied to `t`.
+pub fn segments_map(segments: &[(f64, f64)], t: f64) -> f64 {
+    let mut sum = 0.0;
+    for (s, e) in segments {
+        let x = t - s;
+        let x = if x > 0.0 { x } else { 0.0 };
+        let len = e - s;
+        sum += if len < x { len } else { x };
+    }
+    sum
+}
+
+/// cut._fraction_rate(text)
+pub fn fraction_rate(text: &str) -> Option<f64> {
+    let (num, den) = match text.split_once('/') {
+        Some((n, d)) => (n, d),
+        None => (text, ""),
+    };
+    let n = parse_py_float(num)?;
+    let d = if den.is_empty() {
+        1.0
+    } else {
+        parse_py_float(den)?
+    };
+    if d == 0.0 {
+        return None;
+    }
+    Some(n / d)
 }
 
 fn strs(v: &[&str]) -> Vec<String> {
@@ -291,7 +360,7 @@ pub fn av_skew(out_meta: &Value, remedy: bool, expected: f64) -> (Option<f64>, O
     msg.push_str(": a stream copy began on packets the two streams do not share; re-run with --accurate for a cut whose picture and sound start together");
     if remedy {
         msg.push_str(
-            ", or with --edit-list to keep the lossless copy and hide the keyframe's pre-roll",
+            ", or without --no-edit-list to keep the lossless copy and hide the keyframe's pre-roll",
         );
     }
     (Some(skew), Some(msg))
@@ -1248,6 +1317,7 @@ struct Chunk<'a> {
     vend: Option<f64>,
     hold: &'a [usize],
     total: Option<usize>,
+    low: Option<i64>,
 }
 
 /// cut._join_chunk(): `segments` re-cut into one file through the concat filter; the codec
@@ -1356,12 +1426,16 @@ fn join_chunk(
         i32::from(has_a)
     ));
     let joined = graph.join(";");
-    let (fc, vpad) = if has_v {
+    let (mut fc, mut vpad) = if has_v {
         let (g, l) = graph_with_cfr(joined, "[v]", meta);
         (g, Some(l))
     } else {
         (joined, None)
     };
+    if let (Some(low), Some(pad)) = (c.low, &vpad) {
+        fc = format!("{fc};{pad}scale=-2:{low}[vlow]");
+        vpad = Some("[vlow]".into());
+    }
     cmd.extend(["-filter_complex".into(), fc]);
     for pad in [vpad, has_a.then(|| "[a]".to_string())]
         .into_iter()
@@ -1400,8 +1474,8 @@ fn join_chunk(
     codec
 }
 
-/// cut.join_from_source(src, segments, dst, meta, crf, preset, tmp): every segment re-cut from
-/// the source and encoded once.
+/// cut.join_from_source(src, segments, dst, meta, crf, preset, tmp, low): every segment re-cut from
+/// the source and encoded once; at `low` lines for a clip somebody only listens to.
 #[allow(clippy::too_many_arguments)]
 pub fn join_from_source(
     src: &str,
@@ -1411,8 +1485,9 @@ pub fn join_from_source(
     crf: i64,
     preset: &str,
     tmp: &str,
+    low: Option<i64>,
 ) {
-    if truthy(&meta["subtitle_streams"]) || truthy(&meta["data_streams"]) {
+    if crate::probe::other_streams(meta) {
         g().dropped.push(dst.to_string());
     }
     let has_v = truthy(&meta["video"]) && !is_audio_output(dst);
@@ -1433,41 +1508,63 @@ pub fn join_from_source(
         vend,
         hold: &hold,
         total: None,
+        low,
     };
     if n <= JOIN_CHUNK {
         join_chunk(&c, segments, dst, false, 0);
         return;
     }
     c.total = Some(n);
+    c.low = None;
     let ext = {
         let e = ext_of(dst).to_lowercase();
         if e.is_empty() { ".mp4".to_string() } else { e }
     };
     let mut tag: Vec<String> = vec![];
-    let mut chunks: Vec<String> = vec![];
-    for k in (0..n).step_by(JOIN_CHUNK) {
-        let chunk = os_path_join(tmp, &format!("chunk{:03}.mkv", k / JOIN_CHUNK));
-        let args = join_chunk(&c, &segments[k..(k + JOIN_CHUNK).min(n)], &chunk, true, k);
-        if let Some(i) = args.iter().position(|a| a == "-tag:v") {
-            tag = args[i..(i + 2).min(args.len())].to_vec();
+    let mut encode = || {
+        let mut chunks: Vec<String> = vec![];
+        for k in (0..n).step_by(JOIN_CHUNK) {
+            let chunk = os_path_join(tmp, &format!("chunk{:03}.mkv", k / JOIN_CHUNK));
+            let args = join_chunk(&c, &segments[k..(k + JOIN_CHUNK).min(n)], &chunk, true, k);
+            if let Some(i) = args.iter().position(|a| a == "-tag:v") {
+                tag = args[i..(i + 2).min(args.len())].to_vec();
+            }
+            chunks.push(chunk);
         }
-        chunks.push(chunk);
-    }
-    if !st().dry_run {
-        let sigs: Vec<_> = chunks.iter().map(|p| join_signature(p)).collect();
-        if !signatures_match(&sigs, ".mkv") {
-            die_with(
-                "ffmpeg",
-                format!(
-                    "the re-encoded chunks of this join came out with different stream parameters, so they cannot be joined safely; cut at most {JOIN_CHUNK} segments per run and join the results with join.py"
-                ),
-                Default::default(),
+        chunks
+    };
+    let alike = |chunks: &[String]| {
+        let signed = || chunks.iter().map(|p| join_signature(p)).collect::<Vec<_>>();
+        st().dry_run || signatures_match(&signed(), ".mkv")
+    };
+    let mut chunks = encode();
+    if st().gpu.on && !alike(&chunks) {
+        // the chip refused one of them, and that one was encoded on the CPU
+        info(
+            "the GPU refused part of this join and the chunks came out mixed; re-encoding every chunk on the CPU",
+        );
+        {
+            let mut s = st();
+            s.gpu.notes.push(
+                "the --segments join fell back to the CPU for every chunk after the GPU refused one".into(),
             );
+            s.gpu.on = false;
         }
+        chunks = encode();
+        st().gpu.on = true;
+    }
+    if !alike(&chunks) {
+        die_with(
+            "ffmpeg",
+            format!(
+                "the re-encoded chunks of this join came out with different stream parameters, so they cannot be joined safely; cut at most {JOIN_CHUNK} segments per run and join the results with ffmpeg-skill join"
+            ),
+            Default::default(),
+        );
     }
     let listfile = os_path_join(tmp, "chunks.txt");
     let body: String = chunks.iter().map(|p| concat_list_line(p) + "\n").collect();
-    let _ = std::fs::write(&listfile, body);
+    crate::files::own_text(&listfile, body);
     let audio: Vec<String> = if !truthy(&meta["audio"]) {
         vec![]
     } else if has_v {
@@ -1662,15 +1759,16 @@ pub fn measure_frame_timing(path: &str, duration: f64, start: f64) -> Value {
     classify_frame_timing(&windows, time_base.as_deref())
 }
 
-/// probe.keyframes_near(path, t, window=5): keyframe times within 5 s of `t`, to the ms.
-pub fn keyframes_near(path: &str, t: f64) -> Vec<f64> {
-    let (lo, hi) = (t - 5.0, t + 5.0);
+/// probe.keyframe_times(path, lo, hi, stream): the keyframes of a stream from lo to hi on the file's
+/// clock, ascending; the read starts at the keyframe at or before lo. None where ffprobe cannot say.
+pub fn keyframe_times(path: &str, lo: f64, hi: f64, stream: &str) -> Option<Vec<f64>> {
+    // an interval's end is not read, so it is asked a little past
     let iv = format!("{:.6}%{:.6}", lo.max(0.0), hi + 0.01);
     let out = ffprobe(&[
         "-v",
         "error",
         "-select_streams",
-        "v:0",
+        stream,
         "-skip_frame",
         "nokey",
         "-read_intervals",
@@ -1682,19 +1780,20 @@ pub fn keyframes_near(path: &str, t: f64) -> Vec<f64> {
         path,
     ]);
     if out.code != 0 {
-        return vec![];
+        return None;
     }
-    let mut ks: Vec<f64> = vec![];
-    for line in out.stdout.lines() {
-        let Some(k) = parse_py_float(py_strip(line).trim_end_matches(',')) else {
-            continue;
-        };
-        if k <= hi + 1e-6 {
-            ks.push(k);
-        }
-    }
-    let mut r: Vec<f64> = ks.into_iter().map(|k| crate::round_to(k, 3)).collect();
-    r.sort_by(f64::total_cmp);
+    let read = |l: &str| parse_py_float(py_strip(l).trim_end_matches(','));
+    let mut keys: Vec<f64> = out.stdout.lines().filter_map(read).collect();
+    keys.retain(|k| *k <= hi + 1e-6);
+    keys.sort_by(f64::total_cmp);
+    keys.dedup();
+    Some(keys)
+}
+
+/// probe.keyframes_near(path, t, window=5): keyframe times within 5 s of `t`, to the ms.
+pub fn keyframes_near(path: &str, t: f64) -> Vec<f64> {
+    let read = keyframe_times(path, t - 5.0, t + 5.0, "v:0").unwrap_or_default();
+    let mut r: Vec<f64> = read.into_iter().map(|k| crate::round_to(k, 3)).collect();
     r.dedup();
     r
 }

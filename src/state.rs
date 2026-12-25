@@ -4,9 +4,10 @@
 //! with the failure document, and info()/note()/warn().
 
 use crate::pretty;
+use crate::shared::{Held, Shared};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::LazyLock;
 
 #[derive(Clone, Debug, Default)]
 pub struct FirstInput {
@@ -14,6 +15,8 @@ pub struct FirstInput {
     pub audio_tracks: usize,
     pub hdr10_static: Value,
     pub bit_depth: Option<i64>,
+    /// "mono, stereo": each audio track's layout, in file order
+    pub layouts: String,
 }
 
 #[derive(Debug)]
@@ -27,6 +30,10 @@ pub struct State {
     /// seconds per ffmpeg run, 0 = none
     pub timeout: f64,
     pub codec: Option<String>,
+    /// The line with an alpha plane this run writes (`--keep-alpha`, `--transparent`).
+    pub alpha_line: Option<&'static crate::alpha::Line>,
+    /// Encoding on the graphics chip: asked for or not, and what came of it.
+    pub gpu: crate::gpu::Gpu,
     pub commands: Vec<String>,
     pub notes: Vec<String>,
     pub warnings: Vec<Value>,
@@ -34,6 +41,8 @@ pub struct State {
     pub skipped: Vec<Value>,
     /// real paths this run wrote itself
     pub written: HashSet<String>,
+    /// the output of a pass that is running, where an earlier pass of this run has written it already
+    pub earlier_pass: Option<String>,
     /// real path -> (size, mtime_ns) of a file that was at an output before the run
     pub preexisting: HashMap<String, (u64, i128)>,
     pub first_input: Option<FirstInput>,
@@ -41,6 +50,9 @@ pub struct State {
     pub audio_inputs: HashSet<String>,
     /// real path -> what probe() read off it besides picture and sound (emit's source_carry)
     pub carry: HashMap<String, Value>,
+    /// (real path, what is said of it) for each input marked interlaced, until a command that
+    /// encodes its picture says it
+    pub interlaced_inputs: Vec<(String, String)>,
     /// (real path, inode, size, mtime_ns) -> ffprobe's JSON for it
     pub probe_reads: HashMap<(String, u64, u64, i128), String>,
     pub duration_hint: Option<f64>,
@@ -53,7 +65,7 @@ pub struct State {
     /// output path -> it was written by a stream copy only
     pub stream_copy_outputs: HashSet<String>,
     pub encoded_media: bool,
-    pub locks: Vec<String>,
+    pub locks: Vec<crate::lock::Taken>,
     /// how a tool that changed the output's length moved its chapters (declare_time_map)
     pub time_mapped: Option<String>,
     /// (path, body) of a side file a command reads, written when that command runs
@@ -78,6 +90,13 @@ pub struct State {
     pub stage_verification: Vec<Value>,
     /// what a stage adds to its recipe for render's one-pass render (stage::stage_command)
     pub recipe_extra: Map<String, Value>,
+    /// output path -> (its folder, what was there) at the output check or this run's own write
+    /// (bounds::refuse_changed_output)
+    pub checked: HashMap<String, (String, crate::bounds::Found)>,
+    /// files this run delivered before its last step (the bool: beside the output, not the output),
+    /// and what was at a destination before a child wrote it: what a stopped run keeps
+    pub delivered: Vec<(String, bool)>,
+    pub watched: Option<(String, Option<Value>)>,
 }
 
 impl Default for State {
@@ -91,17 +110,21 @@ impl Default for State {
             overwrite: false,
             timeout: env_timeout().0,
             codec: None,
+            alpha_line: None,
+            gpu: Default::default(),
             commands: vec![],
             notes: vec![],
             warnings: vec![],
             fallbacks: vec![],
             skipped: vec![],
+            earlier_pass: None,
             written: HashSet::new(),
             preexisting: HashMap::new(),
             first_input: None,
             video_inputs: HashSet::new(),
             audio_inputs: HashSet::new(),
             carry: HashMap::new(),
+            interlaced_inputs: vec![],
             probe_reads: HashMap::new(),
             duration_hint: None,
             expected_timecode: None,
@@ -124,6 +147,9 @@ impl Default for State {
             smpte_hint: None,
             stage_verification: vec![],
             recipe_extra: Map::new(),
+            checked: HashMap::new(),
+            delivered: vec![],
+            watched: None,
         }
     }
 }
@@ -171,9 +197,11 @@ pub fn env_timeout() -> (f64, Option<String>) {
     }
 }
 
-/// float(text) as Python reads it: surrounding whitespace, underscores between digits, inf/nan.
+/// float(text) as Python reads it: surrounding whitespace, underscores between digits, the digits of
+/// any script, inf/nan.
 pub fn parse_py_float(text: &str) -> Option<f64> {
-    let t = text.trim();
+    let plain = crate::chars::plain_digits(text);
+    let t = plain.trim();
     if t.is_empty() {
         return None;
     }
@@ -206,9 +234,11 @@ pub fn parse_py_float(text: &str) -> Option<f64> {
     clean.parse::<f64>().ok()
 }
 
-/// int(text) as Python reads it (whitespace, a sign, underscores between digits).
+/// int(text) as Python reads it (whitespace, a sign, underscores between digits, the digits of any
+/// script).
 pub fn parse_py_int(text: &str) -> Option<i128> {
-    let t = text.trim();
+    let plain = crate::chars::plain_digits(text);
+    let t = plain.trim();
     let b = t.as_bytes();
     for (i, c) in b.iter().enumerate() {
         if *c == b'_'
@@ -228,11 +258,13 @@ pub fn parse_py_int(text: &str) -> Option<i128> {
     clean.parse::<i128>().ok()
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
+static STATE: LazyLock<Shared<State>> = LazyLock::new(|| Shared::new(State::default()));
 
-/// The run's state. Never hold it across a call that may end the run (die() takes it too).
-pub fn st() -> MutexGuard<'static, State> {
-    STATE.lock().unwrap_or_else(|e| e.into_inner())
+/// The run's state. Never hold it across a call that may end the run (die() takes it too): a value read
+/// in the head of an `if let`, a `match` or a `for` is held to the end of its body.
+#[track_caller]
+pub fn st() -> Held<'static, State> {
+    STATE.hold()
 }
 
 /// error.code for each kind (runner.ERROR_CODE).
@@ -293,17 +325,159 @@ pub fn merge_collector(doc: &mut Map<String, Value>) {
 
 /// End the run (emit.die): "error: ..." and "hint: ..." on stderr, under --json the failure
 /// document on stdout, exit code 1 unless `opts.code` says otherwise.
-pub fn die_with(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> ! {
+pub fn die_with(kind: &str, msg: impl Into<String>, opts: DieOpts) -> ! {
+    let (reason, msg) = (opts.reason.clone(), msg.into());
+    if kind != "interrupted" {
+        for file in left_behind().iter().filter(|f| !msg.contains(f.as_str())) {
+            note(format!("{file} was written before this went wrong"));
+        }
+    }
+    let code = say_failure(kind, msg, opts);
+    remove_temp_dirs();
+    crate::runner::release_locks();
+    crate::record::end(Some(kind), reason.as_deref());
+    std::process::exit(code)
+}
+
+/// Files of this run that are where they were asked for: a run that fails while it checks one has written it.
+fn left_behind() -> Vec<String> {
+    let s = st();
+    let mut all: Vec<String> = s
+        .written
+        .iter()
+        .filter(|p| std::path::Path::new(p).is_file())
+        .filter(|p| !s.temp_dirs.iter().any(|d| p.starts_with(d.as_str())))
+        .cloned()
+        .collect();
+    all.sort();
+    all
+}
+
+/// The end of a run that did what it was asked, from wherever it is.
+pub fn leave() -> ! {
+    remove_temp_dirs();
+    crate::runner::release_locks();
+    crate::record::end(None, None);
+    std::process::exit(0)
+}
+
+/// What die() prints; the exit code.
+fn say_failure(kind: &str, msg: impl Into<String>, opts: DieOpts) -> i32 {
+    failure(kind, msg.into(), opts, true)
+}
+
+/// The document a --json caller gets for what argparse refuses (exit 2); its usage text and
+/// message stay the only lines on stderr.
+pub fn usage_document(msg: &str, hint: Option<String>, reason: Option<&str>) {
+    if !crate::args::argv()
+        .iter()
+        .any(|a| a == "--json" || a == "--json-brief")
+    {
+        return;
+    }
+    st().json = true;
+    let opts = DieOpts {
+        hint,
+        reason: reason.map(Into::into),
+        code: Some(2),
+        ..Default::default()
+    };
+    failure("input", msg.to_string(), opts, false);
+}
+
+/// What never belongs in a message somebody reads: a control character, a mark that turns the direction
+/// of what is shown.
+fn unsafe_char(c: char) -> bool {
+    match c as u32 {
+        0x09 | 0x0a => false,
+        0..=0x1f | 0x7f..=0x9f | 0x200e | 0x200f => true,
+        0x2028..=0x202e | 0x2066..=0x2069 => true,
+        _ => false,
+    }
+}
+
+fn to_escape(c: char) -> bool {
+    c == '\n' || unsafe_char(c)
+}
+
+/// A name or another value with every such character, and any line break, written as an escape.
+pub fn shown(text: &str) -> String {
+    escaped(text, to_escape)
+}
+
+/// Such characters as Python writes them in a string: `\n`, `\x1b`, `\u202e`.
+fn escaped(text: &str, which: fn(char) -> bool) -> String {
+    let one = |c: char| match c as u32 {
+        _ if !which(c) => c.to_string(),
+        0x0a => "\\n".into(),
+        0x0d => "\\r".into(),
+        u @ ..=0xff => format!("\\x{u:02x}"),
+        u => format!("\\u{u:04x}"),
+    };
+    text.chars().map(one).collect()
+}
+
+/// neutralize(): a message in which an argument of the call is quoted, as given, resolved or by its
+/// file's name, shows the line breaks in it as escapes, or the rest would read as a line of its own.
+pub fn neutralize(msg: &str) -> String {
+    let mut out = msg.to_string();
+    for arg in crate::args::argv() {
+        if !arg.contains(to_escape) {
+            continue;
+        }
+        let name = crate::runner::basename(&arg);
+        let value = arg.split_once('=').filter(|_| arg.starts_with('-'));
+        let mut forms = vec![arg.clone()];
+        forms.extend(value.map(|(_, v)| v.to_string()));
+        for f in forms.clone() {
+            forms.push(crate::runner::abspath(&f));
+            forms.push(crate::runner::realpath(&f));
+            forms.push(crate::runner::basename(&f));
+        }
+        forms.retain(|f| !f.is_empty() && (*f != name || f.contains(to_escape)));
+        forms.sort_by_key(|f| std::cmp::Reverse(f.chars().count()));
+        for f in forms {
+            out = out.replace(&f, &escaped(&f, to_escape));
+        }
+    }
+    match out.contains(unsafe_char) {
+        true => escaped(&out, unsafe_char),
+        false => out,
+    }
+}
+
+/// An encoder or a filter this FFmpeg was built without is one kind of failure and names what is missing
+/// one way, whether it was looked for before the run or FFmpeg said it.
+fn missing_part<'a>(kind: &'a str, opts: &mut DieOpts) -> &'a str {
+    let part = match opts.reason.as_deref() {
+        Some("encoder_missing") => "encoder",
+        Some("filter_missing") => "filter",
+        _ => return kind,
+    };
+    let told = opts.details.take().unwrap_or_default();
+    let names = match (&told["encoders"], &told["name"]) {
+        (Value::Array(all), _) => all.clone(),
+        (_, Value::String(one)) => vec![json!(one)],
+        _ => vec![],
+    };
+    opts.details = Some(json!({"component": part, "names": names}));
+    "missing_tool"
+}
+
+fn failure(kind: &str, msg: String, mut opts: DieOpts, say: bool) -> i32 {
     if opts.hint.is_none() && kind == "input" {
         // an hh:mm:ss:ff flag read past a timecoded source's end (#411)
         opts.hint = st().smpte_hint.clone();
     }
-    let msg = typed_spellings(&msg.into());
-    opts.hint = opts.hint.map(|h| typed_spellings(&h));
+    let kind = missing_part(kind, &mut opts);
+    let msg = typed_spellings(&neutralize(&msg));
+    opts.hint = opts.hint.map(|h| typed_spellings(&neutralize(&h)));
     let code = opts.code.unwrap_or(1);
-    eprintln!("error: {msg}");
-    if let Some(h) = &opts.hint {
-        eprintln!("hint: {h}");
+    if say {
+        eprintln!("error: {msg}");
+        if let Some(h) = &opts.hint {
+            eprintln!("hint: {h}");
+        }
     }
     let (as_json, commands) = {
         let s = st();
@@ -332,6 +506,9 @@ pub fn die_with(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> ! {
         for (k, v) in opts.extra {
             doc.insert(k, v);
         }
+        if kind == "ffmpeg" {
+            crate::gpu::on_failure(&mut doc, &commands);
+        }
         for key in ["verified", "lossless"] {
             if doc.contains_key(key) {
                 doc.insert(key.into(), json!(false));
@@ -340,9 +517,7 @@ pub fn die_with(kind: &str, msg: impl Into<String>, mut opts: DieOpts) -> ! {
         merge_collector(&mut doc);
         println!("{}", pretty(&Value::Object(doc)));
     }
-    remove_temp_dirs();
-    crate::runner::release_locks();
-    std::process::exit(code)
+    code
 }
 
 pub fn die(msg: impl Into<String>) -> ! {
@@ -382,7 +557,7 @@ pub fn refuse(
 
 /// A plain notes line, also on stderr.
 pub fn note(msg: impl Into<String>) {
-    let msg = msg.into();
+    let msg = neutralize(&msg.into());
     let mut s = st();
     if !s.notes.contains(&msg) {
         s.notes.push(msg.clone());
@@ -391,6 +566,7 @@ pub fn note(msg: impl Into<String>) {
 }
 
 fn record(bucket: &str, msg: &str, code: &str, data: Vec<(&str, Value)>, prefix: &str) -> Value {
+    let msg = &neutralize(msg);
     let mut entry = Map::new();
     entry.insert("code".into(), json!(code));
     entry.insert("message".into(), json!(msg));
@@ -409,8 +585,18 @@ fn record(bucket: &str, msg: &str, code: &str, data: Vec<(&str, Value)>, prefix:
             list.push(entry.clone());
         }
     }
-    eprintln!("{prefix}{msg}");
+    if prefix != QUIET {
+        eprintln!("{prefix}{msg}");
+    }
     entry
+}
+
+/// A prefix that stands for: not on stderr.
+const QUIET: &str = "\0";
+
+/// A warning for the result document alone.
+pub fn record_quietly(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value {
+    record("warnings", msg, code, data, QUIET)
 }
 
 pub fn warn(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value {
@@ -424,6 +610,28 @@ pub fn record_fallback(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value
 /// A step that was asked for, or would normally run, did not (`diagnostics.skipped`).
 pub fn record_skip(msg: &str, code: &str, data: Vec<(&str, Value)>) -> Value {
     record("skipped", msg, code, data, "")
+}
+
+/// A line a child begins with this says what it is doing: it goes to whoever waits, not into the answer.
+pub const STEP: char = '\u{1e}';
+pub const STEPS_ENV: &str = "FFMPEG_SKILL_STEPS";
+
+/// What is going on, for somebody who waits at a terminal. An agent only pays for reading it.
+pub fn going_on(what: &str) {
+    use std::io::IsTerminal;
+    if std::env::var_os(STEPS_ENV).is_some() {
+        eprintln!("{STEP}{what}");
+    } else if std::io::stderr().is_terminal() {
+        info(what);
+    }
+}
+
+/// What a helper of this run found out. One that died of a mistake of ours takes the run with it: what it was
+/// to find out would be missing, and nobody would know.
+pub fn joined<T>(helper: std::thread::ScopedJoinHandle<T>) -> T {
+    helper
+        .join()
+        .unwrap_or_else(|why| std::panic::resume_unwind(why))
 }
 
 /// A line on stderr; under --dry-run a "wrote ..." line says what would be written.
@@ -477,7 +685,7 @@ fn drop_stub_readings(text: &str) -> String {
                         || n.strip_prefix("0.")
                             .is_some_and(|z| !z.is_empty() && z.chars().all(|c| c == '0'))
                 })
-                || b.split('/').all(|x| x == "None")
+                || b.split('/').all(|x| matches!(x, "None" | "unknown"))
         };
         reading(body) || reading(p)
     };
@@ -520,14 +728,6 @@ pub fn remove_temp_dirs() {
     for d in made {
         let _ = std::fs::remove_dir(d);
     }
-}
-
-/// A behaviour this port does not have yet: refused (exit 2), never ignored.
-pub fn not_ported(tool: &str, what: &str) -> ! {
-    remove_temp_dirs();
-    eprintln!("usage: {tool} [options] input");
-    eprintln!("{tool}: error: {what} is not ported to Rust yet");
-    std::process::exit(2)
 }
 
 fn is_word_or_dash(c: Option<char>) -> bool {
@@ -579,8 +779,8 @@ fn collapse_spelling_lists(text: &str, every: &[String], typed: &str) -> String 
 /// the caller typed it (every other spelling of it, as a whole word, replaced by the typed one).
 pub fn typed_spellings(text: &str) -> String {
     let aliases = st().long_aliases.clone();
-    let argv: Vec<String> = std::env::args()
-        .skip(1)
+    let argv: Vec<String> = crate::args::argv()
+        .iter()
         .map(|x| x.split('=').next().unwrap_or("").to_string())
         .collect();
     let mut text = text.to_string();
@@ -628,33 +828,20 @@ pub fn typed_spellings(text: &str) -> String {
     text
 }
 
-/// An uncaught Python exception in the reference (a quirk the port keeps): the traceback's last
-/// line on stderr, no document, exit 1.
-pub fn py_crash(exception: &str) -> ! {
-    eprintln!("Traceback (most recent call last):");
-    eprintln!("{exception}");
-    // emit.internal_error(): the run ends in a failure document, kind internal, naming the files
-    // it left on disk
-    let left: Vec<String> = {
-        let s = st();
-        let mut w: Vec<String> = s
-            .written
-            .iter()
-            .filter(|p| std::path::Path::new(p).is_file())
-            .cloned()
-            .collect();
-        w.sort();
-        w
+/// The end of a run that met a defect of this program itself: what is known of it, and the files it
+/// left on disk.
+pub fn defect(what: &str) -> ! {
+    let mut left: Vec<String> = st().written.iter().cloned().collect();
+    left.retain(|p| std::path::Path::new(p).is_file());
+    left.sort();
+    let left = match left.is_empty() {
+        true => "nothing was written".to_string(),
+        false => format!("written by this run and left on disk: {}", left.join(", ")),
     };
     die_with(
         "internal",
         format!(
-            "internal error (a defect in this tool, its traceback is on stderr): {exception}; {}",
-            if left.is_empty() {
-                "nothing was written".to_string()
-            } else {
-                format!("written by this run and left on disk: {}", left.join(", "))
-            }
+            "internal error (a defect in ffmpeg-skill; where it happened is on stderr): {what}; {left}"
         ),
         DieOpts::default(),
     )

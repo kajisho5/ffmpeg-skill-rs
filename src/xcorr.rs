@@ -4,9 +4,8 @@
 //! arithmetic is Python's, operation for operation: its complex product and quotient, its
 //! summation order, so an offset and a confidence come out as the same doubles.
 
-use crate::analysis::{PROBED_AUDIO, probe_soft, run_analysis};
+use crate::analysis::decode_pcm_mono_checked;
 use crate::py::{g, round_int};
-use crate::runner::{classify_ffmpeg_failure, require_tool};
 use crate::state::{DieOpts, die_with};
 
 /// SR: the decode sample rate.
@@ -28,73 +27,6 @@ pub fn py_min(a: f64, b: f64) -> f64 {
 /// keep them far inside).
 pub fn py_trunc(x: f64) -> i64 {
     x as i64
-}
-
-/// probe.decode_pcm_mono(path, rate, seconds, start) with check=True: an undecodable input ends
-/// the run as kind ffmpeg.
-pub fn decode_pcm_mono_checked(
-    path: &str,
-    rate: i64,
-    seconds: Option<f64>,
-    start: f64,
-) -> Vec<f64> {
-    let ffmpeg = require_tool("ffmpeg");
-    let origin = probe_soft(path)["start_time"].as_f64().unwrap_or(0.0) + start;
-    let mut cmd: Vec<String> = [
-        ffmpeg.as_str(),
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-nostdin",
-        "-copyts",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    if start != 0.0 {
-        cmd.extend(["-ss".to_string(), format!("{start:.3}")]);
-    }
-    cmd.extend(["-i".to_string(), path.to_string()]);
-    if let Some(t) = seconds {
-        cmd.extend(["-t".to_string(), format!("{t:.3}")]);
-    }
-    for s in [
-        "-map".to_string(),
-        format!("0:{PROBED_AUDIO}"),
-        "-vn".into(),
-        "-af".into(),
-        format!("asetpts=PTS-{origin:.6}/TB,aresample=async=1:first_pts=0"),
-        "-ac".into(),
-        "1".into(),
-        "-ar".into(),
-        rate.to_string(),
-        "-f".into(),
-        "s16le".into(),
-        "-".into(),
-    ] {
-        cmd.push(s);
-    }
-    let out = run_analysis(cmd, false, false);
-    if out.code != 0 || out.raw.is_empty() {
-        let err = out.stderr.trim().to_string();
-        let mut opts = DieOpts::default();
-        if let Some((reason, hint, details)) = classify_ffmpeg_failure(&err) {
-            opts.hint = Some(hint);
-            opts.reason = Some(reason);
-            opts.details = Some(details);
-        }
-        die_with(
-            "ffmpeg",
-            format!("could not decode audio from {path}:\n{err}"),
-            opts,
-        );
-    }
-    out.raw
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| i16::from_le_bytes(*b) as f64 / 32768.0)
-        .collect()
 }
 
 /// sync.decode_mono(path, seconds, start)

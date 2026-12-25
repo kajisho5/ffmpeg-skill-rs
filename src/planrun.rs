@@ -8,20 +8,18 @@ use crate::decision::truthy;
 use crate::emit::{emit, emit_none};
 use crate::fitting::json_repr;
 use crate::py::{repr, sha256_hex};
-use crate::runner::{abspath, child_args, run_tool};
+use crate::runner::{abspath, child_args, run_tool_env};
 use crate::stage::{
-    absorb_stage, check_not_run, failed_rows, guidance_warns, py_text, refuse_unported_child,
-    run_check, stderr_records,
+    absorb_stage, check_not_run, failed_rows, guidance_warns, py_text, run_check, stderr_records,
 };
 use crate::stagecache::{audit, fingerprint, utc_now};
-use crate::state::{DieOpts, die_with, info, not_ported, record_skip, st, warn};
+use crate::state::{DieOpts, die_with, info, record_skip, st, warn};
+use crate::tools::sequence;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
-const TOOL: &str = "render";
-
 /// The tools ffmpeg-skill has (scripts/*.py) that a plan can name.
-const TOOLS: [&str; 41] = [
+pub const TOOLS: [&str; 41] = [
     "audio",
     "background",
     "batch",
@@ -159,11 +157,9 @@ fn from_cwd(output: &Value) -> Value {
 fn finish(output: &Value, extra: Vec<(String, Value)>) -> ! {
     match output {
         Value::String(s) if !s.is_empty() => emit(s, extra),
-        v if truthy(v) => not_ported(TOOL, "a plan whose output is not a string"),
         _ => emit_none(extra),
     }
-    crate::state::remove_temp_dirs();
-    std::process::exit(0)
+    crate::state::leave()
 }
 
 pub fn execute(plan: &Value, path: &str) -> ! {
@@ -172,12 +168,24 @@ pub fn execute(plan: &Value, path: &str) -> ! {
         digest: std::fs::read(path).ok().map(|b| sha256_hex(&b)),
     };
     let version = &plan["plan_version"];
-    if version.as_f64() != Some(1.0) && version != &json!(true) {
+    let now = crate::planfile::VERSION;
+    if version.as_f64() != Some(now as f64) {
+        let old = version.as_f64() == Some(1.0) || version == &json!(true);
+        let mut again = vec!["ffmpeg-skill".to_string(), py_text(&plan["tool"])];
+        let words = plan["argv"].as_array().into_iter().flatten();
+        again.extend(words.map(py_text));
+        again.extend(["--plan".into(), path.to_string()]);
+        let again = format!("make it again: {}", crate::py::cmdline(&again));
         ctx.reject(
             "plan_version_unsupported",
-            format!("{path}: plan_version {} is not 1", json_repr(version)),
-            None,
-            json!({"plan_version": version, "supported": [1]}),
+            match old {
+                true => format!(
+                    "{path} was made by ffmpeg-skill 4.x, which did some things another way; make a new plan"
+                ),
+                false => format!("{path}: plan_version {} is not {now}", json_repr(version)),
+            },
+            (old && plan["tool"].is_string()).then_some(again.as_str()),
+            json!({"plan_version": version, "supported": [now]}),
         );
     }
     for (field, shape) in [
@@ -281,11 +289,13 @@ pub fn execute(plan: &Value, path: &str) -> ! {
         .map(py_text)
         .filter(|a| !(a.starts_with("--json-") && "--json-brief".starts_with(a.as_str())))
         .collect();
-    if tool == "batch" {
-        not_ported(TOOL, "a plan of the batch tool");
-    }
-    if tool == "silence" && plan.get("cut_plan").is_some() {
-        not_ported(TOOL, "a silence plan with a cut_plan (a pacing profile's)");
+    // what the tool is told about the plan it carries out
+    let mut bound: Option<(&str, String)> = None;
+    if tool == "silence"
+        && let Some(cuts) = plan.get("cut_plan")
+    {
+        let digest = crate::pacing_cut::plan_digest(cuts);
+        bound = Some((crate::pacing_cut::PLAN_ENV, digest));
     }
     if tool == "sequence" {
         let frames = &plan["sequence_frames_sha256"];
@@ -310,7 +320,21 @@ pub fn execute(plan: &Value, path: &str) -> ! {
                     json!({"field": "sequence_frames_sha256"}),
                 );
             }
-            not_ported(TOOL, "a sequence plan bound to its frame list");
+            if st().dry_run {
+                let now = sequence::digest_of_call(&argv);
+                if now.as_deref() != frames.as_str() {
+                    ctx.reject_as(
+                        &abspath(path),
+                        "plan_inputs_changed",
+                        "the ordered sequence frames differ from what was planned; make a new plan"
+                            .into(),
+                        None,
+                        json!({"expected_frame_digest": frames, "actual_frame_digest": now}),
+                    );
+                }
+            } else {
+                bound = Some((sequence::PLANNED_FRAMES, py_text(frames)));
+            }
         }
     }
     let verify = plan["verify"].as_array().cloned().unwrap_or_default();
@@ -352,8 +376,8 @@ pub fn execute(plan: &Value, path: &str) -> ! {
     let mut full = argv.clone();
     let at = full.iter().position(|a| a == "--").unwrap_or(full.len());
     full.splice(at..at, flags);
-    let (code, stdout, stderr) = run_tool(&tool, &full);
-    refuse_unported_child(TOOL, &tool, code, &stderr);
+    let env: Vec<(&str, String)> = bound.into_iter().collect();
+    let (code, stdout, stderr) = run_tool_env(&tool, &full, &env);
     for (is_command, line) in stderr_records(&stderr) {
         if is_command && !line.starts_with("[dry-run]") {
             st().commands.push(line);
@@ -364,6 +388,15 @@ pub fn execute(plan: &Value, path: &str) -> ! {
     let doc: Value = serde_json::from_str(stdout.trim()).unwrap_or(json!({}));
     if code != 0 || doc["status"] != "completed" {
         let err = &doc["error"];
+        if !env.is_empty() && err["reason"] == "plan_inputs_changed" {
+            ctx.reject_as(
+                &abspath(path),
+                "plan_inputs_changed",
+                py_text(&err["message"]),
+                None,
+                err["details"].clone(),
+            );
+        }
         let (reason, details) = absorb_stage(&tool, &doc);
         let said = if truthy(&err["message"]) {
             py_text(&err["message"])
@@ -408,7 +441,7 @@ pub fn execute(plan: &Value, path: &str) -> ! {
             continue;
         }
         if (truthy(&s["platform"]) || content(s)) && truthy(&output) {
-            check = run_check(TOOL, &py_text(&output), &s["platform"], content(s), &[]);
+            check = run_check(&py_text(&output), &s["platform"], content(s), &[]);
             failed |=
                 truthy(&check["failed"]) || check["status"] == "failed" || truthy(&check["error"]);
         } else if !truthy(&output) {
@@ -419,7 +452,11 @@ pub fn execute(plan: &Value, path: &str) -> ! {
             );
         }
     }
-    let shown = py_text(&output);
+    let shown = if output.is_null() {
+        String::new()
+    } else {
+        format!(": {}", py_text(&output))
+    };
     let unrun = check_not_run(&check);
     if failed {
         let rows = failed_rows(&check);
@@ -429,7 +466,7 @@ pub fn execute(plan: &Value, path: &str) -> ! {
             "content".into()
         };
         info(&format!(
-            "plan done: {shown}, but the {label} check {}",
+            "plan done{shown}, but the {label} check {}",
             match &unrun {
                 Some(u) => format!("could not run, so nothing was checked: {u}"),
                 None if rows.is_empty() => "failed".into(),
@@ -439,7 +476,7 @@ pub fn execute(plan: &Value, path: &str) -> ! {
     } else {
         let advised = guidance_warns(&check);
         info(&format!(
-            "plan done: {shown}{}",
+            "plan done{shown}{}",
             if advised.is_empty() {
                 String::new()
             } else {

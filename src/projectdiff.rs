@@ -3,16 +3,19 @@
 //! --expect-removed; an edit no span states is refused before the first stage. Ported from
 //! render.py's derive_scope() and compare_plan().
 
+use crate::clock::read_time;
 use crate::cuetimes::{cue_time, cue_times_match};
-use crate::decision::{parse_time, truthy};
+use crate::decision::truthy;
 use crate::probe::{Role, probe};
-use crate::project::{brand_asset_files, float_of, is_platform_preset, rebase, under, validate};
-use crate::pyjson::{JsonError, read_json};
+use crate::project::{
+    brand_asset_files, float_of, is_platform_preset, rebase, settled, under, validate,
+};
+use crate::pyjson::read_json;
 use crate::round_to;
 use crate::runner::{absent_word, abspath, dirname, realpath};
 use crate::stage::py_text;
 use crate::stagecache::file_key;
-use crate::state::{die, not_ported, refuse};
+use crate::state::{die, refuse};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -31,7 +34,7 @@ fn fp(v: &Value) -> Value {
     match v {
         Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), fp(v))).collect()),
         Value::Array(a) => Value::Array(a.iter().map(fp).collect()),
-        Value::String(s) if s.starts_with('/') && Path::new(s).is_file() => {
+        Value::String(s) if crate::os::isabs(s) && Path::new(s).is_file() => {
             json!(file_key(s).unwrap_or_else(|_| s.clone()))
         }
         // 1 == 1.0 == True, as Python compares them
@@ -45,9 +48,9 @@ fn differs(a: &Value, b: &Value) -> bool {
     fp(a) != fp(b)
 }
 
-/// parse_time(str(value)), or None for a ValueError.
+/// A project's time in seconds.
 fn secs(v: &Value) -> Option<f64> {
-    parse_time(&py_text(v), None).ok()
+    read_time(&py_text(v), None).ok()
 }
 
 fn r6(x: f64) -> f64 {
@@ -307,11 +310,9 @@ fn derive(old: &Value, new: &Value, end: f64) -> Scope {
             continue;
         }
         let sides: &[&str] = match key {
-            "brand" | "template" => &["picture"],
+            "brand" | "platform" => &["picture"],
             "audio" | "loudness" => &["sound"],
             "export" => &["picture", "sound"],
-            // a template's captions and layers are placed for its check.platform
-            "check" if truthy(&old["template"]) || truthy(&new["template"]) => &["picture"],
             _ => continue,
         };
         s.whole(key, sides, end);
@@ -402,15 +403,14 @@ fn derive(old: &Value, new: &Value, end: f64) -> Scope {
 pub fn compare_plan(path: &str, new: &Value) -> Value {
     let old = match read_json(path) {
         Ok(v) => v,
-        Err(JsonError::Value(m)) => die(format!("--compare-project: cannot read {path}: {m}")),
-        Err(JsonError::NotPorted(m)) => not_ported("render", m),
+        Err(m) => die(format!("--compare-project: cannot read {path}: {m}")),
     };
     if !old.is_object() || old.get("plan_version").is_some() {
-        die(format!("--compare-project {path}: not a render.py project"));
+        die(format!("--compare-project {path}: not a render project"));
     }
     validate(&old, false, None);
     let base = dirname(&realpath(path));
-    let old = rebase(&old, &base);
+    let old = rebase(&settled(&old), &base);
     let reference = if truthy(&old["output"]) {
         py_text(&old["output"])
     } else {

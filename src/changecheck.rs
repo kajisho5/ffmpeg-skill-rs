@@ -4,8 +4,10 @@
 //! differ from it, graded against what the edit declared. render --compare-project is graded by it.
 
 use crate::analysis::{display_size, run_analysis, square_pixels};
-use crate::contentcheck::{Row, frame_time, presentation_times};
-use crate::decision::{escape_filter_path, parse_time, truthy, whole_numbers};
+use crate::checkrows::Rows;
+use crate::clock::read_time;
+use crate::contentcheck::{frame_time, presentation_times};
+use crate::decision::{escape_filter_path, truthy, whole_numbers};
 use crate::probe::{Role, probe};
 use crate::py::{g, py_float, repr};
 use crate::round_to;
@@ -62,7 +64,7 @@ fn declarations(values: &[String], flag: &str) -> Vec<Declared> {
         let times = span
             .split_once('-')
             .filter(|(a, b)| !a.is_empty() && !b.is_empty())
-            .and_then(|(a, b)| Some((parse_time(a, None).ok()?, parse_time(b, None).ok()?)));
+            .and_then(|(a, b)| Some((read_time(a, None).ok()?, read_time(b, None).ok()?)));
         let Some((start, end)) = times else {
             die(format!(
                 "{flag} takes START-END (seconds or H:MM:SS){} or none; got {}",
@@ -194,16 +196,6 @@ fn plural(n: usize) -> &'static str {
     if n != 1 { "s" } else { "" }
 }
 
-/// The frame as decoded and auto-rotated, which is what --compare's ffmpeg pass sees.
-fn decoded_size(v: &Value) -> (i64, i64) {
-    let n = |k: &str| v[k].as_i64().unwrap_or(0);
-    if (v["rotation"].as_f64().unwrap_or(0.0) as i64).rem_euclid(180) == 90 {
-        (n("height"), n("width"))
-    } else {
-        (n("width"), n("height"))
-    }
-}
-
 struct Similar {
     ssim: f64,
     worst: f64,
@@ -223,11 +215,21 @@ fn figure(line: &str, key: &str) -> Option<f64> {
 }
 
 /// compare_pictures(): SSIM (mean and the worst frame) and PSNR of the two pictures, in one pass.
-fn compare_pictures(path: &str, reference: &str) -> Option<Similar> {
+/// `squares`: each file's square_pixels() filter; the caller checks display_size() first.
+fn compare_pictures(path: &str, reference: &str, squares: (&str, &str)) -> Option<Similar> {
+    let lead = |s: &str| {
+        if s.is_empty() {
+            String::new()
+        } else {
+            format!("{s},")
+        }
+    };
     let tmp = make_temp_dir("ffskill_compare_");
-    let stats = format!("{tmp}/ssim.log");
+    let stats = crate::os::path_join(&tmp, "ssim.log");
     let graph = format!(
-        "[0:V:0]settb=1/1000,setpts=N,format=yuv444p,split[a0][a1];[1:V:0]settb=1/1000,setpts=N,format=yuv444p,split[b0][b1];[a0][b0]ssim=shortest=1:stats_file={};[a1][b1]psnr=shortest=1",
+        "[0:V:0]{}settb=1/1000,setpts=N,format=yuv444p,split[a0][a1];[1:V:0]{}settb=1/1000,setpts=N,format=yuv444p,split[b0][b1];[a0][b0]ssim=shortest=1:stats_file={};[a1][b1]psnr=shortest=1",
+        lead(squares.0),
+        lead(squares.1),
         escape_filter_path(&stats)
     );
     let mut cmd = vec![require_tool("ffmpeg")];
@@ -291,12 +293,12 @@ pub fn similarity(
     reference: &str,
     meta: &Value,
     notes: &mut Vec<String>,
-    row: &mut Row,
+    row: &mut Rows,
 ) {
     let v = &meta["video"];
     let rv = &probe(reference, Role::Input)["video"];
     if !truthy(v) || !truthy(rv) {
-        return row(
+        return row.add(
             "similarity",
             "WARN",
             json!("not compared"),
@@ -305,9 +307,9 @@ pub fn similarity(
             "one of the files has no picture",
         );
     }
-    let (a, b) = (decoded_size(v), decoded_size(rv));
+    let (a, b) = (display_size(v), display_size(rv));
     if a != b {
-        return row(
+        return row.add(
             "similarity",
             "WARN",
             json!(format!(
@@ -315,18 +317,18 @@ pub fn similarity(
                 a.0, a.1, b.0, b.1
             )),
             "the same frame size",
-            "compare against a reference at the delivery size (fit.py or export.py it first)",
+            "compare against a reference at the delivery size (ffmpeg-skill fit or ffmpeg-skill export it first)",
             "SSIM and PSNR compare pixels, so the two frames must be the same size",
         );
     }
     let want = format!("mean SSIM >= {}", g(SSIM_WARN));
-    let Some(s) = compare_pictures(path, reference) else {
-        return row(
+    let Some(s) = compare_pictures(path, reference, (&square_pixels(v), &square_pixels(rv))) else {
+        return row.add(
             "similarity",
             "WARN",
             json!("could not measure"),
             &want,
-            "look.py --compare at a few times",
+            "ffmpeg-skill look --compare at a few times",
             "the comparison pass failed",
         );
     };
@@ -344,7 +346,7 @@ pub fn similarity(
         Some(p) => format!("{:.1} dB", p.parse::<f64>().unwrap_or(f64::NAN)),
     };
     let low = s.ssim < SSIM_WARN;
-    row(
+    row.add(
         "similarity",
         if low { "WARN" } else { "PASS" },
         json!(format!(
@@ -353,12 +355,13 @@ pub fn similarity(
         )),
         &want,
         &if low {
-            format!("look.py --compare {reference} --at {seek}")
+            format!("ffmpeg-skill look --compare {reference} --at {seek}")
         } else {
             String::new()
         },
         "the picture differs visibly from the reference somewhere",
     );
+    row.measured(s.ssim, json!({"min": SSIM_WARN}), "SSIM");
     let nout = count(v, pts.len());
     let nref = count(rv, 0).or_else(|| count(rv, presentation_times(reference, start(rv)).len()));
     if let (Some(nout), Some(nref)) = (nout, nref)
@@ -490,13 +493,13 @@ fn span_text(d: &Value) -> String {
 }
 
 /// A row that says why nothing could be compared: a FAIL, never a WARN or a PASS.
-fn not_compared(row: &mut Row, name: &str, why: &str, want: &str, fix: &str) {
+fn not_compared(row: &mut Rows, name: &str, why: &str, want: &str, fix: &str) {
     let what = if name == "change_scope" {
         "picture"
     } else {
         "sound"
     };
-    row(
+    row.add(
         name,
         "FAIL",
         json!(format!("not compared: {why}")),
@@ -516,7 +519,7 @@ pub fn picture_scope(
     ask: &Asked,
     meta: &Value,
     notes: &mut Vec<String>,
-    row: &mut Row,
+    row: &mut Rows,
 ) -> Option<Value> {
     const NAME: &str = "change_scope";
     let declared = ask.picture.as_ref()?;
@@ -525,7 +528,7 @@ pub fn picture_scope(
     } else {
         "a change only where declared"
     };
-    let look = format!("look.py --compare {} --at ", ask.reference);
+    let look = format!("ffmpeg-skill look --compare {} --at ", ask.reference);
     let reference = probe(&ask.reference, Role::Input);
     let (v, rv) = (&meta["video"], &reference["video"]);
     let mut stop = |why: String, fix: &str| -> Option<Value> {
@@ -576,7 +579,7 @@ pub fn picture_scope(
     let (Some(nout), Some(mut nref)) = counts else {
         return stop(
             "a frame count could not be read".into(),
-            "remux the file that has no readable frame count (export.py --preset copy)",
+            "remux the file that has no readable frame count (ffmpeg-skill export --preset copy)",
         );
     };
     let cut = !ask.removed.is_empty();
@@ -585,7 +588,7 @@ pub fn picture_scope(
         if ref_pts.is_empty() {
             return stop(
                 "the reference's frame times could not be read".into(),
-                "remux the reference (export.py --preset copy) and check it again",
+                "remux the reference (ffmpeg-skill export --preset copy) and check it again",
             );
         }
         let gone = |t: f64| ask.removed.iter().any(|(s, e)| *s <= t && t < *e);
@@ -616,7 +619,7 @@ pub fn picture_scope(
     if pts.len() < n {
         return stop(
             "the frame times could not be read".into(),
-            "remux the file (export.py --preset copy) and check it again",
+            "remux the file (ffmpeg-skill export --preset copy) and check it again",
         );
     }
     let zero = start(meta);
@@ -738,7 +741,7 @@ pub fn picture_scope(
             r[1],
             r[1] + r[3]
         );
-        row(
+        row.add(
             NAME,
             "FAIL",
             json!(outside_text(&place, undeclared.len() - 1, &idle, &floor)),
@@ -746,6 +749,7 @@ pub fn picture_scope(
             &format!("{look}{}", g(num(&first["start"]))),
             "the picture changed where the edit was not meant to reach",
         );
+        row.measured(undeclared.len(), json!({"max": 0}), "spans");
     } else {
         inside_row(
             row,
@@ -782,7 +786,7 @@ fn outside_text(place: &str, more: usize, idle: &str, floor: &str) -> String {
 /// The row of a change that stayed inside what was declared.
 #[allow(clippy::too_many_arguments)]
 fn inside_row(
-    row: &mut Row,
+    row: &mut Rows,
     name: &str,
     observed: &[Value],
     declared: usize,
@@ -793,7 +797,7 @@ fn inside_row(
     (nothing, unit, n): (&str, &str, usize),
 ) {
     if !idle.is_empty() {
-        return row(
+        return row.add(
             name,
             "WARN",
             json!(format!("{idle} ({floor})")),
@@ -823,7 +827,7 @@ fn inside_row(
     } else {
         nothing.to_string()
     };
-    row(
+    row.add(
         name,
         if differ.is_empty() { "PASS" } else { "WARN" },
         json!(format!("{value} ({floor}, {n} {unit})")),
@@ -835,6 +839,7 @@ fn inside_row(
         },
         &format!("the two files are not encoded alike: {differ}"),
     );
+    row.measured(0, json!({"max": 0}), "spans");
 }
 
 struct Windows {
@@ -948,7 +953,7 @@ pub fn sound_scope(
     ask: &Asked,
     meta: &Value,
     notes: &mut Vec<String>,
-    row: &mut Row,
+    row: &mut Rows,
 ) -> Option<Value> {
     const NAME: &str = "audio_change_scope";
     let declared = ask.sound.as_ref()?;
@@ -1022,7 +1027,7 @@ pub fn sound_scope(
             NAME,
             "the comparison pass failed",
             want,
-            &format!("check that both files decode: probe.py {path}"),
+            &format!("check that both files decode: ffmpeg-skill probe {path}"),
         );
         return None;
     };
@@ -1095,11 +1100,13 @@ pub fn sound_scope(
     if !differ.is_empty() {
         notes.push(format!("--expect-audio-changed: the two files are not encoded alike ({differ}), so part of what was measured is the encoder's difference, not the edit"));
     }
+    let quiet = w.quiet.map_or("no unchanged window".into(), |q| {
+        format!("largest unchanged window {} dB", py_float(q))
+    });
     let floor = format!(
-        "floor {} dB against the signal and {} dB of level, largest unchanged window {} dB",
+        "floor {} dB against the signal and {} dB of level, {quiet}",
         g(AUDIO_REL_DB),
         g(AUDIO_LEVEL_DB),
-        w.quiet.map_or("None".into(), py_float)
     );
     if let Some(first) = undeclared.first() {
         let n = first["windows"].as_u64().unwrap_or(0) as usize;
@@ -1109,7 +1116,7 @@ pub fn sound_scope(
             plural(n),
             g(AUDIO_WINDOW)
         );
-        row(
+        row.add(
             NAME,
             "FAIL",
             json!(outside_text(&place, undeclared.len() - 1, &idle, &floor)),
@@ -1121,6 +1128,7 @@ pub fn sound_scope(
             ),
             "the sound changed where the edit was not meant to reach",
         );
+        row.measured(undeclared.len(), json!({"max": 0}), "spans");
     } else {
         inside_row(
             row,

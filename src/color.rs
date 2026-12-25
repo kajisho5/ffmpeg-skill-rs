@@ -9,15 +9,19 @@ use crate::decision::{is_rgb, rgb_to_bt709_filter, truthy};
 use crate::py::repr;
 use crate::runner::ffmpeg_version;
 use crate::state::{die, st};
+use editing::colours;
+use editing::near::close_match;
 use serde_json::Value;
 
 fn video(meta: &Value) -> &Value {
     &meta["video"]
 }
 
-/// keeps_source_tags(): --codec prores (an alpha line is not ported) keeps the source's tags.
+/// keeps_source_tags(): an editing master (--codec prores, a line with an alpha plane) keeps the
+/// source's tags.
 pub fn keeps_source_tags() -> bool {
-    st().codec.as_deref() == Some("prores")
+    let s = st();
+    s.codec.as_deref() == Some("prores") || s.alpha_line.is_some()
 }
 
 const GREY_NAMES: [&str; 13] = [
@@ -72,21 +76,6 @@ pub fn is_neutral_color(value: &str) -> bool {
     false
 }
 
-const FFMPEG_COLOR_NAMES: &str = "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown \
-burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan \
-darkgoldenrod darkgray darkgreen darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred \
-darksalmon darkseagreen darkslateblue darkslategray darkturquoise darkviolet deeppink deepskyblue dimgray \
-dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green \
-greenyellow honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon \
-lightblue lightcoral lightcyan lightgoldenrodyellow lightgreen lightgrey lightpink lightsalmon \
-lightseagreen lightskyblue lightslategray lightsteelblue lightyellow lime limegreen linen magenta maroon \
-mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen \
-mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive \
-olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff \
-peru pink plum powderblue purple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell \
-sienna silver skyblue slateblue slategray snow springgreen steelblue tan teal thistle tomato turquoise \
-violet wheat white whitesmoke yellow yellowgreen random bikeshed";
-
 /// The `@alpha` suffix _COLOR_TOKEN_RE takes: 0, 0.d+, 1, 1.0+, .d+ (ASCII digits).
 fn alpha_ok(a: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
@@ -106,6 +95,12 @@ fn alpha_ok(a: &str) -> bool {
     false
 }
 
+/// The colour somebody meant by a name there is none of.
+pub fn near_colour(word: &str) -> Option<String> {
+    let names: Vec<&str> = colours::names().collect();
+    close_match(&word.to_lowercase(), &names)
+}
+
 /// validate_color(value, flag): a plain colour token, or die.
 pub fn validate_color(value: &str, flag: &str) {
     let bad = || -> ! {
@@ -113,8 +108,6 @@ pub fn validate_color(value: &str, flag: &str) {
             "{flag} must be a plain colour (a name, or six or eight hex digits RRGGBB[AA], bare or after 0x or #, optionally @alpha), got '{value}'"
         ))
     };
-    // Python's `$` also matches before one trailing newline; an argument with a line break is
-    // refused as not ported before this is reached
     let (word, alpha) = match value.split_once('@') {
         Some((w, a)) => (w, Some(a)),
         None => (value, None),
@@ -135,14 +128,13 @@ pub fn validate_color(value: &str, flag: &str) {
         bad();
     }
     let first_alpha = word.chars().next().is_some_and(|c| c.is_alphabetic());
-    let known = FFMPEG_COLOR_NAMES
-        .split(' ')
-        .any(|n| n == word.to_lowercase());
+    let known = colours::known(word) || ["random", "bikeshed"].contains(&&*word.to_lowercase());
     if first_alpha && !known && !is_hex(word, &[6, 8]) {
         die(format!(
-            "{flag} {}: {} is not a colour name ffmpeg knows (`ffmpeg -colors` lists them) nor six or eight hex digits; use a name such as white, or 0xRRGGBB",
+            "{flag} {}: {} is not a colour name ffmpeg knows (`ffmpeg -colors` lists them) nor six or eight hex digits; use a name such as {}, or 0xRRGGBB",
             repr(value),
-            repr(word)
+            repr(word),
+            near_colour(word).unwrap_or_else(|| "white".into())
         ));
     }
 }
@@ -352,10 +344,18 @@ pub fn mix_color_chains(metas: &[Value], draws_colour: bool) -> Vec<String> {
         .collect()
 }
 
-/// rgb_chain_to_bt709(line_meta, pix_fmt), on a line with no alpha (not ported).
+/// rgb_chain_to_bt709(line_meta, pix_fmt)
 pub fn rgb_chain_to_bt709(line: &Value, pix_fmt: &str) -> String {
     let v = video(line);
     let v_truthy = truthy(v);
+    if st().alpha_line.is_some() {
+        // such a line keeps the source's tags: on a picture that is BT.709 a drawn layer is made so too
+        let is_709 = v["color_space"] == "bt709" || crate::alpha::rgb_to_bt709_line(line, None);
+        return match is_709 && !truthy(&v["bt2020_or_hdr"]) {
+            true => format!(",{}", rgb_to_bt709_filter("yuva444p")),
+            false => String::new(),
+        };
+    }
     if st().codec.as_deref() == Some("prores")
         && v_truthy
         && !truthy(&v["bt2020_or_hdr"])
@@ -372,24 +372,11 @@ pub fn rgb_chain_to_bt709(line: &Value, pix_fmt: &str) -> String {
     format!(",{}", rgb_to_bt709_filter(pix_fmt))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn neutral() {
-        assert!(is_neutral_color("black"));
-        assert!(is_neutral_color("0x101010"));
-        assert!(!is_neutral_color("red"));
-        assert!(!is_neutral_color("0xff0000"));
-        assert!(is_neutral_color("#FFFFFF@0.5"));
-    }
-}
-
 /// is_bt2020_sdr(v): BT.2020 primaries on a non-HDR transfer and no Dolby Vision.
 pub fn is_bt2020_sdr(v: &Value) -> bool {
     let trc = v["color_transfer"].as_str().unwrap_or("");
     truthy(&v["bt2020_or_hdr"])
-        && !truthy(&v["hdr_signal"])
+        && !truthy(&v["hdr"])
         && !truthy(&v["dolby_vision"])
         && trc != "smpte2084"
         && trc != "arib-std-b67"
@@ -397,6 +384,28 @@ pub fn is_bt2020_sdr(v: &Value) -> bool {
 
 fn tag<'a>(v: &'a Value, key: &str, default: &'a str) -> &'a str {
     v[key].as_str().filter(|s| !s.is_empty()).unwrap_or(default)
+}
+
+/// carried_tag(): one colour tag of a source, `flag` being the option it is written with. None for what
+/// says nothing, and for `gbr`: that the samples are RGB is the pixel format's to say. `as_option`: the
+/// options spell two of the transfers in their own way, a filter's `setparams` does not.
+pub fn carried_tag(flag: &str, name: Option<&str>, as_option: bool) -> Option<String> {
+    let value = match name.unwrap_or("") {
+        "" | "unknown" | "unspecified" | "reserved" => return None,
+        "gbr" | "rgb" if flag == "-colorspace" => return None,
+        "bt470m" if as_option && flag == "-color_trc" => "gamma22",
+        "bt470bg" if as_option && flag == "-color_trc" => "gamma28",
+        other => other,
+    };
+    Some(value.to_string())
+}
+
+/// carried_tag_args(): a source's colour tags as output options.
+pub fn carried_tags(tags: &[(&str, Option<&str>)]) -> Vec<String> {
+    let kept = tags
+        .iter()
+        .filter_map(|(flag, name)| Some([flag.to_string(), carried_tag(flag, *name, true)?]));
+    kept.flatten().collect()
 }
 
 /// hdr_to_sdr_chain(meta, tonemap, peak=1000, desat=0): PQ / HLG to BT.709 SDR.
@@ -475,4 +484,17 @@ pub fn mix_color_chains_line(metas: &[Value], line: &Value, draws_colour: bool) 
         .zip(metas)
         .map(|(c, m)| c + &range_chain(m, line))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn neutral() {
+        assert!(is_neutral_color("black"));
+        assert!(is_neutral_color("0x101010"));
+        assert!(!is_neutral_color("red"));
+        assert!(!is_neutral_color("0xff0000"));
+        assert!(is_neutral_color("#FFFFFF@0.5"));
+    }
 }

@@ -2,7 +2,7 @@
 //! drop-frame timecode among them. caption reads its --text file with them, and render's
 //! --compare-project the captions of the two projects.
 
-use crate::captions::{TimeErr, ntsc_rate, parse_time};
+use crate::clock::{TimeErr, ntsc_rate, parse_time};
 use crate::py::{g, repr, round_int};
 
 pub fn ws(c: char) -> bool {

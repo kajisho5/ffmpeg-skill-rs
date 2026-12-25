@@ -4,7 +4,8 @@
 //! and overlay's layer_defaults().
 
 use crate::py::py_str;
-use crate::state::{DieOpts, die, die_with, not_ported, note, py_crash};
+use crate::state::{DieOpts, die, die_with, note};
+pub use editing::near::close_match;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -49,10 +50,8 @@ fn keys(block: &str) -> Vec<&'static str> {
             "logo_opacity",
             "safe_margin",
             "caption",
-            "styles",
             "lang",
             "emoji_assets",
-            "loudness",
         ],
         "colors" => vec![
             "primary",
@@ -72,7 +71,6 @@ fn keys(block: &str) -> Vec<&'static str> {
             "outline",
             "box",
             "color",
-            "colour",
             "font",
             "emoji_assets",
         ],
@@ -80,6 +78,14 @@ fn keys(block: &str) -> Vec<&'static str> {
     k.sort();
     k
 }
+
+/// Read, and named in no list: a second name of `caption`, of `color`, and what no tool reads.
+const OLD_KEYS: [(&str, &str); 4] = [
+    ("", "styles"),
+    ("", "loudness"),
+    ("caption", "colour"),
+    ("styles.caption", "colour"),
+];
 
 /// type(value).__name__ of a JSON value.
 pub fn type_name(v: &Value) -> &'static str {
@@ -92,97 +98,6 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Array(_) => "list",
         Value::Object(_) => "dict",
     }
-}
-
-// ---- difflib.get_close_matches(word, possibilities, n=1) --------------------------------------
-
-fn matching_total(a: &[char], b: &[char]) -> usize {
-    // SequenceMatcher(None, a, b).get_matching_blocks(), summed (no junk: b is short)
-    fn longest(
-        a: &[char],
-        b: &[char],
-        alo: usize,
-        ahi: usize,
-        blo: usize,
-        bhi: usize,
-    ) -> (usize, usize, usize) {
-        let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0);
-        let mut j2len: std::collections::HashMap<usize, usize> = Default::default();
-        for (i, ai) in a.iter().enumerate().take(ahi).skip(alo) {
-            let mut newj2len: std::collections::HashMap<usize, usize> = Default::default();
-            for (j, bj) in b.iter().enumerate().take(bhi).skip(blo) {
-                if bj != ai {
-                    continue;
-                }
-                let k = j
-                    .checked_sub(1)
-                    .and_then(|p| j2len.get(&p))
-                    .copied()
-                    .unwrap_or(0)
-                    + 1;
-                newj2len.insert(j, k);
-                if k > bestsize {
-                    besti = i + 1 - k;
-                    bestj = j + 1 - k;
-                    bestsize = k;
-                }
-            }
-            j2len = newj2len;
-        }
-        while besti > alo && bestj > blo && a[besti - 1] == b[bestj - 1] {
-            besti -= 1;
-            bestj -= 1;
-            bestsize += 1;
-        }
-        while besti + bestsize < ahi
-            && bestj + bestsize < bhi
-            && a[besti + bestsize] == b[bestj + bestsize]
-        {
-            bestsize += 1;
-        }
-        (besti, bestj, bestsize)
-    }
-    let mut total = 0;
-    let mut queue = vec![(0, a.len(), 0, b.len())];
-    while let Some((alo, ahi, blo, bhi)) = queue.pop() {
-        let (i, j, k) = longest(a, b, alo, ahi, blo, bhi);
-        if k > 0 {
-            total += k;
-            if alo < i && blo < j {
-                queue.push((alo, i, blo, j));
-            }
-            if i + k < ahi && j + k < bhi {
-                queue.push((i + k, ahi, j + k, bhi));
-            }
-        }
-    }
-    total
-}
-
-/// The closest of `possibilities` to `word` with a ratio of at least 0.6, as difflib picks it.
-pub fn close_match(word: &str, possibilities: &[&str]) -> Option<String> {
-    let b: Vec<char> = word.chars().collect();
-    let mut best: Option<(f64, String)> = None;
-    for x in possibilities {
-        let a: Vec<char> = x.chars().collect();
-        let t = a.len() + b.len();
-        let r = if t == 0 {
-            1.0
-        } else {
-            2.0 * matching_total(&a, &b) as f64 / t as f64
-        };
-        if r >= 0.6 {
-            let cand = (r, x.to_string());
-            let better = match &best {
-                None => true,
-                Some((br, bx)) => r > *br || (r == *br && cand.1 > *bx),
-            };
-            if better {
-                best = Some(cand);
-            }
-        }
-    }
-    best.map(|b| b.1)
 }
 
 fn check_brand_keys(data: &Map<String, Value>, path: &str) {
@@ -200,7 +115,7 @@ fn check_brand_keys(data: &Map<String, Value>, path: &str) {
     for (block, obj) in blocks {
         let known = keys(block);
         for key in obj.keys() {
-            if known.contains(&key.as_str()) {
+            if known.contains(&key.as_str()) || OLD_KEYS.contains(&(block, key)) {
                 continue;
             }
             let wher = if block.is_empty() {
@@ -228,18 +143,26 @@ fn check_brand_keys(data: &Map<String, Value>, path: &str) {
             );
         }
     }
+    let caption = data.get("caption");
+    let old = [
+        (data.contains_key("styles"), "styles.caption", "caption"),
+        (
+            caption.is_some_and(|c| c.get("colour").is_some()),
+            "caption.colour",
+            "caption.color",
+        ),
+    ];
+    for (there, was, is) in old {
+        if there {
+            note(format!(
+                "brand file {path}: \"{was}\" is read as \"{is}\", its one name now"
+            ));
+        }
+    }
     if data.contains_key("loudness") {
         note(format!(
-            "brand file {path}: \"loudness\" is read by no tool and was ignored (a target is loudness.py -I, export.py's preset, or a render project's \"loudness\")"
+            "brand file {path}: \"loudness\" is read by no tool and was ignored (a target is ffmpeg-skill loudness -I, export's preset, or a render project's \"loudness\")"
         ));
-    }
-}
-
-fn depth(v: &Value) -> usize {
-    match v {
-        Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
-        Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
-        _ => 0,
     }
 }
 
@@ -257,25 +180,12 @@ pub fn load_brand(path: Option<&str>) -> Value {
             None,
         );
     }
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            let text = e.to_string();
-            let msg = text.split(" (os error").next().unwrap_or(&text).to_string();
-            input(format!("brand file {path} cannot be read: {msg}"), None)
-        }
-    };
-    let Ok(text) = String::from_utf8(bytes) else {
-        not_ported("ffmpeg-skill", "a brand file that is not UTF-8")
-    };
-    let text = text.trim_start_matches('\u{feff}');
-    let data: Value = match serde_json::from_str(text) {
-        Ok(v) => v,
-        Err(_) => not_ported("ffmpeg-skill", "a brand file that is not valid JSON"),
-    };
-    if depth(&data) > 64 {
-        not_ported("ffmpeg-skill", "a brand file nested past 64 levels");
+    if let Err(e) = std::fs::File::open(path) {
+        let msg = crate::os::strerror(&e);
+        input(format!("brand file {path} cannot be read: {msg}"), None)
     }
+    let data = crate::pyjson::read_json(path)
+        .unwrap_or_else(|e| input(format!("brand file is not valid JSON: {e}"), None));
     let Value::Object(data) = data else {
         input(
             format!(
@@ -336,10 +246,13 @@ pub fn load_brand(path: Option<&str>) -> Value {
     for key in ["logo", "font_file"] {
         if let Some(Value::String(p)) = brand.get(key)
             && !p.is_empty()
-            && !p.starts_with('/')
+            && !crate::os::isabs(p)
         {
-            let joined = crate::py::path_str(&format!("{base}/{p}"));
+            let joined = crate::os::path_child(&base, p);
             brand.insert(key.into(), json!(joined));
+        }
+        if let Some(Value::String(p)) = brand.get(key) {
+            crate::planfile::reads(p);
         }
     }
     brand.insert("_path".into(), json!(path));
@@ -347,21 +260,17 @@ pub fn load_brand(path: Option<&str>) -> Value {
     Value::Object(brand)
 }
 
-/// color_hex(value): six hex digits, upper case.
+/// The colour of letters and boxes, by name or by digits, as RRGGBB.
 pub fn color_hex(value: &Value) -> String {
     let raw = py_str(value);
-    let v = raw.trim().trim_start_matches('#');
-    let v = if v.len() >= 2 && v[..2].eq_ignore_ascii_case("0x") {
-        &v[2..]
-    } else {
-        v
-    };
-    if v.len() != 6 || !v.chars().all(|c| c.is_ascii_hexdigit()) {
-        die(format!(
-            "colour must be six hex digits RRGGBB (e.g. FFD200 or #ffd200), got '{raw}'; colour names are not accepted here"
-        ));
+    if let Some(c) = editing::colours::read(&raw) {
+        return format!("{c:06X}");
     }
-    v.to_uppercase()
+    let near = crate::color::near_colour(&raw);
+    let meant = near.map_or(String::new(), |n| format!(" (did you mean {n}?)"));
+    die(format!(
+        "'{raw}' is no colour{meant}: give a name (yellow, navy) or six hex digits (FFD200, #ffd200)"
+    ))
 }
 
 /// brand_caption_style(brand): `caption` updated with `styles.caption`, `colour` read as `color`.
@@ -380,50 +289,40 @@ pub fn brand_caption_style(brand: &Value) -> Map<String, Value> {
     style
 }
 
-/// int(value) as Python computes it, or the traceback's last line when it raises.
-pub fn py_int(v: &Value) -> i128 {
-    match v {
-        Value::Bool(b) => i128::from(*b),
-        Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                return i128::from(i);
-            }
-            if let Some(u) = n.as_u64() {
-                return i128::from(u);
-            }
-            let f = n.as_f64().unwrap_or(0.0);
-            if f.abs() >= 1e30 {
-                not_ported("ffmpeg-skill", "a brand number past 1e30");
-            }
-            f.trunc() as i128
-        }
-        Value::String(s) => crate::state::parse_py_int(s).unwrap_or_else(|| {
-            py_crash(&format!(
-                "ValueError: invalid literal for int() with base 10: {}",
-                crate::py::repr(s)
-            ))
-        }),
-        other => py_crash(&format!(
-            "TypeError: int() argument must be a string, a bytes-like object or a real number, not '{}'",
-            type_name(other)
-        )),
+/// A brand's entry that has to be a text, None where it says nothing. `name`: where it stands in the file.
+pub fn text_of(brand: &Value, value: &Value, name: &str) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        v => unusable(
+            brand,
+            name,
+            &format!("must be a string, got {}", type_name(v)),
+        ),
     }
 }
 
-/// float(value) as Python computes it, or the traceback's last line when it raises.
-pub fn py_float_of(v: &Value) -> f64 {
-    match v {
-        Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        Value::String(s) => crate::state::parse_py_float(s).unwrap_or_else(|| {
-            py_crash(&format!(
-                "ValueError: could not convert string to float: {}",
-                crate::py::repr(s)
-            ))
-        }),
-        other => py_crash(&format!(
-            "TypeError: float() argument must be a string or a real number, not '{}'",
-            type_name(other)
-        )),
-    }
+/// An entry of a brand that no tool can do anything with.
+pub fn unusable(brand: &Value, name: &str, why: &str) -> ! {
+    let path = brand["_path"].as_str().unwrap_or("");
+    input(format!("brand file {path}: \"{name}\" {why}"), None)
+}
+
+/// A brand's entry that has to be a number; a text that reads as one is one.
+pub fn number_of(brand: &Value, value: &Value, name: &str) -> f64 {
+    let read = match value {
+        Value::Bool(b) => Some(f64::from(u8::from(*b))),
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => crate::state::parse_py_float(s),
+        _ => None,
+    };
+    read.filter(|n| n.is_finite()).unwrap_or_else(|| {
+        let got = crate::compact(value);
+        unusable(brand, name, &format!("must be a number, got {got}"))
+    })
+}
+
+/// As `number_of`, without what is after the point.
+pub fn whole_of(brand: &Value, value: &Value, name: &str) -> i128 {
+    number_of(brand, value, name) as i128
 }

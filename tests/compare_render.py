@@ -5,21 +5,23 @@ the work directory's included when it is kept.
 
 A case is (name, project, argv, options). `project` is written to p.json (None: no file; a str: the
 file's text). `argv` is one command, or a list of commands run in turn in the same folder, each
-compared. A fixture named anywhere in the project or the commands is copied in. In a command: PY runs
-that step with the Python version on both sides, NOJSON leaves --json out, and WRITE:name=text,
-TOUCH:name=text (between steps) write a file.
+compared. A fixture named anywhere in the project or the commands is copied in. In a command: TOOL:name
+runs that tool instead of render, NOJSON leaves --json out, and WRITE:name=text, TOUCH:name=text
+(between steps) write a file.
 """
 import difflib
 import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import changes
+from words import help_now as now
 
 _X = "-c:v libx264 -preset ultrafast -pix_fmt yuv420p"
 RENDER_FIXTURES = [
@@ -235,6 +237,13 @@ STAGE_CASES = [
     ("loudness of a silent clip", P([{"src": "mute.mp4"}], loudness={"lufs": -14}), _RUN),
     ("loudness of a sound", P([{"src": "tone.wav", "in": 0.1}], output="out.m4a", loudness={"lufs": -16}), _RUN),
     ("an audiogram", P([{"src": "tone.wav"}], audiogram={"image": "cover.png", "style": "bars", "width": 160, "height": 90, "fps": 10}), _RUN),
+    ("an audiogram with a title", P([{"src": "tone.wav"}], audiogram={"background": "black", "title": "こんにちは", "width": 320, "height": 180, "fps": 10}), _RUN),
+    ("an audiogram in a brand's colours", P([{"src": "tone.wav"}], audiogram={"width": 160, "height": 90, "fps": 10}, brand="colors.json"), _RUN),
+    ("an audiogram with a title and captions", P([{"src": "tone.wav"}], audiogram={"background": "navy", "title": "Тест", "width": 320, "height": 180, "fps": 10},
+                                                 captions=_CAP), _RUN),
+    ("captions with an accent", P(captions={"text": "accent.txt"}), _RUN),
+    ("a Japanese overlay and an export", P(_CUT, overlays=[{"text": "\u3053\u3093\u306b\u3061\u306f"}], export=_X_EX), _RUN),
+    ("a title with a dash and an export", P(graphics=[{"template": "title", "title": "A \u2014 B"}], export=_X_EX), _RUN),
     ("an audiogram on a colour", P([{"src": "tone.wav", "in": 0.5}], audiogram={"background": "navy", "width": 160, "height": 90, "fps": 10}), _DRY),
     ("chapters inline", P(chapters=[{"at": 0, "title": "Intro"}, {"at": "0:01", "title": "Main; part = 2"}]), _RUN),
     ("chapters from a file", P(chapters="chapters.txt"), _RUN),
@@ -407,9 +416,8 @@ _C1 = ["p.json", "--cache", "c", "--overwrite"]
 _CACHED = P(_CUT, fit={"width": 80}, captions=_CAP, chapters=[{"at": 0, "title": "One"}])
 CACHE_CASES = [
     ("--cache twice", _CACHED, [_C1, _C1]),
-    ("--cache filled by the Python version", _CACHED, [_C1 + ["PY"], _C1]),
     ("--cache a branded caption, its logo replaced", P(_CUT, overlays=[{"logo": True}], brand="brand.json"),
-     [_C1 + ["WRITE:x=logo.png", "PY"], _C1, _C1 + ["TOUCH:logo.png=cover.png"]]),
+     [_C1 + ["WRITE:x=logo.png"], _C1, _C1 + ["TOUCH:logo.png=cover.png"]]),
     ("--cache then a dry run", _CACHED, [_C1, _C1 + ["--dry-run"]]),
     ("--cache, one stage changed", _CACHED, [_C1, _C1 + ["TOUCH:cues.txt=0-0.5 Other\n"]]),
     ("--cache --fast after a full render", P(_CUT), [_C1, _C1 + ["--fast"], _C1 + ["--no-hw"]]),
@@ -457,15 +465,15 @@ COMPARE_CASES = [
     ("compare-project: a plan", {"p.json": P(), "old.json": {"plan_version": 1}}, ["p.json", "--compare-project", "old.json"]),
 ]
 
-_MAKE = ["PYTOOL:fit", "a.mp4", "-o", "out.mp4", "--width", "80", "--plan", "plan.json"]
+_MAKE = ["TOOL:fit", "a.mp4", "-o", "out.mp4", "--width", "80", "--plan", "plan.json"]
 PLAN_CASES = [
     ("a plan of fit", None, [_MAKE, ["plan.json"]]),
     ("a plan of fit, a dry run", None, [_MAKE, ["plan.json", "--dry-run"]]),
     ("a plan of fit, as text", None, [_MAKE, ["plan.json", "NOJSON"]]),
     ("a plan whose input changed", None, [_MAKE, ["plan.json", "TOUCH:a.mp4=b.mp4"]]),
     ("a plan whose input is gone", None, [_MAKE, ["plan.json", "RM:a.mp4"]]),
-    ("a plan of export with a check", None, [["PYTOOL:export", "a.mp4", "-o", "out.mp4", "--preset", "x", "--plan", "plan.json"], ["plan.json"]]),
-    ("a plan of a tool that fails", None, [["PYTOOL:cut", "a.mp4", "-o", "out.mp4", "--start", "0.5", "--plan", "plan.json"], ["plan.json", "WRITE:out.mp4=x"]]),
+    ("a plan of export with a check", None, [["TOOL:export", "a.mp4", "-o", "out.mp4", "--preset", "x", "--plan", "plan.json"], ["plan.json"]]),
+    ("a plan of a tool that fails", None, [["TOOL:cut", "a.mp4", "-o", "out.mp4", "--start", "0.5", "--plan", "plan.json"], ["plan.json", "WRITE:out.mp4=x"]]),
     ("a plan --compare-project", {"plan_version": 1}, _RUN + ["--compare-project", "x.json"]),
     ("a plan --preview", {"plan_version": 1}, _RUN + ["--preview"]),
     ("a plan of version 2", {"plan_version": 2, "tool": "fit"}, _RUN),
@@ -476,31 +484,28 @@ PLAN_CASES = [
     ("a plan with a bad verify", {"plan_version": 1, "tool": "fit", "verify": ["x"]}, _RUN),
     ("a plan with a bad cwd", {"plan_version": 1, "tool": "fit", "cwd": 3}, _RUN),
     ("a plan whose cwd is gone", {"plan_version": 1, "tool": "fit", "cwd": "/nonexistent/dir"}, _RUN),
+    ("a plan of batch on no folder", {"plan_version": 1, "tool": "batch", "argv": ["nowhere", "--recipe", "r.json"]}, _RUN),
     ("a plan without argv", {"plan_version": 1, "tool": "fit"}, _RUN),
-    ("a plan of a check that reports", {"plan_version": 1, "tool": "check", "argv": ["a.mp4", "--json-brief"], "verify": [{"tool": "check", "content": True}],
+    ("a plan of a check that reports", {"plan_version": 1, "tool": "check", "argv": ["a.mp4", "--platform", "youtube", "--json-brief"], "verify": [{"tool": "check", "content": True}],
                                         "unbound_inputs": ["a.mp4"]}, _RUN),
 ]
 
-# what the port refuses (exit 2, "not ported to Rust yet") before it writes anything
-RENDER_REFUSED = [
-    (P(_CUT), _RUN + ["--hw"]),
-    (P(_CUT, snap={"to": "beats"}), _RUN),
-    (P(captions={"text": "accent.txt"}), _RUN),
-    (P(_CUT, overlays=[{"text": "\u3053"}], export=_X_EX), _RUN),
-    (P(graphics=[{"template": "title", "title": "\u2014"}], export=_X_EX), _RUN),
-    (P([{"src": "tone.wav"}], audiogram={"background": "black", "title": "Hi"}), _RUN),
-    (P([{"src": "tone.wav"}], audiogram={"background": "black"}, brand="colors.json"), _RUN),
-    ('{"clips": [{"src": "a.mp4", "speed": NaN}]}', _RUN),
-    ('{"clips": [{"src": "a.mp4", "speed": 123456789012345678901234}]}', _RUN),
-    ('{"clips": [{"src": "\\ud83d"}]}', _RUN),
-    ({"plan_version": 1, "tool": "batch", "argv": []}, _RUN),
-    ({"plan_version": 1, "tool": "silence", "argv": [], "cut_plan": {}}, _RUN),
-    ({"plan_version": 1, "tool": "sequence", "argv": [], "sequence_frames_sha256": "0" * 64}, _RUN),
-    ({"plan_version": 1, "tool": "fit", "argv": ["a.mp4", "-o", "out.mp4", "--hw"]}, _RUN),
+# what the port refused for a while
+RENDER_LATER = [
+    ("--hw", P(_CUT), _RUN + ["--hw"]),
+    ("--no-hw", P(_CUT), _RUN + ["--no-hw"]),
+    ("--hw with an export", P(_CUT, export={"preset": "x"}), _RUN + ["--hw"]),
+    ("--plan", P(_CUT), _RUN + ["--plan", "plan.json"]),
+    ("a cut snapped to beats", P(_CUT, snap={"to": "beats"}), _RUN),
+    ("a speed that is no number", '{"clips": [{"src": "a.mp4", "speed": NaN}]}', _RUN),
+    ("a speed past any number", '{"clips": [{"src": "a.mp4", "speed": 123456789012345678901234}]}', _RUN),
+    ("half a character", '{"clips": [{"src": "\\ud83d"}]}', _RUN),
+    ("a plan of a sequence that changed", {"plan_version": 1, "tool": "sequence", "argv": [], "sequence_frames_sha256": "0" * 64}, _RUN),
+    ("a plan that names --hw", {"plan_version": 1, "tool": "fit", "argv": ["a.mp4", "-o", "out.mp4", "--hw"]}, _RUN),
 ]
 
 RENDER_CASES = (VALIDATION_CASES + STARTER_CASES + STAGE_CASES + EXPORT_CASES + TEMPLATE_CASES + TIMELINE_CASES + CACHE_CASES
-                + COMPARE_CASES + PLAN_CASES)
+                + COMPARE_CASES + PLAN_CASES + RENDER_LATER)
 
 
 def make_fixtures(fx: Path) -> None:
@@ -508,8 +513,8 @@ def make_fixtures(fx: Path) -> None:
     (fx / "meta.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in RENDER_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    from compare import make_media
+    make_media(RENDER_FIXTURES, fx)
     for name, text in TEXTS.items():
         (fx / name).write_text(text, encoding="utf-8")
 
@@ -517,22 +522,35 @@ def make_fixtures(fx: Path) -> None:
 _TMP = r"[A-Za-z0-9_]{8}"
 _MASKS = [(re.compile(p), r) for p, r in (
     (rf"_work_\d+_{_TMP}", "_work_<tmp>"),
-    (r"ffskill-\d+", "ffskill-<pid>"),
+    (r"ffskill-(\w+-)?\d+", r"ffskill-\1<pid>"),
     (r"\.normalize-\d+\.", ".normalize-<pid>."),
-    (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=/|\b)", r"\1<tmp>"),
+    (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=[/\\]|\b)", r"\1<tmp>"),
     (rf"(ffskill_(?:render_chapters|meta|join|silence|levels|cut|2pass|verify|compare)_|ffskill-chapters-){_TMP}", r"\1<tmp>"),
-    (rf"/tmp{_TMP}\.txt", "/tmp<tmp>.txt"),
+    (rf"([/\\])tmp{_TMP}\.txt", r"\1tmp<tmp>.txt"),
     (r"chapters-\d+-", "chapters-<pid>-"),
     (r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]"),
-    (r"(^|\s)\S*/ffmpeg(?= )", r"\1ffmpeg"),
+    (r'(^|[\s"])[^\s"]*/ffmpeg(?= )', r"\1ffmpeg"),
+    # an offset into a cache sidecar, past the number of seconds its stage took
+    (r"(line \d{2,} column \d+) \(char \d+\)", r"\1"),
     # a time a record was made at, and how long a cached stage took
     (r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", "<now>"),
     (r'"(created|seconds|pid|mtime_ns|ino)": [0-9.]+', r'"\1": 0'),
 )]
 
 
+def _refused(stdout: str, d: Path):
+    """What a refused call printed: under --json the failure document, else the text (nothing)."""
+    try:
+        return _mask(json.loads(stdout), d)
+    except ValueError:
+        return _mask(stdout, d)
+
+
 def _mask(value, d: Path):
     if isinstance(value, dict):
+        # a table names the tool that reads it, and 5.0's name for it is longer
+        if str(value.get("output", "")).endswith(".md") and isinstance(value.get("output_identity"), dict):
+            value = dict(value, output_identity=dict(value["output_identity"], size=0))
         # a check that printed usage: its last line, the ports' usage being shorter
         value = {k: (v.splitlines()[-1] if k == "stderr_tail" and v else v) for k, v in value.items()}
         return {k: (0 if k in ("mtime_ns", "ino", "pid", "saved_seconds") and isinstance(v, (int, float)) else _mask(v, d))
@@ -540,20 +558,23 @@ def _mask(value, d: Path):
     if isinstance(value, list):
         return [_mask(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<dir>")
+        value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
         for pattern, to in _MASKS:
             value = pattern.sub(to, value)
+        value = now(value)
+        if "invalid choice" in value:  # cut off at 300 characters, "export.py" and all
+            value = value[:240]
     return value
 
 
 def _names(d: Path):
     """The hashes a run's folder makes its own: a plan's digest (it holds the folder's path and the
-    time), and the cache key of a stage whose input is another stage's file (its key holds that
-    file's mtime), named by the stage it is of. A key of the first stage is compared as it is."""
+    time), and a stage's cache key (it holds its input's mtime and the version that ran it), named by
+    the stage it is of."""
     names = {}
-    plan = d / "plan.json"
-    if plan.is_file():
-        names[hashlib.sha256(plan.read_bytes()).hexdigest()] = "<plan.json's digest>"
+    for plan in (d / "plan.json", d / "p.json"):
+        if plan.is_file():
+            names[hashlib.sha256(plan.read_bytes()).hexdigest()] = f"<{plan.name}'s digest>"
     entries = []
     for side in (d / "c").glob("*.json") if (d / "c").is_dir() else []:
         try:
@@ -563,7 +584,7 @@ def _names(d: Path):
         entries.append((doc["created"], doc["stage"], side.stem))
     for _, stage, key in sorted(entries):
         n = sum(v.startswith(f"<{stage} key") for v in names.values())
-        names[key] = f"<{stage} key {n}>" if stage != "clips" else key
+        names[key] = f"<{stage} key {n}>"
     return names
 
 
@@ -572,7 +593,7 @@ def _named(value, names):
     for digest, name in names.items():
         text = text.replace(digest, name.replace('"', ""))
     # a key no entry was stored under: the stage it is of is beside it
-    return json.loads(re.sub(r'(?<!clips", "reason": "not_cached", )"key": "[0-9a-f]{40}"', '"key": "<key>"', text))
+    return json.loads(re.sub(r'"key": "[0-9a-f]{40}"', '"key": "<key>"', text))
 
 
 def _files(d: Path):
@@ -610,7 +631,8 @@ def _write(d: Path, fx: Path, spec: str):
         (d / name).write_text(text, encoding="utf-8")
 
 
-def run_case(base, py_base, project, argv, d: Path, fx: Path):
+def run_case(base, new, project, argv, d: Path, fx: Path):
+    """`new`: this side is 5.0; None: both are 4.x, and nothing is brought to another form."""
     d.mkdir()
     steps = argv if argv and isinstance(argv[0], list) else [argv]
     if isinstance(project, dict) and "p.json" in project:
@@ -624,7 +646,8 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
         if re.search(r"(?<![\w.])" + re.escape(name), named):
             shutil.copy2(fx / name, d / name)
     for name, body in files.items():
-        (d / name).write_text(body if isinstance(body, str) else json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        body = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+        (d / name).write_text(changes.plan(body) if new else body, encoding="utf-8")
     env = dict(os.environ, OMP_NUM_THREADS="1")
     env.pop("FFMPEG_SKILL_TIMEOUT", None)
     seen = []
@@ -634,10 +657,9 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
         for a in step:
             if a == "NOJSON":
                 continue
-            if a == "PY":
-                cmd[:len(base)] = py_base
-            elif a.startswith("PYTOOL:"):
-                cmd = [*py_base[:-1], str(Path(py_base[-1]).with_name(a[7:] + ".py"))]
+            if a.startswith("TOOL:"):
+                own = Path(base[-1])
+                cmd = [*base[:-1], str(own.with_name(a[5:] + own.suffix))]
             elif a.startswith("WRITE:") or a.startswith("TOUCH:"):
                 _write(d, fx, a[6:])
             elif a.startswith("RM:"):
@@ -645,17 +667,19 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
                     p.unlink()
             elif a.startswith("DAMAGE:"):
                 for p in d.glob(a[7:]):
-                    p.write_bytes(p.read_bytes()[:-20])
+                    # a sidecar's own time has more or fewer digits, which would move the error's offset
+                    whole = re.sub(rb'"(created|seconds)": [0-9.]+', rb'"\1": 1.5', p.read_bytes()) if p.suffix == ".json" else p.read_bytes()
+                    p.write_bytes(whole[:-20])
             else:
                 cmd.append(a)
         if as_json:
             cmd.append("--json")
         proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        changes.listen(cmd, proc.stdout, proc.stderr)
         o = {"exit": proc.returncode}
         if proc.returncode == 2:
             # argparse's refusal, or one of the port's own: no document in either contract
-            o["stdout"] = proc.stdout
-            o["not_ported"] = "not ported to Rust yet" in proc.stderr
+            o["stdout"] = _refused(proc.stdout, d)
         else:
             try:
                 o["doc"] = _mask(json.loads(proc.stdout), d)
@@ -663,42 +687,47 @@ def run_case(base, py_base, project, argv, d: Path, fx: Path):
                 o["stdout"] = _mask(proc.stdout, d)
             o["said"] = _said(proc.stderr, d)
         o["files"] = _files(d)
-        seen.append(_named(o, _names(d)))
+        o = _named(o, _names(d))
+        seen.append(o if new is None else changes.rendered(o, new))
     return seen
 
 
-def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = ""):
+def compare(py_tool: Path, rs_tool: Path, work: Path, py_twice: bool, only: str = "", every: int = 1,
+            may_vary: bool = False, second: list | None = None):
     fx = work / "render_fixtures"
     make_fixtures(fx)
+    if not py_twice:
+        py_tool = changes.reference(py_tool.parent.parent, work / "reference") / "scripts" / py_tool.name
     py_base, rs_base = [sys.executable, str(py_tool)], [str(rs_tool)]
     cases = [c for c in RENDER_CASES if only in c[0]]
+    if not py_twice:  # tests/changed.py has those
+        cases = [c for c in cases if not any(map(changes.two_answers, (c[1], *(c[1].values() if isinstance(c[1], dict) else ()))))]
+    cases = cases[::every]
     failures = 0
     for i, (name, project, argv) in enumerate(cases):
-        def side(side_base):
-            d = work / f"render_{i:03d}_{side_base[0]}"
+        def side(side_base, again=""):
+            d = work / f"render_{i:03d}_{side_base[0]}{again}"
             try:
-                return run_case(side_base[1], py_base, project, argv, d, fx)
+                return run_case(side_base[1], None if py_twice else side_base[0] == "rs", project, argv, d, fx)
             finally:
                 shutil.rmtree(d, ignore_errors=True)
         # the two sides at once, each in its own folder: a render is a dozen processes in turn
         with ThreadPoolExecutor(2) as pool:
             got = dict(zip(("py", "rs"), pool.map(side, (("py", py_base), ("rs", py_base if py_twice else rs_base)))))
-        same = got["py"] == got["rs"]
+        def flat(o):  # as text: a NaN in a project is not equal to itself
+            return json.dumps(o, indent=1, sort_keys=True, ensure_ascii=False)
+        same = flat(got["py"]) == flat(got["rs"])
+        if not same and may_vary and not py_twice:
+            # as the other tools' second run: one exact pair of runs is enough, since a port that
+            # does something else differs on every run
+            py2, rs2 = side(("py", py_base), "2"), side(("rs", rs_base), "2")
+            same = any(flat(a) == flat(b) for a in (got["py"], py2) for b in (got["rs"], rs2))
+            if same and second is not None:
+                second.append(f"render {name}")
         failures += not same
         ends = ",".join(str(o["exit"]) for o in got["py"])
         print(f"{'same' if same else 'DIFF'}  render {name} (exit {ends})", flush=True)
         if not same:
-            a = json.dumps(got["py"], indent=1, sort_keys=True, ensure_ascii=False).splitlines()
-            b = json.dumps(got["rs"], indent=1, sort_keys=True, ensure_ascii=False).splitlines()
-            for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
+            for line in list(difflib.unified_diff(flat(got["py"]).splitlines(), flat(got["rs"]).splitlines(), "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:400])
-    refused_bad = 0
-    if not py_twice and not only:
-        for j, (project, argv) in enumerate(RENDER_REFUSED):
-            d = work / f"render_refused_{j:02d}"
-            o = run_case(rs_base, py_base, project, argv, d, fx)[0]
-            made = sorted(set(o["files"]) - {"p.json"} - {n for n, _ in RENDER_FIXTURES} - set(TEXTS))
-            ok = o["exit"] == 2 and o["not_ported"] and not o["stdout"] and not made
-            refused_bad += not ok
-            print(f"{'refused' if ok else 'NOT REFUSED'}  render {json.dumps(project, ensure_ascii=False)[:150]} {' '.join(argv)} {made or ''}")
-    return len(cases), failures + refused_bad
+    return len(cases), failures

@@ -1,10 +1,11 @@
 //! The picture-level measurements of `_common.probe`: signalstats' luma/saturation summary and
 //! its Log guess (analyze_levels: color.py --correct's `measurements`), and the exact share of
 //! luma and chroma samples outside a standard's legal range (measure_signal_range: color.py
-//! --legalize's read-back), with the code limits of each standard (legal_limits).
+//! --legalize's read-back, and check --levels), with the code limits of each standard (legal_limits).
 
 use crate::analysis::{PROBED_VIDEO, run_analysis, seek_args};
 use crate::decision::escape_filter_path;
+use crate::probe::{Role, probe};
 use crate::round_to;
 use crate::runner::{make_temp_dir, remove_temp_dir, require_tool};
 use crate::state::parse_py_float;
@@ -109,16 +110,11 @@ pub fn analyze_levels(path: &str) -> Value {
         get("YMAX").map(|v| fmax(v)).unwrap_or(255.0),
     );
     let (mut yavg, mut sat) = (mean("YAVG"), mean("SATAVG"));
-    let mut scale = 1.0;
-    if ymax > 255.0 || yavg > 255.0 {
-        scale = if ymax <= 1023.0 {
-            1.0 / 4.0
-        } else if ymax <= 4095.0 {
-            1.0 / 16.0
-        } else {
-            1.0 / 256.0
-        };
-    }
+    // the numbers are in the depth of the planes, which is the pixel format's to say: a dark 10-bit
+    // picture stays under code 255 as well
+    let picture = probe(path, Role::Inspect);
+    let depth = component_depth(picture["video"]["pix_fmt"].as_str().unwrap_or(""));
+    let scale = 1.0 / f64::from(1 << (depth.clamp(8, 16) - 8));
     ymin *= scale;
     ymax *= scale;
     yavg *= scale;
@@ -146,7 +142,7 @@ pub fn analyze_levels(path: &str) -> Value {
         "saturation_avg": round_to(sat, 1),
         "looks_like_log": looks_log,
         "note": if looks_log {
-            "flat, low-contrast, desaturated picture tagged as SDR: probably a Log profile (S-Log/V-Log/C-Log). Apply the camera's conversion LUT with color.py --lut"
+            "flat, low-contrast, desaturated picture tagged as SDR: probably a Log profile (S-Log/V-Log/C-Log). Apply the camera's conversion LUT with ffmpeg-skill color --lut"
         } else {
             "contrast and saturation look like normal display-referred SDR"
         },
@@ -280,9 +276,30 @@ fn summary(frames: &[&Row]) -> Map<String, Value> {
     m
 }
 
-/// measure_signal_range(path, standard, window=0, bit_depth=depth): None when the measurement is
-/// not whole. Only the whole-clip summary (window 0) is ported.
-pub fn measure_signal_range(path: &str, standard: &str, bit_depth: i64) -> Option<Value> {
+/// component_depth(pix_fmt): the bits a plane really holds, from ffmpeg's own table: nv12 is 8 bits,
+/// whatever its name says.
+pub fn component_depth(pix_fmt: &str) -> i64 {
+    let cmd = [&require_tool("ffmpeg"), "-hide_banner", "-pix_fmts"];
+    let out = run_analysis(cmd.map(String::from).to_vec(), false, false);
+    let depth = |line: &str| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let [_, name, _, _, depths] = columns[..] else {
+            return None;
+        };
+        (name == pix_fmt).then(|| depths.split('-').next()?.parse::<i64>().ok())?
+    };
+    let known = out.stdout.lines().find_map(depth).filter(|d| *d != 0);
+    known.unwrap_or_else(|| crate::probe::bit_depth(pix_fmt))
+}
+
+/// measure_signal_range(path, standard, window, bit_depth): the whole clip, and every `window` seconds of
+/// it unless that is 0. None when the measurement is not whole.
+pub fn measure_signal_range(
+    path: &str,
+    standard: &str,
+    window: f64,
+    bit_depth: i64,
+) -> Option<Value> {
     let ffmpeg = require_tool("ffmpeg");
     let ((ylo, yhi), (clo, chi)) = legal_limits(standard, bit_depth);
     let top = (1i64 << bit_depth) - 1;
@@ -294,7 +311,7 @@ pub fn measure_signal_range(path: &str, standard: &str, bit_depth: i64) -> Optio
         out(clo, chi)
     );
     let tmp = make_temp_dir("ffskill_levels_");
-    let stats_file = format!("{tmp}/stats.txt");
+    let stats_file = crate::os::path_join(&tmp, "stats.txt");
     let (pre, head) = seek_args(path, 0.0, None);
     let vf = format!(
         "{head}signalstats=stat=brng,metadata=print:file={},{mask},signalstats,metadata=print:file=-",
@@ -356,8 +373,27 @@ pub fn measure_signal_range(path: &str, standard: &str, bit_depth: i64) -> Optio
     doc.insert("reference".into(), json!(reference(standard)));
     doc.insert("bit_depth".into(), json!(bit_depth));
     doc.insert("legal".into(), json!({"y": [ylo, yhi], "c": [clo, chi]}));
-    doc.insert("window_seconds".into(), json!(0));
+    let parted = window > 0.0;
+    doc.insert(
+        "window_seconds".into(),
+        if parted { json!(window) } else { json!(0) },
+    );
     doc.extend(summary(&refs));
-    doc.insert("windows".into(), json!([]));
+    let mut parts: std::collections::BTreeMap<i64, Vec<&Row>> = Default::default();
+    for (i, row) in rows.iter().enumerate().filter(|_| parted) {
+        let at = row.t.unwrap_or(i as f64);
+        parts
+            .entry((at / window).floor() as i64)
+            .or_default()
+            .push(row);
+    }
+    let windows = parts.iter().map(|(i, rows)| {
+        let mut w = Map::new();
+        w.insert("start".into(), json!(round_to(*i as f64 * window, 3)));
+        w.insert("end".into(), json!(round_to((i + 1) as f64 * window, 3)));
+        w.extend(summary(rows));
+        Value::Object(w)
+    });
+    doc.insert("windows".into(), windows.collect());
     Some(Value::Object(doc))
 }

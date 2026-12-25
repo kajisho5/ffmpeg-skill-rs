@@ -4,9 +4,10 @@
 //! or RGB source, the constant-rate conform of a VFR source (and the timecode it relabels), the
 //! default output name, and the small number formats.
 
+use crate::clock::{TimeErr, fmt_smpte_time, parse_time, read_time};
 use crate::py::{g, round_int};
 use crate::runner::{ffmpeg_encoders, ffmpeg_version};
-use crate::state::{die_hint, refuse, st, warn};
+use crate::state::{die_hint, record_fallback, refuse, st, warn};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 
@@ -97,7 +98,7 @@ pub fn hdr_line_matrix(v: &Value) -> String {
 pub fn source_transfer(v: &Value) -> String {
     match s(v, "color_transfer") {
         Some(t) => t.to_string(),
-        None if truthy(&v["hdr_signal"]) => "arib-std-b67".into(),
+        None if truthy(&v["hdr"]) => "arib-std-b67".into(),
         None => "bt2020-10".into(),
     }
 }
@@ -326,26 +327,6 @@ fn x265_hdr_params(v: &Value) -> String {
     }
 }
 
-fn x265_hdr_default(v: &Value, crf: i64, preset: &str) -> Vec<String> {
-    let mut a: Vec<String> = vec![
-        "-c:v".into(),
-        "libx265".into(),
-        "-preset".into(),
-        preset.into(),
-        "-crf".into(),
-        (crf + 2).min(51).to_string(),
-        "-pix_fmt".into(),
-        "yuv420p10le".into(),
-        "-tag:v".into(),
-        "hvc1".into(),
-        "-x265-params".into(),
-        x265_hdr_params(v),
-    ];
-    a.extend(hdr_tag_args(v));
-    a.extend(["-movflags".into(), "+faststart".into()]);
-    a
-}
-
 fn clamped_crf(encoder: &str, value: i64, top: i64, requested: i64) -> i64 {
     if value <= top {
         return value;
@@ -381,7 +362,7 @@ fn svt_preset(p: &str) -> i64 {
     }
 }
 
-/// decision._cpu_encoder_args: (--codec, --quality, --preset, source) as encoder options.
+/// decision.encoder_args: (--codec, --quality, --preset, source) as encoder options.
 pub fn encoder_args(codec: &str, crf: i64, preset: &str, meta: &Value) -> Vec<String> {
     encoder_args_keep(codec, crf, preset, meta, true)
 }
@@ -389,6 +370,27 @@ pub fn encoder_args(codec: &str, crf: i64, preset: &str, meta: &Value) -> Vec<St
 /// encoder_args(codec, crf, preset, meta, keep_bt709): with keep_bt709=False the SDR line carries
 /// no BT.709 tags (color.py --retag's re-encode labels the frames itself).
 fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bool) -> Vec<String> {
+    let cpu = cpu_encoder_args(codec, crf, preset, meta, keep);
+    crate::gpu::or_chip(codec, crf, meta, keep, cpu)
+}
+
+/// x264_args(crf, preset): the SDR line, tagged BT.709 or not.
+fn x264_line(crf: i64, preset: &str, keep: bool) -> Vec<String> {
+    let cpu = match keep {
+        true => x264_raw(crf, preset),
+        false => x264_raw_untagged(crf, preset),
+    };
+    crate::gpu::or_chip("h264", crf, &Value::Null, keep, cpu)
+}
+
+/// _cpu_encoder_args(codec, crf, preset, meta, keep_bt709): a codec's line on the CPU.
+pub fn cpu_encoder_args(
+    codec: &str,
+    crf: i64,
+    preset: &str,
+    meta: &Value,
+    keep: bool,
+) -> Vec<String> {
     let v = video(meta);
     let hdr = truthy(&v["bt2020_or_hdr"]);
     match codec {
@@ -397,7 +399,7 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
                 let what = s(v, "hdr_format").unwrap_or("BT.2020");
                 die_hint(
                     format!("--codec h264 cannot carry HDR ({what}): 8-bit H.264 is SDR only"),
-                    "run color.py --to-sdr first, or use --codec hevc / av1 / prores, which keep the source's HDR",
+                    "run ffmpeg-skill color --to-sdr first, or use --codec hevc / av1 / prores, which keep the source's HDR",
                 );
             }
             if keep {
@@ -460,7 +462,8 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
             let pix = if hdr { "yuv420p10le" } else { "yuv420p" };
             let encs = ffmpeg_encoders();
             let mut a: Vec<String>;
-            if encs.contains("libsvtav1") {
+            // with a list that cannot be read, the encoder most builds have
+            if encs.is_empty() || encs.contains("libsvtav1") {
                 a = vec![
                     "-c:v".into(),
                     "libsvtav1".into(),
@@ -484,10 +487,45 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
                     }
                     a.extend(extra);
                 }
+            } else if encs.contains("libaom-av1") {
+                // the slower AV1 encoder, with its own CRF scale and speed setting
+                record_fallback(
+                    "--codec av1: this ffmpeg build has no libsvtav1 (SVT-AV1), so libaom-av1 encodes instead (slower; -cpu-used 6, its own CRF scale)",
+                    "av1_encoder_libaom",
+                    vec![
+                        ("wanted", json!("libsvtav1")),
+                        ("used", json!("libaom-av1")),
+                    ],
+                );
+                let crf = clamped_crf("libaom-av1", crf, 63, crf).to_string();
+                a = [
+                    "-c:v",
+                    "libaom-av1",
+                    "-crf",
+                    &crf,
+                    "-b:v",
+                    "0",
+                    "-cpu-used",
+                    "6",
+                    "-row-mt",
+                    "1",
+                    "-pix_fmt",
+                    pix,
+                ]
+                .map(String::from)
+                .to_vec();
+                if hdr {
+                    a.extend(hdr_tag_args(v));
+                } else if keep {
+                    a.extend(sdr_bt709("libaom-av1").1);
+                }
             } else {
-                crate::state::not_ported(
-                    "ffmpeg-skill",
-                    "--codec av1 on a build without libsvtav1",
+                refuse(
+                    "missing_tool",
+                    "encoder_missing",
+                    "--codec av1 needs an AV1 encoder (libsvtav1 or libaom-av1) and this ffmpeg build has neither",
+                    Some("install an ffmpeg built with SVT-AV1 (most distribution builds are), or use --codec hevc".into()),
+                    json!({"codec": "av1", "encoders": ["libsvtav1", "libaom-av1"]}),
                 );
             }
             a.extend(["-movflags".into(), "+faststart".into()]);
@@ -530,15 +568,17 @@ fn encoder_args_keep(codec: &str, crf: i64, preset: &str, meta: &Value, keep: bo
 /// decision.video_args(meta, crf, preset): the encoder line that keeps what the source is.
 pub fn video_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     let codec = st().codec.clone();
+    let alpha = st().alpha_line.is_some();
     let v = video(meta);
-    let keeps_tags = codec.as_deref() == Some("prores");
-    let mut fix = if keeps_tags {
+    let mut fix = if crate::color::keeps_source_tags() {
         vec![]
     } else {
         bt709_matrix_args(meta)
     };
     let rgb_hdr = hdr_rgb_matrix_args(meta);
-    fix = if !rgb_hdr.is_empty() {
+    fix = if alpha {
+        fix
+    } else if !rgb_hdr.is_empty() {
         rgb_hdr
     } else if truthy(&v["bt2020_or_hdr"]) {
         vec![]
@@ -548,9 +588,9 @@ pub fn video_args(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
     let mut line = if let Some(c) = codec {
         encoder_args(&c, crf, preset, meta)
     } else if !truthy(&v["bt2020_or_hdr"]) {
-        x264_raw(crf, preset)
+        x264_line(crf, preset, true)
     } else {
-        x265_hdr_default(v, crf, preset)
+        encoder_args("hevc", crf, preset, meta)
     };
     line.extend(fix);
     line
@@ -705,10 +745,10 @@ pub fn limit_denominator(f: Frac, max_d: i128) -> Frac {
 
 pub fn exact_rate(fps: f64) -> Frac {
     exact_rate_opt(fps).unwrap_or_else(|| {
-        crate::state::not_ported(
-            "ffmpeg-skill",
-            "a timecode relabel at a frame rate no timeline can use",
-        )
+        crate::state::die(format!(
+            "frame rate {} is not usable for a timeline",
+            crate::py_float(fps)
+        ))
     })
 }
 
@@ -951,20 +991,13 @@ pub fn with_cfr(chain: &str, meta: &Value, fps: Option<&Rate>) -> String {
 
 /// <stem>_<suffix>.<ext>, .mp4 for a WebM source or one without an extension.
 pub fn default_output(input: &str, suffix: &str) -> String {
-    let (dir, name) = match input.rfind('/') {
-        Some(i) => (&input[..=i], &input[i + 1..]),
-        None => ("", input),
+    let ext = crate::os::path_suffix(input);
+    let new_ext = match ext.trim_start_matches('.') {
+        "" => "mp4",
+        e if e.eq_ignore_ascii_case("webm") => "mp4",
+        e => e,
     };
-    let ext = crate::runner::ext_of(name);
-    let stem = &name[..name.len() - ext.len()];
-    let new_ext = if ext.to_lowercase() == ".webm" {
-        "mp4".to_string()
-    } else if ext.len() > 1 {
-        ext[1..].to_string()
-    } else {
-        "mp4".to_string()
-    };
-    crate::runner::file_arg(&format!("{dir}{stem}_{suffix}.{new_ext}"))
+    default_output_ext(input, suffix, new_ext)
 }
 
 /// `12.345s`, or `?s` with no duration.
@@ -981,25 +1014,6 @@ pub fn even(n: f64) -> i64 {
     if v % 2 == 0 { v } else { v + 1 }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn limit_denominator_matches_python() {
-        assert_eq!(limit_denominator(frac_of_f64(25.0), 1001), (25, 1));
-        assert_eq!(limit_denominator(frac_of_f64(12.5), 1001), (25, 2));
-        assert_eq!(
-            limit_denominator(frac_of_f64(3.141592653589793), 1000),
-            (355, 113)
-        );
-    }
-    #[test]
-    fn labels() {
-        assert_eq!(tc_label(90000 * 25 / 25, (25, 1), false), "01:00:00:00");
-        assert_eq!(tc_label(107892, (30000, 1001), true), "01:00:00;00");
-    }
-}
-
 // ---- the time and frame helpers reverse, pad and background use --------------------------------
 
 /// rate_text(fps): a rational --fps exactly (30000/1001), any other rate as `g`.
@@ -1010,121 +1024,38 @@ pub fn rate_text(fps: Option<&Rate>, default: f64) -> String {
     }
 }
 
-/// Why parse_time() could not read a time: a SMPTE time with no rate, or anything else.
-pub enum TimeError {
-    MissingFps(String),
-    Bad(String),
-}
-
-/// The plain number one composite field is: \s*(?:\d+(?:\.\d*)?|\.\d+)\s*
-fn plain_field(p: &str) -> bool {
-    let t = p.trim_matches(|c: char| c.is_whitespace());
-    let (a, b) = match t.split_once('.') {
-        Some((a, b)) => (a, Some(b)),
-        None => (t, None),
+/// The source's own rate (`times` it) with its exact text: probe()'s `fps` is 29.97 for 30000/1001,
+/// which a filter and -r read back as 2997/100. A variable-rate source has an average only.
+pub fn source_rate(meta: &Value, times: i128) -> Rate {
+    let v = video(meta);
+    let fps = v["fps"].as_f64().filter(|f| *f != 0.0).unwrap_or(30.0);
+    let keys: &[&str] = if truthy(&v["variable_frame_rate_suspected"]) {
+        &[]
+    } else {
+        &["r_frame_rate", "avg_frame_rate"]
     };
-    let digits = |s: &str| s.chars().all(|c| c.is_ascii_digit());
-    match b {
-        None => !a.is_empty() && digits(a),
-        Some(b) => digits(a) && digits(b) && (!a.is_empty() || !b.is_empty()),
-    }
-}
-
-pub fn ntsc_rate(fps: f64) -> f64 {
-    let whole = round_int(fps * 1.001);
-    if [24, 30, 48, 60, 120].contains(&whole)
-        && (fps - whole as f64 / 1.001).abs() < 0.01
-        && (fps - whole as f64).abs() > 0.01
-    {
-        return whole as f64 * 1000.0 / 1001.0;
-    }
-    fps
-}
-
-/// decision.parse_time(value, fps) with bounded=True.
-pub fn parse_time(value: &str, fps: Option<f64>) -> Result<f64, TimeError> {
-    let bad = |m: String| Err(TimeError::Bad(m));
-    let mut v = value.trim().replace(',', ".");
-    let mut fps = fps;
-    if v.is_empty() {
-        return bad("empty time".into());
-    }
-    if v.contains('@') {
-        let (head, rate) = v.rsplit_once('@').unwrap();
-        let (head, rate) = (head.to_string(), rate.to_string());
-        if head.contains('@') {
-            return bad(format!("'{value}': only one @fps suffix is allowed"));
-        }
-        let Some(f) = crate::state::parse_py_float(&rate) else {
-            return bad(format!(
-                "bad @fps suffix in '{value}' (expected a number such as @29.97)"
-            ));
+    for key in keys {
+        let Some((n, d)) = v[*key].as_str().and_then(|t| t.split_once('/')) else {
+            continue;
         };
-        if !f.is_finite() || f <= 0.0 {
-            return bad(format!(
-                "bad @fps suffix in '{value}': the rate must be a positive, finite number"
-            ));
-        }
-        if head.split(':').count() != 4 {
-            return bad(format!(
-                "'{value}': the @fps suffix belongs to an hh:mm:ss:ff timecode, not to seconds or mm:ss"
-            ));
-        }
-        v = head;
-        fps = Some(f);
-    }
-    let parts: Vec<&str> = v.split(':').collect();
-    if parts.len() > 1 && parts.iter().any(|p| !plain_field(p)) {
-        return bad(format!(
-            "'{value}': not a time (each field is a plain number)"
-        ));
-    }
-    if parts.len() > 1
-        && parts.len() < 5
-        && parts.iter().enumerate().any(|(i, p)| {
-            (1..3).contains(&i) && p.trim().parse::<f64>().map(|x| x >= 60.0).unwrap_or(false)
-        })
-    {
-        return bad(format!(
-            "'{value}': not a time (minutes and seconds are 0-59)"
-        ));
-    }
-    if parts.len() == 4 {
-        let Some(fps) = fps.filter(|f| *f > 0.0) else {
-            return Err(TimeError::MissingFps(format!(
-                "'{value}' looks like an hh:mm:ss:ff SMPTE timecode, but no fps was given to convert its frame count to seconds (append @fps, e.g. {value}@29.97, or use seconds / mm:ss / hh:mm:ss.ms)"
-            )));
+        let (Ok(n), Ok(d)) = (n.parse::<i128>(), d.parse::<i128>()) else {
+            continue;
         };
-        let f = parts[3];
-        if f.contains('.') {
-            return bad(format!("bad SMPTE timecode: {value}"));
+        if d == 0 || (n as f64 / d as f64 - fps).abs() >= 0.001 {
+            continue;
         }
-        let int = |s: &str| s.trim().parse::<i128>().unwrap_or(0);
-        let (frame, whole) = (int(f), round_int(fps) as i128);
-        if !(0 <= frame && frame < whole) {
-            return bad(format!(
-                "bad SMPTE timecode '{value}': frame {frame} is out of range for {} fps (0-{})",
-                g(fps),
-                whole - 1
-            ));
-        }
-        let total = (int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])) * whole + frame;
-        return Ok(total as f64 / ntsc_rate(fps));
-    }
-    if parts.len() > 3 {
-        return bad(format!("bad time: {value}"));
-    }
-    let mut total = 0.0;
-    for part in &parts {
-        match crate::state::parse_py_float(part) {
-            Some(x) => total = total * 60.0 + x,
-            None => return bad(format!("'{value}': not a time")),
+        let gg = gcd(n * times, d).max(1);
+        let (n, d) = (n * times / gg, d / gg);
+        let text = if d == 1 {
+            n.to_string()
+        } else {
+            format!("{n}/{d}")
+        };
+        if let Ok(rate) = fps_value(&text) {
+            return rate;
         }
     }
-    if !total.is_finite() {
-        return bad(format!("'{value}': not a time (it is not finite)"));
-    }
-    Ok(total)
+    fps_value(&g(fps * times as f64)).expect("a source's rate")
 }
 
 /// decision.time_arg(value, flag, fps): parse_time() or a `kind: input` refusal naming the flag,
@@ -1136,7 +1067,7 @@ pub fn time_arg(value: &str, flag: &str, fps: Option<f64>) -> f64 {
 /// time_arg(value, flag, fps, source=meta): a time in another input than the first, whose SMPTE
 /// hint is judged against that input's own timecode and length.
 pub fn time_arg_in(value: &str, flag: &str, fps: Option<f64>, source: Option<&Value>) -> f64 {
-    match parse_time(value, fps) {
+    match read_time(value, fps) {
         Ok(t) => {
             // a point or a length is not before the start; an offset reads its sign first
             if t < 0.0 {
@@ -1145,20 +1076,20 @@ pub fn time_arg_in(value: &str, flag: &str, fps: Option<f64>, source: Option<&Va
                     crate::py::repr(value)
                 ));
             }
-            // 1e308 s overflowed a frame count
-            if t.abs() > 2f64.powi(53) / 1000.0 {
+            // `pad --start 1e9` would write black for days
+            if t.abs() > 3.6e6 {
                 crate::state::die(format!(
-                    "{flag} {} is past 9007199254740 s, where a time is no longer held to the millisecond",
+                    "{flag} {} is more than a thousand hours: no file here is that long",
                     crate::py::repr(value)
                 ));
             }
             remember_smpte_hint(value, flag, fps, t, source);
             t
         }
-        Err(TimeError::MissingFps(e)) => {
+        Err(TimeErr::MissingFps(e)) => {
             crate::state::die(format!("{flag} {}: {e}", crate::py::repr(value)))
         }
-        Err(TimeError::Bad(e)) => crate::state::die(format!(
+        Err(TimeErr::Bad(e) | TimeErr::Field(e)) => crate::state::die(format!(
             "{flag} {}: {e} (use seconds, mm:ss, hh:mm:ss.ms, or hh:mm:ss:ff at the source's fps or with an explicit @fps suffix)",
             crate::py::repr(value)
         )),
@@ -1396,6 +1327,13 @@ pub fn silence_filter(rate: Option<i64>, lead: Option<f64>, tail: Option<f64>) -
     parts.join(",")
 }
 
+fn too_long(seconds: f64) -> ! {
+    crate::state::die(format!(
+        "{} s of still picture are more than can be counted in frames",
+        crate::py::g(seconds)
+    ))
+}
+
 /// tpad_length(seconds, meta): how long tpad=start_duration={seconds:.3f} really pads.
 pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
     let v = video(meta);
@@ -1412,7 +1350,7 @@ pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
     let neg = text.starts_with('-');
     let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
     let Ok(m) = digits.parse::<i128>() else {
-        crate::state::not_ported("ffmpeg-skill", "a padding too long to count in frames");
+        too_long(seconds);
     };
     let m = if neg { -m } else { m };
     // floor(m/1000 * n/d + 1/2)
@@ -1420,27 +1358,13 @@ pub fn tpad_length(seconds: f64, meta: &Value) -> f64 {
         m.checked_mul(exact.0)
             .and_then(|x| x.checked_mul(2))
             .and_then(|x| x.checked_add(1000 * exact.1))
-            .unwrap_or_else(|| {
-                crate::state::not_ported("ffmpeg-skill", "a padding too long to count in frames")
-            }),
+            .unwrap_or_else(|| too_long(seconds)),
         2000 * exact.1,
     );
     let frames = num.div_euclid(den);
     // float(Fraction(frames) / exact), correctly rounded
     let q = frac(frames * exact.1, exact.0);
     q.0 as f64 / q.1 as f64
-}
-
-/// fmt_smpte_time(seconds, fps): non-drop hh:mm:ss:ff, counted at parse_time()'s rate.
-fn fmt_smpte_time(seconds: f64, fps: f64) -> String {
-    let seconds = seconds.max(0.0);
-    let whole = round_int(fps) as i128;
-    let total = round_int(seconds * ntsc_rate(fps)) as i128;
-    let frame = total.rem_euclid(whole);
-    let secs = total.div_euclid(whole);
-    let (h, rem) = (secs.div_euclid(3600), secs.rem_euclid(3600));
-    let (m, sec) = (rem.div_euclid(60), rem.rem_euclid(60));
-    format!("{h:02}:{m:02}:{sec:02}:{frame:02}")
 }
 
 /// decision._remember_smpte_hint(): an hh:mm:ss:ff time past the end of a source that carries a
@@ -1491,7 +1415,7 @@ fn remember_smpte_hint(
             start_tc.clone()
         }
     };
-    let Ok(start) = parse_time(&tc, rate) else {
+    let Ok(start) = parse_time(&tc, rate, true) else {
         return;
     };
     let Some(duration) = duration.filter(|d| *d != 0.0) else {
@@ -1612,13 +1536,7 @@ pub fn cfr_at_input(
     if f.is_empty() {
         return graph.to_string();
     }
-    let count = graph.matches(src).count();
-    if count != 1 {
-        crate::state::not_ported(
-            "ffmpeg-skill",
-            &format!("cfr_at_input over a graph that reads {src} {count} times"),
-        );
-    }
+    debug_assert_eq!(graph.matches(src).count(), 1, "{graph} reads {src} once");
     if let Some(o) = origin {
         f = if o != 0.0 {
             format!("setpts=PTS-{o:.6}/TB,{f},settb=AVTB")
@@ -1646,7 +1564,8 @@ pub fn boxblur_chroma_radius(want: i64) -> String {
 /// overlay_format(meta): ":format=yuvNNNp10" for an overlay over a deep picture on a deep line.
 pub fn overlay_format(meta: &Value) -> String {
     let v = video(meta);
-    if v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8) <= 8 {
+    // a line with an alpha plane keeps the format its tool chose
+    if st().alpha_line.is_some() || v["bit_depth"].as_i64().filter(|d| *d != 0).unwrap_or(8) <= 8 {
         return String::new();
     }
     if !(truthy(&v["bt2020_or_hdr"]) || crate::color::keeps_source_tags()) {
@@ -1700,8 +1619,16 @@ pub fn hdr_rgb_matrix_filter(meta: &Value) -> Option<String> {
     ))
 }
 
+/// The same for a line that holds an alpha plane.
+pub fn hdr_rgb_matrix_filter_alpha(meta: &Value) -> Option<String> {
+    hdr_rgb_matrix_filter(meta).map(|f| f.replace("format=yuv444p10le", "format=yuva444p10le"))
+}
+
 /// line_matrix_filter(meta): the conversion video_args(meta)'s line ends with, as a filter.
 pub fn line_matrix_filter(meta: &Value) -> Option<String> {
+    if st().alpha_line.is_some() {
+        return None;
+    }
     hdr_rgb_matrix_filter(meta).or_else(|| {
         if crate::color::keeps_source_tags() || truthy(&video(meta)["bt2020_or_hdr"]) {
             None
@@ -1722,7 +1649,7 @@ pub fn video_args_for_source(crf: i64, preset: &str, source: &Value) -> Vec<Stri
     };
     let mut line = match codec {
         Some(c) => encoder_args(&c, crf, preset, &Value::Null),
-        None => x264_raw(crf, preset),
+        None => x264_line(crf, preset, true),
     };
     line.extend(fix);
     line
@@ -1730,57 +1657,14 @@ pub fn video_args_for_source(crf: i64, preset: &str, source: &Value) -> Vec<Stri
 
 /// default_output(input, suffix, ext): <stem>_<suffix>.<ext>.
 pub fn default_output_ext(input: &str, suffix: &str, ext: &str) -> String {
-    let (dir, name) = match input.rfind('/') {
-        Some(i) => (&input[..=i], &input[i + 1..]),
-        None => ("", input),
-    };
-    let old = crate::runner::ext_of(name);
-    let stem = &name[..name.len() - old.len()];
-    crate::runner::file_arg(&format!("{dir}{stem}_{suffix}.{ext}"))
+    let name = format!("{}_{suffix}.{ext}", crate::os::path_stem(input));
+    crate::runner::file_arg(&crate::os::path_with_name(input, &name))
 }
 
-/// decision.escape_filter_path() on POSIX.
+/// decision.escape_filter_path(): a file's path as a filter option's value.
 pub fn escape_filter_path(path: &str) -> String {
-    // str(Path(path)): repeated and trailing slashes and "." parts dropped
-    let mut p = {
-        let abs = path.starts_with('/');
-        let lead2 = path.starts_with("//") && !path.starts_with("///");
-        let parts: Vec<&str> = path
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .collect();
-        let body = parts.join("/");
-        if lead2 {
-            format!("//{body}")
-        } else if abs {
-            format!("/{body}")
-        } else if body.is_empty() {
-            ".".into()
-        } else {
-            body
-        }
-    };
-    p = p.replace('\\', "\\\\\\\\");
-    if p.split('/').next().unwrap_or("").contains(':') && !p.starts_with('/') {
-        p = format!("./{p}");
-    }
-    p = p.replace(':', "\\\\:");
-    p = p.replace('\'', "\\\\\\'");
-    for ch in [',', ';', '[', ']'] {
-        p = p.replace(ch, &format!("\\{ch}"));
-    }
-    let lead = p.len() - p.trim_start().len();
-    let trail = p.len() - p.trim_end().len();
-    if lead > 0 || trail > 0 {
-        let body = &p[lead..p.len() - trail];
-        let pre: String = p[..lead].chars().map(|c| format!("\\\\{c}")).collect();
-        let post: String = p[p.len() - trail..]
-            .chars()
-            .map(|c| format!("\\\\{c}"))
-            .collect();
-        p = format!("{pre}{body}{post}");
-    }
-    p
+    crate::planfile::reads(path);
+    crate::os::HERE.filter_path(path)
 }
 
 // ---- the helpers sequence, broll, loop, loudness and metadata use -------------------------------
@@ -1952,6 +1836,13 @@ pub fn concat_list_line(path: &str) -> String {
             json!({"path": path}),
         );
     }
+    crate::bounds::refuse_input_outside(path);
+    // the demuxer reads a backslash as an escape: on Windows it is a separator, written `/`
+    let path = if crate::os::WINDOWS {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
     format!("file '{}'", path.replace('\'', "'\\''"))
 }
 
@@ -1964,9 +1855,9 @@ pub fn video_args_mixed(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
         return encoder_args(&c, crf, preset, meta);
     }
     if !truthy(&v["bt2020_or_hdr"]) {
-        x264_raw(crf, preset)
+        x264_line(crf, preset, true)
     } else {
-        x265_hdr_default(v, crf, preset)
+        encoder_args("hevc", crf, preset, meta)
     }
 }
 
@@ -1974,7 +1865,7 @@ pub fn video_args_mixed(meta: &Value, crf: i64, preset: &str) -> Vec<String> {
 /// with that line's matrix.
 pub fn matrix_chain_line(meta: &Value, line: &Value) -> String {
     let lv = video(line);
-    if truthy(&lv["bt2020_or_hdr"]) {
+    if truthy(&lv["bt2020_or_hdr"]) && st().alpha_line.is_none() {
         let v = video(meta);
         if !truthy(&v["bt2020_or_hdr"]) || !is_rgb(meta) {
             return String::new();
@@ -2005,9 +1896,10 @@ pub fn seek_margin(meta: &Value, at: f64) -> f64 {
 /// x264_args(crf, preset, keep_bt709=False): the SDR line with no BT.709 tags and no matrix
 /// conversion.
 pub fn x264_args_untagged(crf: i64, preset: &str) -> Vec<String> {
-    match st().codec.clone() {
+    let codec = st().codec.clone();
+    match codec {
         Some(c) if c != "h264" => encoder_args_keep(&c, crf, preset, &Value::Null, false),
-        _ => x264_raw_untagged(crf, preset),
+        _ => x264_line(crf, preset, false),
     }
 }
 
@@ -2019,5 +1911,24 @@ pub fn no_negative_zero(text: String, zero: &str) -> String {
         zero.to_string()
     } else {
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn limit_denominator_matches_python() {
+        assert_eq!(limit_denominator(frac_of_f64(25.0), 1001), (25, 1));
+        assert_eq!(limit_denominator(frac_of_f64(12.5), 1001), (25, 2));
+        assert_eq!(
+            limit_denominator(frac_of_f64(std::f64::consts::PI), 1000),
+            (355, 113)
+        );
+    }
+    #[test]
+    fn labels() {
+        assert_eq!(tc_label(90000 * 25 / 25, (25, 1), false), "01:00:00:00");
+        assert_eq!(tc_label(107892, (30000, 1001), true), "01:00:00;00");
     }
 }

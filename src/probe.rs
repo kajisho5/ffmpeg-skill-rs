@@ -4,8 +4,9 @@
 //! rotation, the packet ends of NUT, FLV and MPEG-TS). The probe tool prints it; the writing tools
 //! read their input with it and verify their output with it.
 
-use crate::runner::{ext_of, readable, realpath, require_tool, run_quiet};
-use crate::state::{DieOpts, FirstInput, die, die_with, refuse, st};
+use crate::py::py_str;
+use crate::runner::{basename, ext_of, readable, realpath, require_tool, run_quiet};
+use crate::state::{DieOpts, FirstInput, die, die_with, note, refuse, st};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -24,15 +25,56 @@ pub const STILL_EXT: [&str; 10] = [
 ];
 
 /// The media extensions every writing tool's output is probed for (probe.MEDIA_EXT).
-pub const MEDIA_EXT: [&str; 30] = [
-    ".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".ts", ".mts", ".m2ts", ".mxf", ".3gp",
-    ".wmv", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".wav", ".flac", ".mp3", ".m4a", ".aac",
+pub const MEDIA_EXT: [&str; 42] = [
+    ".mp4", ".mov", ".mkv", ".webm", ".m4v", ".avi", ".ts", ".mts", ".m2ts", ".m2t", ".mxf",
+    ".3gp", ".3g2", ".wmv", ".asf", ".mpg", ".mpeg", ".vob", ".flv", ".f4v", ".ogv", ".nut", ".dv",
+    ".y4m", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".wav", ".flac", ".mp3", ".m4a", ".aac",
     ".ogg", ".opus", ".aif", ".aiff", ".caf", ".mka", ".wma", "",
 ];
 
 pub fn is_media_ext(path: &str) -> bool {
     let e = ext_of(path).to_lowercase();
     !e.is_empty() && MEDIA_EXT.contains(&e.as_str())
+}
+
+/// "mono, stereo": the channel layout of each of probe()'s audio_streams, in file order.
+pub fn track_layouts(streams: &Value) -> String {
+    let layout = |s: &Value| match (s["channel_layout"].as_str(), s["channels"].as_i64()) {
+        (Some(l), _) if !l.is_empty() => l.to_string(),
+        (_, Some(1)) => "mono".to_string(),
+        (_, Some(n)) if n != 0 => format!("{n} channels"),
+        _ => "? channels".to_string(),
+    };
+    let all = streams.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    all.iter().map(layout).collect::<Vec<_>>().join(", ")
+}
+
+/// ffprobe's words for a picture stored as two fields. "progressive", "unknown" and none at all
+/// are whole frames as far as the file says.
+const INTERLACED_ORDERS: [&str; 4] = ["tt", "bb", "tb", "bt"];
+
+/// What is said of a file marked interlaced: by the tool asked about the file itself and, for every
+/// other tool, by the runner when a command encodes its picture.
+pub fn interlaced_advice(path: &str) -> String {
+    format!(
+        "{} is marked interlaced: encoded as it is, its two fields become one frame, with comb lines where something moves. Run ffmpeg-skill deinterlace on it first.",
+        basename(path)
+    )
+}
+
+/// Whether a probed picture is marked interlaced.
+pub fn interlaced(video: &Value) -> bool {
+    let order = video["field_order"].as_str();
+    order.is_some_and(|f| INTERLACED_ORDERS.contains(&f))
+}
+
+/// probe(..., advise_deinterlace=True): the file is what was asked about, so it is said here.
+pub fn advise_if_interlaced(path: &str, meta: &Value) {
+    if interlaced(&meta["video"]) {
+        let real = realpath(path);
+        st().interlaced_inputs.retain(|(p, _)| *p != real);
+        note(interlaced_advice(path));
+    }
 }
 
 fn ffprobe(args: &[&str]) -> (bool, String, String) {
@@ -455,23 +497,35 @@ pub fn refuse_denied_input(path: &str) {
     }
 }
 
+/// Whether a file holds more than picture and sound: subtitles, data, attached files.
+pub fn other_streams(meta: &Value) -> bool {
+    !subtitles(meta).is_empty() || meta["stream_counts"]["data"].as_u64().unwrap_or(0) > 0
+}
+
+/// A file's subtitle streams, in its own order.
+pub fn subtitles(meta: &Value) -> Vec<Value> {
+    meta["subtitle_streams"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The dry-run stand-in for a file not written yet: every measurement 0, "not measured".
 fn dry_run_stub(path: &str) -> Value {
     json!({"file": path, "dry_run": true, "format": null, "duration": 0.0, "size_bytes": 0, "bitrate": null,
            "video": {"codec": null, "width": 0, "height": 0, "fps": 0.0, "pix_fmt": null, "hdr": false, "bt2020_or_hdr": false,
-                     "color_transfer": null, "color_primaries": null, "rotation": 0, "variable_frame_rate_suspected": false},
-           "audio": {"codec": null, "channels": 0, "sample_rate": 0}, "subtitle_streams": 0, "data_streams": 0})
+                     "color_transfer": null, "color_primaries": null, "rotation": 0, "variable_frame_rate_suspected": false, "field_order": null},
+           "audio": {"codec": null, "channels": 0, "sample_rate": 0}, "audio_streams": [], "subtitle_streams": []})
 }
 
 /// ffprobe's -show_format -show_streams -show_chapters for a file, kept while the file is the same.
-fn probe_read(path: &str) -> (i32, String, String) {
-    use std::os::unix::fs::MetadataExt;
+pub fn probe_read(path: &str) -> (i64, String, String) {
     let key = std::fs::metadata(path).ok().map(|m| {
         (
             realpath(path),
-            m.ino(),
+            crate::os::file_id(path).map_or(0, |id| id.1),
             m.len(),
-            m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128,
+            crate::os::mtime_ns(&m),
         )
     });
     if let Some(k) = &key
@@ -565,7 +619,10 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
                 "input",
                 "input_is_directory",
                 format!("input is a directory, not a file: {path}"),
-                Some("pass one media file; verify.py and batch.py take a folder".into()),
+                Some(
+                    "pass one media file; ffmpeg-skill verify and ffmpeg-skill batch take a folder"
+                        .into(),
+                ),
                 json!({"path": path}),
             );
         }
@@ -588,6 +645,9 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
             output_failed(path, &format!("ffprobe cannot read it:\n{}", se.trim()));
         }
         refuse_not_media(path, &se);
+    }
+    if role == Role::Input {
+        crate::planfile::reads(path);
     }
     if so.trim().is_empty() {
         let mut msg = format!(
@@ -678,15 +738,17 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         "bitrate": to_int(&fmt["bit_rate"]),
         "video": null,
         "audio": null,
-        "subtitle_streams": subs.len(),
-        "data_streams": data,
-        "stream_counts": {"video": streams.iter().filter(|s| s["codec_type"] == "video" && !attached(s)).count(), "audio": audios.len()},
+        "audio_streams": audios.iter().enumerate().map(|(n, s)| json!({
+            "index": n, "codec": s["codec_name"], "channels": to_int(&s["channels"]), "channel_layout": s["channel_layout"],
+            "sample_rate": to_int(&s["sample_rate"]), "language": s["tags"]["language"], "title": s["tags"]["title"]})).collect::<Vec<_>>(),
+        "subtitle_streams": subs.iter().enumerate().map(|(n, s)| json!({
+            "index": n, "codec": s["codec_name"], "language": s["tags"]["language"], "title": s["tags"]["title"],
+            "default": s["disposition"]["default"].as_i64().unwrap_or(0) != 0})).collect::<Vec<_>>(),
+        "stream_counts": {"video": streams.iter().filter(|s| s["codec_type"] == "video" && !attached(s)).count(),
+            "audio": audios.len(), "subtitle": subs.len(), "data": data},
         "chapters": chapters,
         "tags": tags,
         "timecode": start_timecode(&streams, &fmt, video),
-        "subtitle_stream_details": subs.iter().enumerate().map(|(n, s)| json!({
-            "index": n, "codec": s["codec_name"], "language": s["tags"]["language"], "title": s["tags"]["title"],
-            "default": s["disposition"]["default"].as_i64().unwrap_or(0) != 0})).collect::<Vec<_>>(),
     });
     if let Some(v) = video {
         let r_rate = fraction(v["r_frame_rate"].as_str().unwrap_or(""));
@@ -768,19 +830,16 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         } else {
             Value::Null
         };
-        let display_aspect = match v["display_aspect_ratio"].as_str() {
-            Some(s) if !s.is_empty() => json!(s),
-            _ => aspect_string(w, h),
-        };
         out["video"] = json!({
             "codec": v["codec_name"], "profile": v["profile"], "width": w, "height": h,
-            "display_aspect": display_aspect,
+            "display_width": null, "display_height": null, "display_aspect": null,
             "sample_aspect_ratio": sar_string(v["sample_aspect_ratio"].as_str()),
             "fps": fps.map(|f| crate::round_to(f, 3)),
             "r_frame_rate": v["r_frame_rate"], "avg_frame_rate": v["avg_frame_rate"],
             "variable_frame_rate_suspected": vfr,
             "pix_fmt": v["pix_fmt"], "bit_depth": bit_depth(pix),
-            "hdr": hdr_signal, "hdr_signal": hdr_signal, "bt2020_or_hdr": hdr,
+            "field_order": v["field_order"],
+            "hdr": hdr_signal, "bt2020_or_hdr": hdr,
             "hdr_format": hdr_format, "dolby_vision": dovi,
             "hdr10_static": if trc == "smpte2084" { hdr10_static(path, v) } else { Value::Null },
             "color_space": v["color_space"], "color_primaries": v["color_primaries"],
@@ -789,6 +848,20 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
             "duration": to_float(&v["duration"]), "tagged_duration": tag_seconds(&v["tags"]["DURATION"]),
             "start_time": to_float(&v["start_time"]), "bitrate": to_int(&v["bit_rate"]),
         });
+        // what a player shows: a phone held upright stores its picture lying down
+        let (dw, dh) = crate::analysis::display_size(&out["video"]);
+        if dw != 0 && dh != 0 {
+            let turned = rotation.rem_euclid(180) == 90;
+            let stated = v["display_aspect_ratio"].as_str().filter(|s| !s.is_empty());
+            let shown = &mut out["video"];
+            shown["display_width"] = json!(dw);
+            shown["display_height"] = json!(dh);
+            shown["display_aspect"] = match stated.and_then(|s| s.split_once(':')) {
+                Some((a, b)) if turned => json!(format!("{b}:{a}")),
+                Some((a, b)) => json!(format!("{a}:{b}")),
+                None => aspect_string(Some(dw), Some(dh)),
+            };
+        }
     }
     if let Some(au) = audio {
         out["audio"] = json!({
@@ -797,9 +870,6 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
             "duration": to_float(&au["duration"]), "start_time": to_float(&au["start_time"]),
             "tagged_duration": tag_seconds(&au["tags"]["DURATION"]),
         });
-        out["audio_streams"] = json!(audios.iter().enumerate().map(|(n, s)| json!({
-            "index": n, "codec": s["codec_name"], "channels": to_int(&s["channels"]), "channel_layout": s["channel_layout"],
-            "sample_rate": to_int(&s["sample_rate"]), "language": s["tags"]["language"], "title": s["tags"]["title"]})).collect::<Vec<_>>());
     }
     if matches!(fmt["format_name"].as_str(), Some("nut" | "flv" | "mpegts")) {
         // NUT and FLV state no stream length, MPEG-TS one from a PES timestamp before the sound's end
@@ -846,12 +916,17 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         {
             s.source_timecode = Some((tc.to_string(), duration));
         }
+        if interlaced(&out["video"]) && !s.interlaced_inputs.iter().any(|(p, _)| *p == real) {
+            s.interlaced_inputs
+                .push((real.clone(), interlaced_advice(path)));
+        }
         if s.first_input.is_none() {
             s.first_input = Some(FirstInput {
                 path: path.to_string(),
                 audio_tracks: out["audio_streams"].as_array().map(Vec::len).unwrap_or(0),
                 hdr10_static: out["video"]["hdr10_static"].clone(),
                 bit_depth: out["video"]["bit_depth"].as_i64(),
+                layouts: track_layouts(&out["audio_streams"]),
             });
         }
     }
@@ -870,6 +945,7 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
     let carry = json!({
         "subtitles": subs.len(),
         "chapters": raw_chapters.len(),
+        "data": streams.iter().filter(|s| s["codec_type"] == "data" && s["codec_tag_string"] != "tmcd" && s["codec_tag_string"] != "text").count(),
         "cover_art": streams.iter().filter(|s| s["codec_type"] == "video" && attached(s)).count(),
         "attachments": streams.iter().filter(|s| s["codec_type"] == "attachment").count(),
         "video_streams": streams.iter().filter(|s| s["codec_type"] == "video" && !attached(s)).count(),
@@ -886,4 +962,16 @@ pub fn probe_stream(path: &str, role: Role, audio_stream: i64) -> Value {
         st().carry.insert(real, carry);
     }
     crate::stage::planned_input(path, role, out)
+}
+
+/// A picture's size as a player shows it, and beside it the stored one where that is another (a turned
+/// phone clip, pixels that are not square).
+pub fn size_said(video: &Value) -> String {
+    let side = |k: &str| py_str(&video[k]);
+    let shown = format!("{}x{}", side("display_width"), side("display_height"));
+    let stored = format!("{}x{}", side("width"), side("height"));
+    match shown == stored || video["display_width"].is_null() {
+        true => stored,
+        false => format!("{shown} (stored {stored})"),
+    }
 }

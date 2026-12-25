@@ -4,18 +4,14 @@
 //! one cache folder serves both: the ports write what those tools write. Beside it, the two other
 //! records render keeps on disk: the --audit-log lines and the fingerprint of a plan's input.
 
+use crate::os::{file_id, mtime_ns};
 use crate::py::{path_name, sha256_hex};
-use crate::pyjson::{dumps_sorted, os_error};
+use crate::pyjson::{dumps_sorted, os_call_error, os_error};
 use crate::state::{record_fallback, st, warn};
 use serde_json::{Map, Value, json};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::OnceLock;
-
-/// The ffmpeg-skill release this port matches (the tag CI pins) and its contract version.
-pub const SKILL_VERSION: &str = "4.40.43";
-pub const CONTRACT_VERSION: &str = "2.0";
 
 /// hashlib.sha1(data).hexdigest(): a change detector, not a secret.
 pub fn sha1_hex(data: &[u8]) -> String {
@@ -57,10 +53,6 @@ pub fn sha1_hex(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
-fn mtime_ns(m: &std::fs::Metadata) -> i128 {
-    m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128
-}
-
 fn ends(path: &str, size: u64, chunk: u64) -> std::io::Result<Vec<u8>> {
     let mut f = std::fs::File::open(path)?;
     let mut data = vec![];
@@ -83,7 +75,8 @@ pub fn file_key(path: &str) -> std::io::Result<String> {
 /// runner.owned_identity(path): {size, mtime_ns, ino, dev} of a regular file.
 pub fn owned_identity(path: &str) -> Option<Value> {
     let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    Some(json!({"size": m.len(), "mtime_ns": mtime_ns(&m) as i64, "ino": m.ino(), "dev": m.dev()}))
+    let (dev, ino) = file_id(path)?;
+    Some(json!({"size": m.len(), "mtime_ns": mtime_ns(&m) as i64, "ino": ino, "dev": dev}))
 }
 
 /// probe.fingerprint(path, complete): {path, size, sha256_head_tail[, sha256_full]}.
@@ -103,7 +96,7 @@ pub fn fingerprint(path: &str, complete: bool) -> std::io::Result<Value> {
         json!({"path": crate::runner::abspath(path), "size": m.len(), "sha256_head_tail": digest});
     if complete {
         out["sha256_full"] = if m.len() > 2 * CHUNK {
-            json!(sha256_hex(&std::fs::read(path)?))
+            json!(crate::sha256::of_file(path)?)
         } else {
             json!(digest)
         };
@@ -117,10 +110,8 @@ pub fn fingerprint(path: &str, complete: bool) -> std::io::Result<Value> {
 pub static AUDIT_LOG: OnceLock<String> = OnceLock::new();
 
 /// (year, month, day, hour, minute, second, microsecond), UTC.
-fn utc() -> (i64, i64, i64, i64, i64, i64, u32) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+fn utc_of(at: std::time::SystemTime) -> (i64, i64, i64, i64, i64, i64, u32) {
+    let now = at.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let (days, rem) = (
         (now.as_secs() / 86400) as i64,
         (now.as_secs() % 86400) as i64,
@@ -146,7 +137,11 @@ fn utc() -> (i64, i64, i64, i64, i64, i64, u32) {
 }
 
 pub fn utc_now() -> String {
-    let (y, mo, d, h, mi, s, _) = utc();
+    utc_text(std::time::SystemTime::now())
+}
+
+pub fn utc_text(at: std::time::SystemTime) -> String {
+    let (y, mo, d, h, mi, s, _) = utc_of(at);
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
@@ -160,23 +155,21 @@ pub fn audit(event: &str, details: Value, default_path: Option<&str>, plan: Opti
     if st().dry_run {
         return json!({"path": path, "written": false, "reason": "dry_run"});
     }
-    let (y, mo, d, h, mi, s, us) = utc();
+    if crate::bounds::outside_batch(path).is_some() {
+        return json!({"path": path, "written": false, "reason": "outside_batch"});
+    }
+    let (y, mo, d, h, mi, s, us) = utc_of(std::time::SystemTime::now());
     let mut rec = json!({"ts": format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{us:06}Z"),
-        "tool": "render", "event": event, "pid": std::process::id()});
+        "tool": crate::runner::tool_name(), "event": event, "pid": std::process::id()});
     if let Some(p) = plan {
         rec["plan_sha256"] = json!(p);
     }
     rec["details"] = details;
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut open = std::fs::OpenOptions::new();
-    open.append(true).create(true).mode(0o666);
-    if named.is_none() {
-        open.custom_flags(0o400000); // O_NOFOLLOW: a default path is a hidden name in someone's folder
-    }
-    let wrote = open
-        .open(path)
-        .and_then(|mut f| f.write_all((dumps_sorted(&rec) + "\n").as_bytes()));
+    let line = crate::os::text_mode(&(dumps_sorted(&rec) + "\n"));
+    // a default path is a hidden name in someone's folder: no link is followed there
+    let wrote =
+        crate::os::open_log(path, named.is_some()).and_then(|mut f| f.write_all(line.as_bytes()));
     if let Err(e) = wrote {
         let e = os_error(&e, path);
         warn(
@@ -208,8 +201,6 @@ pub struct Cache {
     pub entries: usize,
     pub would_hit: Vec<String>,
     pub from: Option<String>,
-    /// --no-hw: the CPU was asked for, which reaches the export's encoder choice too
-    pub no_hw: bool,
     /// small files this run writes itself: keyed by their whole content (A100)
     pub content_keyed: Vec<String>,
 }
@@ -237,12 +228,13 @@ impl Cache {
             file_key(path)
         };
         got.unwrap_or_else(|e| {
+            // file_key() asks os.stat() first
             let said = st()
                 .warnings
                 .iter()
                 .any(|w| w["code"] == "cache_input_unreadable" && w["path"] == path);
             if !said {
-                let e = os_error(&e, path);
+                let e = os_call_error(&e, path);
                 warn(
                     &format!(
                         "cache: could not fingerprint {path} ({e}); it is keyed as \"missing\""
@@ -303,10 +295,16 @@ impl Cache {
             .into_iter()
             .filter(|a| a != "--dry-run")
             .collect();
-        let mut payload = json!({"stage": stage, "tool": script, "args": args, "inputs": hashed,
+        // the tool as 4.x writes it in a key, so the comparison with it can share a cache
+        // a file of the graphics chip is not the CPU's bytes, nor one of the house's settings another's
+        let (chip, asked, house) = crate::gpu::cache_facts();
+        let mut payload = json!({"stage": stage, "tool": format!("{script}.py"), "args": args, "inputs": hashed,
             "child": child, "codec": null, "ext": crate::py::path_suffix(dest),
-            "hw": [false, self.no_hw], "ffmpeg": self.ffmpeg,
-            "skill": SKILL_VERSION, "contract": CONTRACT_VERSION});
+            "hw": [chip, asked], "ffmpeg": self.ffmpeg,
+            "made_by": crate::VERSION});
+        if !house.is_empty() {
+            payload["encode_policy"] = json!(house);
+        }
         // only with --brand: the files the brand file names, whose bytes its own do not cover
         let mut named: Vec<Value> = vec![];
         for w in argv.windows(2) {
@@ -355,7 +353,7 @@ impl Cache {
     }
 
     fn in_dir(&self, name: &str) -> String {
-        crate::py::path_str(&format!("{}/{name}", self.dir.as_deref().unwrap_or(".")))
+        crate::os::path_child(self.dir.as_deref().unwrap_or("."), name)
     }
 
     /// cache_lookup(): the entry's sidecar when the artifact for `key` was put at `dest` (or would
@@ -399,8 +397,7 @@ impl Cache {
                 )),
             },
             Ok(_) => Err("not a JSON object".to_string()),
-            Err(crate::pyjson::JsonError::Value(m)) => Err(m),
-            Err(crate::pyjson::JsonError::NotPorted(m)) => Err(m.to_string()),
+            Err(m) => Err(m),
         };
         let (meta, expected) = match meta {
             Ok(m) => m,
@@ -441,10 +438,13 @@ impl Cache {
         }
         let _ = std::fs::create_dir_all(crate::py::path_parent(dest));
         let _ = std::fs::remove_file(dest);
-        if std::fs::hard_link(&art, dest).is_err()
-            && let Err(e) = std::fs::copy(&art, dest)
-        {
-            crate::state::py_crash(&format!("OSError: {}", os_error(&e, dest)));
+        if let Err(e) = crate::files::share(&art, dest) {
+            let why = os_error(&e, dest);
+            crate::state::die_with(
+                "output",
+                format!("a stage kept from an earlier run cannot be put in place: {why}"),
+                crate::state::DieOpts::default(),
+            );
         }
         self.saved_seconds += meta["seconds"].as_f64().unwrap_or(0.0);
         Some(meta)
@@ -466,19 +466,18 @@ impl Cache {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64());
         let kept = (|| {
-            std::fs::copy(produced, &art).map_err(|e| os_error(&e, &art))?;
+            crate::files::copy(produced, &art).map_err(|e| os_error(&e, &art))?;
             // shutil.copy2(): the times come along
             if let Ok(m) = std::fs::metadata(produced)
                 && let Ok(t) = m.modified()
-                && let Ok(f) = std::fs::File::options().write(true).open(&art)
             {
-                let _ = f.set_modified(t);
+                crate::files::dated(Path::new(&art), t);
             }
             let size = std::fs::metadata(&art).map_or(0, |m| m.len());
-            let entry = json!({"stage": stage, "ffmpeg": self.ffmpeg, "skill": SKILL_VERSION,
+            let entry = json!({"stage": stage, "ffmpeg": self.ffmpeg, "made_by": crate::VERSION,
                 "created": created, "size": size, "seconds": crate::round_to(seconds, 2),
                 "artifact": name, "result": stage_result(doc)});
-            std::fs::write(&side, crate::pretty(&entry)).map_err(|e| os_error(&e, &side))
+            crate::files::whole_text(&side, &crate::pretty(&entry)).map_err(|e| os_error(&e, &side))
         })();
         match kept {
             Ok(()) => self.entries += 1,

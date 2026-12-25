@@ -5,17 +5,18 @@
 //! Fractions are exact and held in 128 bits: a value whose arithmetic does not fit is refused.
 
 use crate::analysis::display_size;
-use crate::brand::{py_float_of, py_int, type_name};
+use crate::brand::{number_of, type_name};
+use crate::clock::{TimeErr, read_time};
 use crate::decision::{
-    Frac, TimeError, drop_frame, exact_rate_opt, frac_of_f64, frame_window, limit_denominator,
-    parse_time, start_tc_frames, stream_starts, tc_label, tc_text, truthy,
+    Frac, drop_frame, exact_rate_opt, frac_of_f64, frame_window, limit_denominator,
+    start_tc_frames, stream_starts, tc_label, tc_text, truthy,
 };
 use crate::fitting::{aspect_ratio, frame_size, g_prec, json_repr};
 use crate::platforms::{frame_and_safe, resolve};
 use crate::py::{g, path_stem, round_int};
 use crate::runner::{abspath, basename};
 use crate::stage::py_text;
-use crate::state::{not_ported, parse_py_float, parse_py_int};
+use crate::state::{die, parse_py_float, parse_py_int};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -37,11 +38,11 @@ pub fn format_of(ext: &str) -> Option<&'static str> {
 const NOT_EXPORTED: [(&str, &str); 11] = [
     (
         "silence",
-        "the silence cut (render.py measures it at render time; the timeline keeps the clips whole)",
+        "the silence cut (ffmpeg-skill render measures it at render time; the timeline keeps the clips whole)",
     ),
     (
         "captions",
-        "captions (burn them with render.py, or import the .srt into the editor)",
+        "captions (burn them with ffmpeg-skill render, or import the .srt into the editor)",
     ),
     (
         "graphics",
@@ -107,7 +108,9 @@ const OVERLAY_POS: [&str; 9] = [
 // ---- exact fractions ---------------------------------------------------------------------------
 
 fn overflow() -> ! {
-    not_ported("render", "a timeline time or speed too fine for 128 bits")
+    die(
+        "a time or a speed of this project is written too fine to be counted exactly: round it to a few decimals",
+    )
 }
 
 fn mul(a: i128, b: i128) -> i128 {
@@ -142,7 +145,7 @@ fn fmul(a: Frac, b: Frac) -> Frac {
 
 fn fdiv(a: Frac, b: Frac) -> Frac {
     if b.0 == 0 {
-        crate::state::py_crash("ZeroDivisionError: Fraction(0, 0)");
+        die("a speed or a frame rate in the timeline is 0");
     }
     fmul(a, norm(b.1, b.0))
 }
@@ -218,11 +221,11 @@ fn number(value: &Value, what: &str, low: Option<f64>, inclusive: bool) -> Res<f
 }
 
 fn seconds(value: &Value, what: &str, fps: Option<f64>) -> Res<f64> {
-    match parse_time(&py_text(value), fps) {
+    match read_time(&py_text(value), fps) {
         Ok(s) if s.is_finite() => Ok(s),
         Ok(_) => Err(format!("{what}: {} is not a time", json_repr(value))),
-        Err(TimeError::MissingFps(m)) => Err(format!("{what}: {m}")),
-        Err(TimeError::Bad(m)) => Err(format!(
+        Err(TimeErr::MissingFps(m)) => Err(format!("{what}: {m}")),
+        Err(TimeErr::Bad(m) | TimeErr::Field(m)) => Err(format!(
             "{what}: {m} (use seconds, mm:ss, hh:mm:ss.ms, or hh:mm:ss:ff at the source's fps or with an explicit @fps suffix)"
         )),
     }
@@ -346,7 +349,9 @@ fn side(v: &Value, key: &str) -> Res<Option<i64>> {
     }
     let n = number(v, &format!("frame.{key}"), None, true)?.trunc();
     if n > 1e9 {
-        not_ported("render", "a timeline frame side past 1e9");
+        die(format!(
+            "frame.{key} is {n:e} pixels, more than any picture has"
+        ));
     }
     Ok(Some(n as i64))
 }
@@ -382,10 +387,10 @@ pub fn build<'a>(
     let rate = exact_rate(fps)?;
     let aspect = &frame["aspect"];
     let ratio = if truthy(aspect) {
-        let r = aspect_ratio(&py_text(aspect), "render");
+        let r = aspect_ratio(&py_text(aspect));
         if r.is_none() {
             return Err(format!(
-                "frame.aspect {}: use W:H with whole numbers, like 16:9 (fit.py refuses it too)",
+                "frame.aspect {}: use W:H with whole numbers, like 16:9 (ffmpeg-skill fit refuses it too)",
                 json_repr(aspect)
             ));
         }
@@ -400,8 +405,8 @@ pub fn build<'a>(
     if want_w.is_some_and(|w| w <= 0) || want_h.is_some_and(|h| h <= 0) {
         return Err(format!(
             "frame width/height must be positive, got {} x {}",
-            json_repr(&frame["width"]),
-            json_repr(&frame["height"])
+            crate::fitting::json_said(&frame["width"]),
+            crate::fitting::json_said(&frame["height"])
         ));
     }
     let (src_w, src_h) = picture(first).unwrap_or((1920, 1080));
@@ -421,7 +426,7 @@ pub fn build<'a>(
     };
     if !["pad", "crop", "blur"].contains(&fit.as_str()) {
         return Err(format!(
-            "frame.fit {}: use pad, crop or blur (fit.py's --fit)",
+            "frame.fit {}: use pad, crop or blur (fit's --fit)",
             json_repr(&frame["fit"])
         ));
     }
@@ -622,14 +627,14 @@ pub fn build<'a>(
                     && at <= p
                 {
                     return Err(format!(
-                        "chapters[{j}]: the chapter at {}s does not come after the previous one at {}s (metadata.py refuses it too)",
+                        "chapters[{j}]: the chapter at {}s does not come after the previous one at {}s (ffmpeg-skill metadata refuses it too)",
                         g(at),
                         g(p)
                     ));
                 }
                 if at > 1e18 || !gt(total_s, frac_of_f64(at)) {
                     return Err(format!(
-                        "chapters[{j}]: the chapter at {}s starts at or after the end of the timeline ({:.3}s); metadata.py refuses it too",
+                        "chapters[{j}]: the chapter at {}s starts at or after the end of the timeline ({:.3}s); ffmpeg-skill metadata refuses it too",
                         g(at),
                         float(total_s)
                     ));
@@ -698,14 +703,7 @@ pub fn build<'a>(
         probes,
         rel,
         brand,
-        template_platform: if truthy(&proj["template"])
-            && proj["check"].is_object()
-            && truthy(&proj["check"]["platform"])
-        {
-            py_text(&proj["check"]["platform"])
-        } else {
-            String::new()
-        },
+        template_platform: proj["platform"].as_str().unwrap_or("").to_string(),
     })
 }
 
@@ -761,7 +759,10 @@ fn to_edl(tl: &Timeline) -> Res<String> {
         ));
     }
     if fps < 1 {
-        crate::state::py_crash("ZeroDivisionError: integer division or modulo by zero");
+        return Err(format!(
+            "an EDL counts whole frames a second, and this timeline has {} -- export .fcpxml, .xml or .otio",
+            crate::py::g(float(tl.rate))
+        ));
     }
     let tc = |f: i128| tc_text(f, fps);
     let mut lines = vec![
@@ -856,15 +857,7 @@ fn ts(v: Frac) -> String {
 
 /// Path(path).as_uri()
 fn url(path: &str) -> String {
-    let mut out = String::from("file://");
-    for b in crate::py::path_str(&abspath(path)).bytes() {
-        if b.is_ascii_alphanumeric() || b"_.-~/".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+    crate::os::HERE.uri(&abspath(path))
 }
 
 /// _xml_escape(_xml_text(s), {'"': "&quot;"})
@@ -1109,7 +1102,7 @@ fn xmeml_overlays(tl: &Timeline) -> Res<(Vec<Layer>, Vec<String>, Vec<String>)> 
             ("image", path_of("image")?)
         } else if truthy(&ov["text"]) {
             not_exported.push(format!(
-                "overlays[{i}]: text overlay (burn it with render.py, or add a title in the editor)"
+                "overlays[{i}]: text overlay (burn it with ffmpeg-skill render, or add a title in the editor)"
             ));
             continue;
         } else if truthy(&ov["video"]) {
@@ -1217,26 +1210,27 @@ fn xmeml_overlays(tl: &Timeline) -> Res<(Vec<Layer>, Vec<String>, Vec<String>)> 
         let given_margin = num("margin", None, 24.0)?.trunc();
         // decision.layer_defaults(): overlay.py's own reading of the brand
         let b = |key: &str| tl.brand.map(|b| &b[key]);
+        let own_number = |key: &str| tl.brand.map(|b| number_of(b, &b[key], key));
         let logo = kind == "logo";
-        let mut raw_pos = given("position").map_or("top-right".into(), py_text);
-        if logo && raw_pos == "top-right" {
-            raw_pos = b("logo_position").map_or("top-right".into(), py_text);
-        }
-        let raw_opacity = if logo && given_opacity == 1.0 {
-            b("logo_opacity").map_or(1.0, py_float_of)
+        let own = b("logo_position").filter(|_| logo);
+        let raw_pos = given("position")
+            .or(own)
+            .map_or("top-right".into(), py_text);
+        let raw_opacity = if logo && given("opacity").is_none() {
+            own_number("logo_opacity").unwrap_or(1.0)
         } else {
             given_opacity
         };
         let raw_scale = match given("scale") {
             Some(v) => Some(v.clone()),
-            None if logo => Some(json!(b("logo_scale").map_or(160, py_int) as i64)),
+            None if logo => Some(json!(own_number("logo_scale").unwrap_or(160.0) as i64)),
             None => None,
         };
-        let margin = match b("safe_margin") {
-            Some(m) if given_margin == 24.0 => py_int(m) as f64,
+        let margin = match own_number("safe_margin") {
+            Some(m) if given("margin").is_none() => m.trunc(),
             _ => given_margin,
         };
-        let platform_margins = margin == 24.0;
+        let platform_margins = given("margin").is_none() && margin == 24.0;
         let opacity = number(
             &json!(raw_opacity),
             &format!("overlays[{i}].opacity"),
@@ -2044,7 +2038,9 @@ pub fn write(tl: &mut Timeline, fmt: &str) -> Res<String> {
 /// parses(path, fmt): the written file reads back as what it claims to be (its root element, its
 /// OTIO schema, its title and a numbered event); why not is recorded as timeline_parse_failed.
 pub fn parses(path: &str, fmt: &str) -> bool {
-    let why = match std::fs::read_to_string(path) {
+    // written in text mode, so read back in it: CR LF on Windows
+    let text = std::fs::read_to_string(path).map(|t| t.replace("\r\n", "\n"));
+    let why = match text {
         Err(e) => Some(format!("OSError: {}", crate::pyjson::os_error(&e, path))),
         Ok(text) => match fmt {
             "edl" if !text.starts_with("TITLE:") => Some("the first line is not TITLE:".into()),

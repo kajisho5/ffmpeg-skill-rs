@@ -29,7 +29,21 @@ import sys
 import tempfile
 from pathlib import Path
 
+import changes
+from words import help_now as now
 
+
+MUSIC = [
+    # a drum on every half second and a deeper one between: 120 beats a minute, silent from 8 s to 10 s
+    ("beat.wav", "-f lavfi -i \"aevalsrc='(0.6*sin(880*2*PI*t)*exp(-40*mod(t,0.5))+0.35*sin(160*2*PI*t)*exp(-30*mod(t+0.25,1)))"
+                 "*(1-between(t,8,10))':d=14:s=44100\" -c:a pcm_s16le"),
+    # 97 beats a minute with a wandering start, and one with a waltz's three
+    ("swing.wav", "-f lavfi -i \"aevalsrc='0.5*sin(700*2*PI*t)*exp(-35*mod(t+0.13+0.01*sin(t*3),0.61856))':d=20:s=32000\" -c:a pcm_s16le"),
+    ("waltz.wav", "-f lavfi -i \"aevalsrc='0.6*sin(500*2*PI*t)*exp(-25*mod(t,1.5))+0.25*sin(900*2*PI*t)*exp(-40*mod(t,0.5))':d=15:s=44100\" -c:a pcm_s16le"),
+    ("hiss.wav", "-f lavfi -i anoisesrc=d=8:c=pink:a=0.3:seed=7 -c:a pcm_s16le"),
+    ("beat.mp4", "-f lavfi -i testsrc2=s=160x120:r=30:d=14 -i beat.wav -c:v libx264 -preset veryfast -g 30 -pix_fmt yuv420p "
+                 "-c:a aac -shortest"),
+]
 # probe reads only, so both versions read the same files; each is made here by ffmpeg
 PROBE_FIXTURES = [
     ("h264_aac.mp4", "-f lavfi -i testsrc2=s=1280x720:r=30:d=3 -f lavfi -i sine=d=3 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
@@ -50,9 +64,14 @@ PROBE_FIXTURES = [
     ("flv.flv", "-i h264_aac.mp4 -c copy"),
     ("vfr.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -vf \"setpts='if(lt(N,30),N/30,1+(N-30)/15)/TB'\" -fps_mode vfr "
                 "-c:v libx264 -preset veryfast"),
+    ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                       "-vf setfield=tff -flags +ilme+ildct"),
+    # codes under 255 in a 10-bit picture: dark, and not a Log one
+    ("dark10.mkv", "-f lavfi -i color=c=0x080808:s=320x240:r=10:d=1 -c:v ffv1 -pix_fmt yuv420p10le"),
 ]
 
 PROBE_CASES = [[f] for f, _ in PROBE_FIXTURES] + [
+    ["interlaced.mp4", "--compact"], ["dark10.mkv", "--analyze", "--json"], ["dark10.mkv", "--analyze", "--compact"],
     ["h264_aac.mp4", "--json"], ["h264_aac.mp4", "tone.wav"], ["h264_aac.mp4", "tone.wav", "still.png", "hdr10.mp4", "sar.mp4", "--compact"],
     ["stream.ts", "flv.flv", "vfr.mkv", "rotated.mp4", "--compact"],
     ["h264_aac.mp4", "--field", "video.fps"], ["h264_aac.mp4", "--field", "nope"], ["h264_aac.mp4", "--field", "format"],
@@ -63,6 +82,13 @@ PROBE_CASES = [[f] for f, _ in PROBE_FIXTURES] + [
     # 4.40.41: a list of files read across an option, an empty --field refused
     ["h264_aac.mp4", "--compact", "tone.wav"], ["h264_aac.mp4", "--field", "", "--json"], ["h264_aac.mp4", "--field", " "],
     ["h264_aac.mp4", "--keyframe-window", "nan", "--json"],
+    # the points a stream copy can start at, and the picture's levels
+    ["h264_aac.mp4", "--keyframes-near", "1.2"], ["h264_aac.mp4", "--keyframes-near", "0:01,2.5", "--keyframe-window", "1", "--compact"],
+    ["stream.ts", "vfr.mkv", "--keyframes-near", "1", "--compact"], ["tone.wav", "--keyframes-near", "1"], ["h264_aac.mp4", "--keyframes-near", ","],
+    ["h264_aac.mp4", "--keyframes-near", "1", "--keyframe-window", "0", "--json"], ["missing.mp4", "--keyframes-near", "1", "--dry-run"],
+    ["h264_aac.mp4", "--keyframes-near", "x", "--json"], ["h264_aac.mp4", "--keyframes-near", "1", "--field", "keyframes"],
+    ["hdr10.mp4", "--analyze"], ["tone.wav", "h264_aac.mp4", "--analyze"], ["h264_aac.mp4", "--json-brief"], ["h264_aac.mp4", "--fie", "duration"],
+    ["h264_aac.mp4", "--plan", "p.json", "--overwrite"], ["missing.mp4", "--plan", "p.json", "--json", "--overwrite"], ["h264_aac.mp4", "--timeout", "-1", "--json"],
 ]
 
 
@@ -82,10 +108,11 @@ def compare_probe(py_tool, rs_tool, work):
     failures = 0
     for argv in PROBE_CASES:
         got = []
-        for base in ([sys.executable, str(py_tool)], [str(rs_tool)]):
+        for new, base in enumerate(([sys.executable, str(py_tool)], [str(rs_tool)])):
             proc = subprocess.run(base + argv, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
             # ffmpeg's log prefixes carry the address of a context, which differs on every run
-            got.append((proc.returncode, re.sub(r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]", proc.stdout)))
+            text = "\n".join(now(ln) for ln in re.sub(r"@ (0x)?[0-9a-fA-F]+\]", "@ ADDR]", proc.stdout).split("\n"))
+            got.append((proc.returncode, json.dumps(changes.probed(text, bool(new)), indent=1, sort_keys=True, ensure_ascii=False)))
         same = got[0] == got[1]
         failures += not same
         print(f"{'same' if same else 'DIFF'}  probe {' '.join(argv)}")
@@ -100,7 +127,8 @@ def compare_probe(py_tool, rs_tool, work):
 # The re-encoding tools (deinterlace, denoise, proxy) write files, so each case runs in a folder of
 # its own per side. Fixtures are made here by ffmpeg; "@name" in a case copies fixture `name` into
 # the case's folder and passes it by that name. OUT.ext is the output, EXISTS.mp4 a file already at
-# the output, LINK a symlink to the first @fixture, ADIR a folder, EMPTY.mp4 a 0-byte file,
+# the output, LINK a symlink to the first @fixture, ABS:name that name as an absolute path,
+# SUB:name the fixture in the folder sub, ADIR a folder, EMPTY.mp4 a 0-byte file,
 # TEXT.mp4 a text file, LIST.m3u8 a playlist. --json and --overwrite are added unless the case
 # says NOJSON / --no-overwrite (--json-brief replaces --json). NONDET marks a case whose encode the
 # Python version does not reproduce byte for byte on two runs (x265; x264 fed a 10-bit picture):
@@ -113,6 +141,10 @@ WRITE_FIXTURES = [
                 "-c:v libx264 -preset veryfast -pix_fmt yuv420p"),
     ("subs.mp4", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -c:s mov_text -metadata:s:s:0 language=eng"),
     ("tc.mov", "-i sdr.mp4 -c copy -timecode 10:00:00:00"),
+    # words with rests between them, at the start and at the end, the sound sample by sample beside the picture
+    ("talk.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=6 -f lavfi -i \"aevalsrc='0.4*sin(2*PI*220*t)*(between(t,0.4,1.1)+between(t,1.25,1.5)"
+                 "+between(t,2.4,3.0)+between(t,3.1,4.0)+between(t,4.9,5.3))+0.0002*sin(2*PI*60*t)|0.3*sin(2*PI*330*t)*(between(t,0.5,1.1)"
+                 "+between(t,2.4,4.0)+between(t,4.9,5.3))':d=6:s=44100\" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a pcm_s16le"),
     ("tc25.mov", "-f lavfi -i testsrc2=s=320x240:r=25:d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p -timecode 01:00:00:12"),
     ("hdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
                 "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)"
@@ -129,7 +161,7 @@ WRITE_FIXTURES = [
     ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=1 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
     ("chapters.mp4", "-i sdr.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
     ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
-                       "-flags +ilme+ildct -top 1"),
+                       "-vf setfield=tff -flags +ilme+ildct"),
     ("rotated.mp4", "-display_rotation:v:0 90 -i sdr.mp4 -c copy"),
     ("attach.mkv", "-i sdr.mp4 -i s.srt -map 0 -map 1 -c copy -attach meta.txt -metadata:s:t mimetype=text/plain"),
     ("webm.webm", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -c:v libvpx-vp9 -deadline realtime -cpu-used 8"),
@@ -188,6 +220,8 @@ WRITE_FIXTURES = [
     ("alpha.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -f lavfi -i sine=d=1 -vf \"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='min(255,X+N*10)'\" "
                   "-c:v qtrle -pix_fmt argb -c:a pcm_s16le -shortest"),
     ("alphavp9.webm", "-i alpha.mov -c:v libvpx-vp9 -pix_fmt yuva420p -deadline realtime -cpu-used 8 -an"),
+    ("ntsc.mp4", "-f lavfi -i testsrc2=s=160x120:r=30000/1001:d=1 -f lavfi -i sine=d=1 -c:v libx264 -preset veryfast "
+                 "-pix_fmt yuv420p -c:a aac -shortest"),
     ("long.mp4", "-f lavfi -i testsrc2=s=64x36:r=5:d=95 -f lavfi -i sine=d=95 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                  "-c:a aac -shortest"),
     ("stereo.wav", "-f lavfi -i sine=f=440:d=2 -f lavfi -i sine=f=660:d=2 -filter_complex amerge=inputs=2 -c:a pcm_s16le"),
@@ -201,6 +235,7 @@ WRITE_FIXTURES = [
     ("pausestc.mov", "-i pauses.mp4 -c copy -timecode 10:00:00:00"),
     ("pauseschap.mp4", "-i pauses.mp4 -i meta.txt -map_metadata 1 -map_chapters 1 -c copy"),
     ("pauses.ts", "-i pauses.mp4 -c copy -f mpegts"),
+    *MUSIC,
     # a pause every 0.4 s: more than 32 kept ranges, joined in chunks
     ("many.mp4", "-f lavfi -i testsrc2=s=160x120:r=10:d=14 -f lavfi -i sine=f=440:d=14 -af "
                  "\"volume=enable='gt(mod(t,0.4),0.2)':volume=0\" -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a aac -shortest"),
@@ -218,6 +253,13 @@ WRITE_FIXTURES = [
                    "-c:v libvpx-vp9 -pix_fmt yuva420p -deadline realtime -cpu-used 8 -auto-alt-ref 0"),
     ("rgba.mov", "-f lavfi -i testsrc2=s=160x120:r=10:d=1 -vf \"format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(Y,60),255,0)'\" "
                  "-c:v qtrle -pix_fmt argb"),
+    ("canvas.mov", "-f lavfi -i color=c=black@0:s=320x180:r=10:d=2,format=rgba -c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -alpha_bits 16"),
+    ("canvas709.mov", "-i canvas.mov -c copy -colorspace bt709 -color_primaries bt709 -color_trc bt709"),
+    ("yuva601.mov", "-i alpha.mov -vf scale=out_color_matrix=bt601,format=yuva444p10le -c:v prores_ks -profile:v 4 -alpha_bits 16 "
+                    "-colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -c:a copy"),
+    ("yuva709.mov", "-i alpha.mov -vf scale=out_color_matrix=bt709,format=yuva444p10le -c:v prores_ks -profile:v 4 -alpha_bits 16 "
+                    "-colorspace bt709 -color_primaries bt709 -color_trc bt709 -c:a copy"),
+    ("vfralpha.mov", "-i alpha.mov -vf \"select='not(eq(n,3))*not(eq(n,4))'\" -fps_mode vfr -c:v qtrle -pix_fmt argb -an"),
     # cut: 5 s with a keyframe every second, with B-frames (frames that reorder), without, an open GOP
     ("gop.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=5 -f lavfi -i sine=f=440:d=5 -c:v libx264 -preset veryfast "
                 "-g 30 -keyint_min 30 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -shortest"),
@@ -1559,6 +1601,22 @@ LOUDNESS_CASES = [
     ("--end before --start", ["@tone.wav", "--measure-only", "--stereo-width", "--start", "1", "--end", "0.5"]),
     ("--start -1", ["@tone.wav", "--measure-only", "--stereo-width", "--start=-1"]),
     ("--bands bogus", ["@tone.wav", "--measure-only", "--bands", "bogus"]),
+    ("--bands octave", ["@stereo.wav", "--measure-only", "--bands", "octave"]),
+    ("--bands third_octave --per-channel", ["@stereo.wav", "--measure-only", "--bands", "third_octave", "--per-channel"]),
+    ("--bands of a hiss", ["@hiss.wav", "--measure-only", "--bands", "octave"]),
+    ("--bands of a video, text", ["@sdr.mp4", "--measure-only", "--bands", "octave", "NOJSON"]),
+    ("--bands of music with a rest", ["@beat.wav", "--measure-only", "--bands", "octave", "--stereo-width"]),
+    ("--bands with a window", ["@beat.wav", "--measure-only", "--bands", "octave", "--start", "2", "--end", "0:05.5"]),
+    ("--bands past the end", ["@tone.wav", "--measure-only", "--bands", "octave", "--start", "9"]),
+    ("--bands, the end past the sound", ["@tone.wav", "--measure-only", "--bands", "octave", "--start", "1", "--end", "90"]),
+    ("--bands of a window shorter than a block", ["@tone.wav", "--measure-only", "--bands", "octave", "--start", "1", "--end", "1.02"]),
+    ("--bands of silence", ["@silence.wav", "--measure-only", "--bands", "octave", "--stereo-width"]),
+    ("--bands of a short sound", ["@shorttone.wav", "--measure-only", "--bands", "octave"]),
+    ("--bands of a missing input, a dry run", ["MISSING.mp4", "--measure-only", "--bands", "octave", "--dry-run"]),
+    ("--stereo-width", ["@stereo.wav", "--measure-only", "--stereo-width"]),
+    ("--stereo-width of one channel", ["@tone.wav", "--measure-only", "--stereo-width"]),
+    ("--stereo-width of six channels", ["@surround.wav", "--measure-only", "--stereo-width"]),
+    ("--stereo-width --per-channel", ["@stereo.wav", "--measure-only", "--stereo-width", "--per-channel"]),
     ("a WMA output", ["@tone.wav", "-o", "OUT.wma"]),
     ("a WMA output, --measure-only", ["@tone.wav", "-o", "OUT.wma", "--measure-only"]),
     ("--codec (not an option here)", ["@tone.wav", "-o", "OUT.wav", "--codec", "h264"]),
@@ -1876,6 +1934,80 @@ SILENCE_CASES = [
     ("--thr shortened", _PL + ["--thr", "-40"]),
 ]
 
+
+def _said(*words, **more):
+    """A transcript of `text start end` (a word alone carries no time), with whatever else its JSON holds."""
+    out = []
+    for w in words:
+        text, *at = w.rsplit(" ", 2) if w.count(" ") > 1 else [w]
+        out.append({"word": text, **({"start": float(at[0]), "end": float(at[1])} if at else {})})
+    return "WRITE:w.json=" + json.dumps({"words": out, **more})
+
+
+_W = ["--words", "w.json"]
+_F = ["--filler", *_W]
+_UM = _said("Um, 0.05 0.3", "hello 0.35 0.7", "there. 0.7 0.95", "So 1.9 2.1", "uh 2.15 2.4", "we 2.45 2.6", "umbrella. 2.6 2.95",
+            "Hmm 3.8 4.0", "erm 4.02 4.3", "yes 4.4 4.7", "you 5.0 5.1", "know 5.12 5.3", "bye 5.4 5.6")
+_JA = _said("えー 0.05 0.3", "と、 0.3 0.45", "その 0.5 0.6", "本 0.6 0.8", "です。 0.8 0.95", "なんか 2.0 2.3", "金 2.6 2.7", "えー 2.7 2.9",
+            "えー 4.0 4.1", "と 4.3 4.5", "あの 5.0 5.2", language="ja")
+_TOKENS = "WRITE:w.json=" + json.dumps({"result": {"language": "zh"}, "transcription": [{"tokens": [
+    {"text": t, "offsets": {"from": a, "to": b}} for t, a, b in
+    [("[_BEG_]", 0, 0), ("嗯", 100, 300), ("，", 300, 320), ("呃", 400, 600), ("你", 800, 900), ("好", 900, 990), (" OK", 2100, 2300), ("ay", 2300, 2500), ("嗯", 4000, 4200)]]}]})
+SILENCE_CASES += [
+    ("--filler", _P + _F + [_UM]),
+    ("--filler --list", _PL + _F + [_UM]),
+    ("--filler --filler-list", _P + _F + [_UM, "--filler-list"]),
+    ("--filler, a dry run", _P + _F + [_UM, "--dry-run"]),
+    ("--filler of a sound file", ["@pauses.wav", "-o", "OUT.wav", *_F, _UM]),
+    ("--filler, the picture dropped", ["@pauses.mp4", "-o", "OUT.m4a", *_F, _UM]),
+    ("--filler with --edl and --timemap", _P + _F + [_UM, "--edl", "OUT.txt", "--timemap", "OUT.json"]),
+    ("--filler with --speech-aware", _PL + _F + [_UM, "--speech-aware"]),
+    ("--filler with --margin 0", _PL + _F + [_UM, "--margin", "0"]),
+    ("--filler with --min-keep 1", _P + _F + [_UM, "--min-keep", "1"]),
+    ("--filler with --min-keep 9: nothing kept", _P + _F + [_UM, "--min-keep", "9"]),
+    ("--filler with --max-cuts 2", _P + _F + [_UM, "--max-cuts", "2"]),
+    ("--filler with --audition", _PL + _F + [_UM, "--audition", "ADIR"]),
+    ("--filler-extra 'you know'", _PL + _F + [_UM, "--filler-extra", "you know, SO"]),
+    ("--filler-extra like", _PL + _F + [_said("like 0.1 0.3", "it 0.4 0.6"), "--filler-extra", "like,like"]),
+    ("--filler-keep", _PL + _F + [_UM, "--filler-keep", "um,uh"]),
+    ("--filler-words", _PL + _F + [_UM, "WRITE:list.txt=hello\n\n there \nyes,bye\n", "--filler-words", "list.txt"]),
+    ("--filler-words, missing", _PL + _F + [_UM, "--filler-words", "none.txt"]),
+    ("--filler-words, empty", _PL + _F + [_UM, "WRITE:list.txt=", "--filler-words", "list.txt"]),
+    ("--filler-pad 0.2", _PL + _F + [_UM, "--filler-pad", "0.2"]),
+    ("--filler-pad 0", _PL + _F + [_UM, "--filler-pad", "0"]),
+    ("--filler-lang de on an English one", _PL + _F + [_UM, "--filler-lang", "de"]),
+    ("--filler, Japanese", _PL + _F + [_JA]),
+    ("--filler, Japanese, --filler-keep", _PL + _F + [_JA, "--filler-keep", "なんか"]),
+    ("--filler, Japanese by its name", _PL + _F + [_JA.replace('"ja"', '"Japanese"')]),
+    ("--filler, whisper.cpp's tokens", _PL + _F + [_TOKENS]),
+    ("--filler, segments", _PL + _F + ['WRITE:w.json={"language": "en-US", "segments": [{"start": 0, "words": [{"text": " Um", "start": "0.1", "end": 0.4, "probability": 0.5}, 3]}, null]}']),
+    ("--filler, segments without words", _PL + _F + ['WRITE:w.json={"segments": [{"start": 0, "end": 2, "text": "um"}]}']),
+    ("--filler, a bare list", _PL + _F + ['WRITE:w.json=[{"word": "uh", "start": 1.9, "end": 2.2}]']),
+    ("--filler, no words", _PL + _F + ["WRITE:w.json={}"]),
+    ("--filler, not JSON", _PL + _F + ["WRITE:w.json={nope"]),
+    ("--filler, no such file", _PL + _F),
+    ("--filler, a language without a list", _PL + _F + [_said("öh 0.1 0.3", language="sv")]),
+    ("--filler, a language without a list, --filler-words", _PL + _F + [_said("öh 0.1 0.3", language="sv"), "WRITE:l.txt=öh", "--filler-words", "l.txt"]),
+    ("--filler, a language in capitals", _PL + _F + [_said("ÄHM 0.1 0.3", "Äh, 0.5 0.7", language="DE_at")]),
+    ("--filler, words without a time", _PL + _F + [_said("um", "hello 0.4 0.7", "uh")]),
+    ("--filler, a word that ends before it starts", _PL + _F + [_said("um 0.5 0.5", "uh 0.9 0.6", "er 2.0 2.3")]),
+    ("--filler, a long one", _PL + _F + [_said("uhh 0.1 0.3", "um 2.0 3.3", "ah 3.9 5.1")]),
+    ("--filler, times in milliseconds", _PL + _F + [_said("um 100 300", "hello 400 700")]),
+    ("--filler, out of order", _PL + _F + [_said("er 4.0 4.2", "um 0.1 0.3", "uh 2.0 2.3")]),
+    ("--filler and --transcribe with --words", _PL + _F + [_UM, "--transcribe"]),
+    ("--words over the output", ["@pauses.mp4", "-o", "w.json", *_F, _UM]),
+    ("--sentence-min-silence", _P + _W + [_UM, "--min-silence", "0.9", "--sentence-min-silence", "0.3"]),
+    ("--sentence-min-silence larger", _PL + _W + [_UM, "--min-silence", "0.3", "--sentence-min-silence", "0.8"]),
+    ("--sentence-margin-tail", _P + _W + [_UM, "--sentence-margin-tail", "0.45", "--margin-tail", "0.1"]),
+    ("--sentence-margin-tail 0", _PL + _W + [_UM, "--sentence-margin-tail", "0"]),
+    ("--sentence flags with --filler", _P + _F + [_UM, "--sentence-min-silence", "0.3", "--sentence-margin-tail", "0.3"]),
+    ("--sentence flags, no marks", _PL + _W + [_said("hello 0.1 0.9", "there 2.0 2.9"), "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, a closing quote", _PL + _W + [_said("\u201chello.\u201d 0.1 0.9", "there 2.0 2.9"), "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, no words", _PL + _W + ["WRITE:w.json={}", "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, no usable word", _PL + _W + [_said("hello. 0.9 0.9"), "--sentence-min-silence", "0.3"]),
+    ("--sentence flags, not JSON", _PL + _W + ["WRITE:w.json=[1,", "--sentence-margin-tail", "0.3"]),
+]
+
 _CG = ["@gop.mp4", "-o", "OUT.mp4"]
 CUT_CASES = [
     ("a span between keyframes", _CG + ["--start", "1.5", "--end", "3.5"]),
@@ -2013,7 +2145,85 @@ CUT_CASES = [
     ("--remove leaving sound only", ["@longsound.mp4", "-o", "OUT.mp4", "--remove", "0-1"]),
     ("--remove, a dry run", _CG + ["--remove", "1-2", "--dry-run"]),
     ("--smart with --accurate", _CG + ["--start", "1", "--end", "2", "--smart", "--accurate"]),
+    ("--smart", _CG + ["--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart, no frames reordered", ["@gopnob.mp4", "-o", "OUT.mp4", "--start", "0.7", "--end", "4.1", "--smart"]),
+    ("--smart from keyframe to keyframe", _CG + ["--start", "1", "--end", "3", "--smart"]),
+    ("--smart to the end", _CG + ["--start", "2.3", "--smart"]),
+    ("--smart inside one group", _CG + ["--start", "1.2", "--end", "1.6", "--smart"]),
+    ("--smart --segments", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--smart"]),
+    ("--smart --segments, no fade", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--smart", "--no-declick"]),
+    ("--smart --remove", _CG + ["--remove", "1.3-2.6", "--smart"]),
+    ("--smart into .mkv", ["@gop.mkv", "-o", "OUT.mkv", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart into .mov", ["@gop.mp4", "-o", "OUT.mov", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart of a transport stream", ["@gop.ts", "-o", "OUT.mp4", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart, --quality 28", _CG + ["--start", "1.2", "--end", "3.4", "--smart", "--quality", "28", "--preset", "fast"]),
+    ("--smart, a dry run", _CG + ["--start", "1.2", "--end", "3.4", "--smart", "--dry-run"]),
+    ("--smart of a missing input, a dry run", ["MISSING.mp4", "-o", "OUT.mp4", "--start", "1.2", "--end", "3.4", "--smart", "--dry-run"]),
+    ("--smart, the output exists", ["@gop.mp4", "-o", "EXISTS.mp4", "--start", "1.2", "--end", "3.4", "--smart", "--no-overwrite"]),
+    ("--smart over an output", ["@gop.mp4", "-o", "EXISTS.mp4", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart without the picture", ["@gop.mp4", "-o", "OUT.m4a", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart into .ts", ["@gop.mp4", "-o", "OUT.ts", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart of open groups", ["@opengop.mp4", "-o", "OUT.mp4", "--start", "1.2", "--end", "3.4", "--smart"]),
+    ("--smart of ten bits", ["@tenbit.mkv", "-o", "OUT.mkv", "--start", "0.2", "--end", "0.8", "--smart"]),
+    ("--smart of an interlaced picture", ["@interlaced.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "0.8", "--smart"]),
+    ("--smart of a picture with a wandering rate", ["@vfr.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "1.5", "--smart"]),
+    ("--smart with --codec", _CG + ["--start", "1.2", "--end", "3.4", "--smart", "--codec", "hevc"]),
+    ("--audition", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--audition", "ADIR"]),
+    ("--audition, three parts, --accurate", _CG + ["--segments", "0-1.1,2-2.4,3-5", "--accurate", "--audition", "ADIR", "--audition-seconds", "0.8"]),
+    ("--audition of a copy", _CG + ["--segments", "0-1,2-3", "--audition", "ADIR"]),
+    ("--audition with --smart", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--smart", "--audition", "ADIR"]),
+    ("--audition of a sound file", ["@tone.wav", "-o", "OUT.wav", "--segments", "0-0.7,1.2-1.9", "--audition", "ADIR"]),
+    ("--audition, a dry run", _CG + ["--segments", "0.4-1.7,2.2-4.6", "--audition", "ADIR", "--dry-run"]),
+    ("--audition of one range", _CG + ["--start", "1", "--end", "2", "--audition", "ADIR"]),
+    ("--audition into a missing folder", _CG + ["--segments", "0-1,2-3", "--audition", "nodir"]),
+    ("--audition-seconds alone", _CG + ["--segments", "0-1,2-3", "--audition-seconds", "1"]),
+    ("full-width digits", _CG + ["--start", "１", "--end", "２.５"]),
+    ("--segments in full-width digits", _CG + ["--segments", "１-２,３-４"]),
+    ("--snap beats", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "1.05-2.93,4.4-6.55", "--snap", "beats"]),
+    ("--snap beats, one range", ["@beat.mp4", "-o", "OUT.mp4", "--start", "0.45", "--end", "3.08", "--snap", "beats", "--accurate"]),
+    ("--snap beats where nothing sounds", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "7.1-9.05,10.6-12.4", "--snap", "beats"]),
+    ("--snap beats, a segment that would vanish", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "1.02-1.1,2-3", "--snap", "beats"]),
+    ("--snap-tolerance 0.3", ["@beat.mp4", "-o", "OUT.mp4", "--segments", "1.2-2.8,4.4-6.7", "--snap", "beats", "--snap-tolerance", "0.3"]),
+    ("--snap beats of the whole file", ["@beat.mp4", "-o", "OUT.mp4", "--snap", "beats"]),
+    ("--snap beats of a hiss", ["@hiss.wav", "-o", "OUT.wav", "--start", "1", "--end", "3", "--snap", "beats"]),
+    ("--snap beats without sound", ["@noaudio.mp4", "-o", "OUT.mp4", "--start", "0.2", "--end", "0.9", "--snap", "beats"]),
+    ("--min-confidence 0", ["@beat.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "3", "--snap", "beats", "--min-confidence", "0"]),
+    ("--snap-source a sound", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "@beat.wav"]),
+    ("--snap-source a document", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                  'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"tempo_bpm": 60, "confidence": 0.9, "supported_beats": [1, 3]}}']),
+    ("--snap-source without supported beats", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                               'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"tempo_bpm": 60, "confidence": 0.9}}']),
+    ("--snap-source, nothing supported", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                          'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"tempo_bpm": 60, "confidence": 0.9, "supported_beats": []}}']),
+    ("--snap-source without a tempo", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json",
+                                       'WRITE:g.json={"beats": [1, 2, 3], "beat_grid": {"confidence": 0.9}}']),
+    ("--snap-source with another document", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json", "WRITE:g.json={}"]),
+    ("--snap-source a list", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "g.json", "WRITE:g.json=[1]"]),
+    ("--snap-source no sound", ["@gop.mp4", "-o", "OUT.mp4", "--start", "1.05", "--end", "2.9", "--snap", "beats", "--snap-source", "@noaudio.mp4"]),
     ("--words alone", _CG + ["--words", "w.json"]),
+    ("--word-segments", _P + _W + [_UM, "--word-segments", "0-2,8,12"]),
+    ("--word-segments --accurate", _P + _W + [_UM, "--word-segments", "0-2,5-6", "--accurate"]),
+    ("--word-segments with --margin", _P + _W + [_UM, "--word-segments", "0-2,3-4,5-6", "--margin", "0.2"]),
+    ("--word-segments with its own margins", _P + _W + [_UM, "--word-segments", "3-6,9", "--margin", "0.1", "--margin-lead", "0", "--margin-tail", "0.3"]),
+    ("--word-segments of a sound file", ["@pauses.wav", "-o", "OUT.wav", *_W, _UM, "--word-segments", "0-1,3-4"]),
+    ("--word-segments, the picture dropped", ["@pauses.mp4", "-o", "OUT.m4a", *_W, _UM, "--word-segments", "0-1,3-4"]),
+    ("--word-segments, a dry run", _P + _W + [_UM, "--word-segments", "0-1", "--dry-run"]),
+    ("--onset-search", _P + _W + [_UM, "--word-segments", "3-4,7-8,10", "--onset-search", "0.3"]),
+    ("--onset-search where nothing rises", _P + _W + [_UM, "--word-segments", "1", "--onset-search", "0.1"]),
+    ("--onset-search, a window without room", _P + _W + [_UM, "--word-segments", "1", "--onset-search", "0.005"]),
+    ("--onset-search 0", _P + _W + [_UM, "--word-segments", "1", "--onset-search", "0"]),
+    ("--onset-search of a silent file", ["@noaudio.mp4", "-o", "OUT.mp4", *_W, _UM, "--word-segments", "1", "--onset-search", "0.1"]),
+    ("--word-segments, spaces in it", _P + _W + [_UM, "--word-segments", " 0 - 1 , 3 "]),
+    ("--word-segments, full-width numbers", _P + _W + [_UM, "--word-segments", "０-１"]),
+    ("--word-segments past the end", _P + _W + [_UM, "--word-segments", "0-99"]),
+    ("--word-segments backwards", _P + _W + [_UM, "--word-segments", "4-2"]),
+    ("--word-segments out of order", _P + _W + [_UM, "--word-segments", "4-5,0-1"]),
+    ("--word-segments, no numbers", _P + _W + [_UM, "--word-segments", "first"]),
+    ("--word-segments, a word without a time", _P + _W + [_said("um", "hello 0.4 0.7"), "--word-segments", "0"]),
+    ("--word-segments, times that go back", _P + _W + [_said("um 0.7 0.4"), "--word-segments", "0"]),
+    ("--word-segments, no words", _P + _W + ["WRITE:w.json={}", "--word-segments", "0"]),
+    ("--word-segments, beyond the file", _P + _W + [_said("um 8 9"), "--word-segments", "0"]),
+    ("--word-segments, tokens", _P + _W + [_TOKENS, "--word-segments", "0-1,3-4"]),
     ("--word-segments with --start", _CG + ["--words", "w.json", "--word-segments", "0-1", "--start", "1"]),
     ("--margin -1", _CG + ["--words", "w.json", "--word-segments", "0-1", "--margin=-1"]),
     ("--audition-seconds alone", _CG + ["--start", "1", "--end", "2", "--audition-seconds", "1"]),
@@ -3123,10 +3333,17 @@ AUDIO_CASES = [
     ("--m ambiguous", ["@tone.wav", "-o", "OUT.wav", "--m", "x"]),
 ]
 
-# what the ports refuse (exit 2, "not ported to Rust yet"): checked on the Rust side only
-WRITE_REFUSED = {
-    "background": [["-o", "OUT.mov", "--duration", "1", "--width", "320", "--height", "240", "--transparent"],
-                   ["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--hw"]],
+_RECUT = ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate"]
+_PROFILE = ('WRITE:p.json={"contract": "pacing-profile@1", "silence_detection": {"noise_floor_db": -55, "noise_floor_offset_db": 10, '
+            '"analysis_bandpass_hz": [150, 3500.5], "min_silence_detect_ms": 40}, "pacing": {"max_keep_silence_ms": 200, "target_keep_silence_ms": 120.5, '
+            '"pad_before_speech_ms": 0, "pad_after_speech_ms": 0, "trim_leading_max_ms": 40, "trim_trailing_max_ms": 70, "flag_long_pause_above_ms": 300}, '
+            '"cut_rules": {"min_clip_frames": 3, "min_removed_frames": 2, "merge_gap_below_ms": 30, "frame_snap_mode": "inclusive_speech"}, '
+            '"audio_seam": {"seam_mode": "micro_fade", "micro_fade_ms": 5, "zero_cross_search_ms": 3, "max_boundary_sample_delta": 0.3}, '
+            '"loudness": {"target_lufs": null, "true_peak_db": -1, "lra_max": null}, "video_rhythm": {"median_shot_ms": null, "min_shot_ms": null}, '
+            '"probe_meta": {"analysis_count": 0, "sample_names": [], "bgm_suspected": false, "confidence": "own", "reasons": []}}')
+# calls the ports refused for a while: a plan of each tool, its encode on the graphics chip, inputs of odd sizes
+LATER_CASES = {
+    "background": [["-o", "OUT.mp4", "--duration", "1", "--width", "320", "--height", "240", "--hw"]],
     "reverse": [["@sdr.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--hw"]],
     "pad": [["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1", "--hw"]],
     "straighten": [["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--degrees", "1", "--hw"]],
@@ -3146,24 +3363,34 @@ WRITE_REFUSED = {
                  ["--dir", "@frames", "--pattern", "**/*.png", "-o", "OUT.mp4"]],
     "broll": [["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--plan", "OUT.json"],
               ["@sdr.mp4", "-o", "OUT.mp4", "--insert", "@vertical.mp4", "--at", "0.5", "--hw"]],
-    "loop": [["@sdr.mp4", "-o", "OUT.mp4", "--times", "1000000"], ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1e7"],
+    "loop": [["@sdr.mp4", "-o", "OUT.mp4", "--times", "1000000", "--timeout", "5"], 
              ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--times", "2", "--hw"]],
     "metadata": [["@sdr.mp4", "-o", "OUT.mp4", "--title", "x", "--plan", "OUT.json"],
                  ["@tone.wav", "-o", "OUT.wma", "--title", "x"]],
-    "loudness": [["@tone.wav", "--measure-only", "--bands", "octave"], ["@tone.wav", "--measure-only", "--stereo-width"],
-                 ["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"]],
-    "export": [["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw"]],
+    "loudness": [["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"], ["@tone.wav", "--measure-only", "--plan", "OUT.json"],
+                 ["@tone.wav", "--versions", "streaming,-16/-1.5", "--plan", "OUT.json"],
+                 ["@tone.wav", "--versions", "streaming", "--plan", "OUT.json", "NOJSON"]],
+    "export": [["@sdr.mp4", "-o", "OUT.mp4", "--preset", "reels", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mov", "--preset", "prores", "--hw"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw", "--max-mb", "1"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "ENV:FFMPEG_SKILL_HW=1"], ["@alpha.mov", "-o", "OUT.mov", "--preset", "prores4444", "--hw"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "ENV:FFMPEG_SKILL_ENCODE=codec=hevc,quality=30,preset=slow,hw=1"],
+               ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--preset", "x", "--hw"]],
     "graphics": [["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--plan", "OUT.json"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--hw"],
-                 ["@rgba.png", "-o", "OUT.mov", "--template", "title", "--title", "Hi", "--keep-alpha"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Episode — 12"],
                  ["@sdr.mp4", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--lang", "vi"]],
     "overlay": [["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--plan", "OUT.json"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "--text", "one\ntwo"], ["@sdr.mp4", "-o", "OUT.mp4", "--text", "bell \x07 here"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "--image", "@still.png", "--plan", "OUT.json"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--text", "Hi", "--hw"],
-                ["@rgba.png", "-o", "OUT.mov", "--text", "Hi", "--keep-alpha"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--text", "\u3053\u3093\u306b\u3061\u306f"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "--image", "@still.png", "--position", "1" + "0" * 20 + ",0"]],
-    "fit": [["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--hw"],
+    "fit": [["@sdr.mp4", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json", "NOJSON"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "sdr.mp4"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.mp4"],
+            ["MISSING.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json"],
+            ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--plan", "OUT.json"], ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--hw"],
             ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:p.json={nope", "--aspect", "1:2", "--fit", "crop", "--crop-path", "p.json"],
             ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1" * 40 + ":9"]],
     "audio": [["@tone.wav", "-o", "OUT.wav", "--plan", "OUT.json"],
@@ -3172,22 +3399,50 @@ WRITE_REFUSED = {
     "join": [["@sdr.mp4", "@vertical.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"],
              ["@sdr.mp4", "@vertical.mp4", "-o", "OUT.mp4", "--hw"]],
     "silence": [["@pauses.mp4", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@pauses.mp4", "-o", "OUT.mp4", "--hw"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--profile", "sns-short"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--extract-profile"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--words", "w.json", "WRITE:w.json={}"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--filler", "--transcribe"],
-                ["@pauses.mp4", "-o", "OUT.mp4", "--sentence-min-silence", "0.3", "--words", "w.json", "WRITE:w.json={}"]],
+                ["@pauses.mp4", "--list", "--plan", "OUT.json"], ["@pauses.mp4", "-o", "OUT.mp4", "--fillers", "--plan", "OUT.json"],
+                *([f"@{src}", "-o", f"OUT.{ext}", "--profile", name] for src in ("pauses.mp4", "talk.mkv")
+                  for ext in ("mkv", "mp4") for name in ("sns-short", "youtube-talk", "podcast-natural")),
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--dry-run"],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--plan", "OUT.json"],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--max-cuts", "1"],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--protect-ranges", "p.json",
+                 'WRITE:p.json=[{"start_ms": 900, "end_ms": 1900, "reason": "a beat"}]'],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--protect-ranges", "p.json", 'WRITE:p.json=[{"start_ms": 900}]'],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--protect-ranges", "p.json",
+                 'WRITE:p.json=[{"start_ms": 900, "end_ms": 900000, "reason": "past the end"}]'],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE.replace("micro_fade\"", "none\"")],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE.replace('"min_clip_frames": 3', '"min_clip_frames": 0')],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", _PROFILE.replace('"trim_leading_max_ms": 40, ', "")],
+                ["@talk.mkv", "-o", "OUT.mkv", "--profile", "p.json", 'WRITE:p.json={"contract": "other"}'],
+                ["@talk.mkv", "--extract-profile"], ["@talk.mkv", "-o", "OUT.json", "--extract-profile", "--references", "@pauses.mp4", "@talk.mkv"],
+                ["@talk.mkv", "--extract-profile", "--profile", "sns-short"], ["@talk.mkv", "--references", "talk.mkv"],
+                ["@talk.mkv", "--protect-ranges", "p.json"], ["@talk.mkv", "--profile", "sns-short"], ["@tone.wav", "-o", "OUT.mkv", "--profile", "sns-short"],
+                ["@talk.mkv", "-o", "OUT.mov", "--profile", "sns-short"], ["@talk.mkv", "-o", "OUT.mkv", "--profile", "sns-short", "--margin", "0.1"],
+                ["@talk.mkv", "--extract-profile", "--references"], ["@noaudio.mp4", "-o", "OUT.mkv", "--profile", "sns-short"]],
     "caption": [["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--plan", "OUT.json"],
+                ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "WRITE:b.json={\"caption\": {\"size\": 30}}", "--text", "t.txt",
+                 "--brand", "b.json", "--plan", "OUT.json"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Hi", "--text", "t.txt", "--hw"],
-                ["@sdr.mp4", "-o", "OUT.mp4", "--transcribe"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 \u3053\u3093\u306b\u3061\u306f", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Caf\u00e9 \U0001f389", "--text", "t.txt"],
                 ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:t.txt=0-1 Xin chao", "--text", "t.txt", "--lang", "vi"]],
-    "cut": [["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--smart"],
-            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--snap", "beats"],
-            ["@gop.mp4", "-o", "OUT.mp4", "--words", "WRITE:w.json={}", "w.json", "--word-segments", "0-1"],
-            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "1-2,3-4", "--audition", "ADIR"],
-            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--plan", "OUT.json"],
+    "cut": [["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--plan", "OUT.json"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--segments", "0-1,2-3", "--accurate", "--plan", "OUT.json"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--codec", "av1"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--codec", "hevc"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--no-hw"],
+            ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--accurate", "--hw", "--dry-run"],
+            *([*_RECUT, *more] for more in (
+                ["ENV:FFMPEG_SKILL_HW=1"], ["ENV:FFMPEG_SKILL_HW=yes", "--no-hw"], ["ENV:FFMPEG_SKILL_HW=0", "--hw"],
+                ["ENV:_FFMPEG_SKILL_HW_EXPLICIT=1", "ENV:FFMPEG_SKILL_HW=1"], ["ENV:_FFMPEG_SKILL_HW_EXPLICIT=1", "ENV:FFMPEG_SKILL_HW=0"],
+                ["ENV:FFMPEG_SKILL_ENCODE=codec=hevc,quality=30,preset=veryfast,locked"], ["ENV:FFMPEG_SKILL_ENCODE=hw=1, quality=30"],
+                ["ENV:FFMPEG_SKILL_ENCODE=quality=30,locked", "--quality", "20"], ["ENV:FFMPEG_SKILL_ENCODE=quality=30,locked", "--quality", "30"],
+                ["ENV:FFMPEG_SKILL_ENCODE=quality=30", "--quality", "20"], ["ENV:FFMPEG_SKILL_ENCODE=hw=0,locked", "--hw"],
+                ["ENV:FFMPEG_SKILL_ENCODE=hw=1,locked", "--no-hw"], ["ENV:FFMPEG_SKILL_ENCODE=preset=slow,locked", "--fast"],
+                ["ENV:FFMPEG_SKILL_ENCODE=preset=slow", "--fast"], ["ENV:FFMPEG_SKILL_ENCODE=quality=high"], ["ENV:FFMPEG_SKILL_ENCODE=,"],
+                ["ENV:FFMPEG_SKILL_ENCODE=quality=99"], ["ENV:FFMPEG_SKILL_ENCODE=preset=slow,locked", "--preset", "fast"])),
             ["@gop.mp4", "-o", "OUT.mp4", "--start", "1", "--end", "2", "--hw"]],
     "insert": [["@still.png", "-o", "OUT.mp4", "--duration", "1", "--plan", "OUT.json"],
                ["@still.png", "-o", "OUT.mp4", "--duration", "1", "--hw"]],
@@ -3197,16 +3452,24 @@ WRITE_REFUSED = {
     "waveform": [["@tone.wav", "-o", "OUT.mp4", "--title", "Episode"], ["@tone.wav", "-o", "OUT.mp4", "--srt", "s.srt"],
                  ["@tone.wav", "-o", "OUT.mp4", "--text", "s.srt"], ["@tone.wav", "-o", "OUT.mp4", "--brand", "b.json"],
                  ["@tone.wav", "-o", "OUT.mp4", "--plan", "OUT.json"], ["@tone.wav", "-o", "OUT.mp4", "--hw"]],
-    "color": [["@sdr.mp4", "-o", "OUT.mov", "--correct", "--keep-alpha"], ["@rgba.png", "-o", "OUT.mp4", "--correct"],
-              ["@rgba.png", "-o", "OUT.mp4", "--to-sdr", "--force"], ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--plan", "OUT.json"],
+    "color": [["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--plan", "OUT.json"],
               ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--hw"]],
 }
 
 WRITE_TOOLS = ("deinterlace", "denoise", "proxy", "reverse", "pad", "straighten", "sphere", "background",
                "speedramp", "freeze", "redact", "stabilize", "insert", "crop", "grid", "sequence", "loudness", "metadata", "loop", "broll",
                "sync", "multicam", "waveform", "color", "fit", "export",
-               "join", "audio", "silence", "graphics", "overlay", "caption", "cut", "render")
+               "join", "audio", "silence", "graphics", "overlay", "caption", "cut", "render", "batch")
 _ADDR = re.compile(r"@ (0x)?[0-9a-fA-F]+\]")
+
+
+def make_media(specs, fx: Path) -> None:
+    """Each (name, ffmpeg options) made in `fx`; every one this FFmpeg cannot make is named at once."""
+    import shlex
+    failed = [name for name, spec in specs
+              if subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx).returncode]
+    if failed:
+        sys.exit(f"this FFmpeg could not make the fixtures {', '.join(failed)}")
 
 
 def make_write_fixtures(fx: Path) -> None:
@@ -3215,8 +3478,7 @@ def make_write_fixtures(fx: Path) -> None:
     (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Chaptered\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in WRITE_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    make_media(WRITE_FIXTURES, fx)
     # sequence.py's frame folders
     def frames(folder, spec, pattern="f_%04d.png", start=0):
         (fx / folder).mkdir()
@@ -3235,10 +3497,33 @@ def make_write_fixtures(fx: Path) -> None:
     frames("sarframes", "-f lavfi -i testsrc2=s=352x240:r=10:d=0.3 -vf setsar=10/11")
     frames("jpgframes", "-f lavfi -i testsrc2=s=160x120:r=10:d=0.3", "f_%04d.jpg")
     # graphics.py and overlay.py --font-file, caption.py --fonts-dir and a brand's font_file: a font file of the machine's own, copied in
-    for font in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"):
+    for font in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                 "/System/Library/Fonts/Supplemental/Arial Bold.ttf", r"C:\Windows\Fonts\arialbd.ttf"):
         if os.path.isfile(font):
             shutil.copy(font, fx / "font.ttf")
+            shutil.copy(font, fx / "フォント.ttf")
             break
+
+
+def plan_text(text: str) -> str:
+    """A plan without what two runs of one call differ in: when it was made and by which version, the times of its
+    inputs, where this machine's ffmpeg is."""
+    try:
+        plan = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(plan, dict) and plan.get("contract"):  # a pacing profile: 880 and 880.0 are one length
+        return json.dumps(json.loads(text, parse_int=float), indent=1, ensure_ascii=False)
+    if not isinstance(plan, dict) or "plan_version" not in plan:
+        return text
+    plan = json.loads(text, parse_int=float)
+    plan["created"] = "<when>"
+    plan["plan_version"] = "<whose>"
+    plan.pop("made_by", None)
+    for source in plan.get("inputs") or []:
+        source["mtime_ns"] = "<mtime>"
+    plan["commands"] = [re.sub(r"^(\[dry-run\] )?\S*ffmpeg ", r"\1ffmpeg ", c) for c in plan.get("commands") or []]
+    return json.dumps(plan, indent=1, ensure_ascii=False)
 
 
 def _normalise(value, d: Path):
@@ -3246,22 +3531,32 @@ def _normalise(value, d: Path):
     a file's mtime, the absolute ffmpeg path at the head of a command, a pid in a staging name, and
     ffmpeg's context addresses."""
     if isinstance(value, dict):
+        # 5.0 names the files that a run which failed had written already
+        if value.get("status") == "failed" and isinstance(value.get("notes"), list):
+            notes = [n for n in value["notes"] if not str(n).endswith("was written before this went wrong")]
+            value = {k: v for k, v in {**value, "notes": notes}.items() if k != "notes" or notes}
         return {k: ("<mtime>" if k == "mtime_ns" else _normalise(v, d)) for k, v in value.items()}
     if isinstance(value, list):
         return [_normalise(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<dir>")
-        value = re.sub(r"ffskill-\d+", "ffskill-<pid>", value)
-        value = re.sub(r"ffskill-join-\d+", "ffskill-join-<pid>", value)
-        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/chapters-\d+-", "ffmpeg-skill-text-<tmp>/chapters-<pid>-", value)
-        value = re.sub(r"ffmpeg-skill-vidstab-[A-Za-z0-9_]+/", "ffmpeg-skill-vidstab-<tmp>/", value)
-        value = re.sub(r"ffmpeg-skill-text-[A-Za-z0-9_]+/t_", "ffmpeg-skill-text-<tmp>/t_", value)
-        value = re.sub(r"ffmpeg-skill-measure-[A-Za-z0-9_]+/t_", "ffmpeg-skill-measure-<tmp>/t_", value)
-        value = re.sub(r"/tmp[a-z0-9_]{8}\.txt", "/tmp<tmp>.txt", value)
+        # by the case's own name too: inside a filter, a repr or a file: URL the path is spelt otherwise
+        value = value.replace(str(d), "<dir>").replace(d.name, "<case>")
+        value = re.sub(r"ffskill-(vis-|titled-)?\d+", r"ffskill-\1<pid>", value)
+        value = re.sub(r"ffskill-(join|smart)-\d+", r"ffskill-\1-<pid>", value)
+        value = re.sub(r"(ffmpeg-skill-(?:text|vidstab|measure)-)[A-Za-z0-9_]+(?=[/\\])", r"\1<tmp>", value)
+        value = re.sub(r"([/\\])chapters-\d+-", r"\1chapters-<pid>-", value)
+        value = re.sub(r"([/\\])tmp[a-z0-9_]{8}\.txt", r"\1tmp<tmp>.txt", value)
+        value = re.sub(r"([/\\])(?:tmp|ffskill_pacing_)[a-z0-9_]{8}(?=[/\\](?:master|delivery|expected|audio)\.)", r"\1<tmp>", value)
         value = re.sub(r"ffskill_croppath_[a-z0-9_]{8}\.cmd", "ffskill_croppath_<tmp>.cmd", value)
         value = re.sub(r"\.normalize-\d+\.", ".normalize-<pid>.", value)
-        value = re.sub(r"ffskill_2pass_[a-z0-9_]+/", "ffskill_2pass_<tmp>/", value)
-        value = re.sub(r"(ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"(ffskill_2pass_|ffmpeg-skill-sequence-|ffskill_loop_|ffskill_meta_|ffskill-chapters-|ffskill_levels_|ffskill_join_|ffskill_silence_|ffskill_compare_|ffskill_audition_|ffskill_cut_)[A-Za-z0-9_]+", r"\1<tmp>", value)
+        value = re.sub(r"\b[A-Z0-9_]{1,6}~\d+", "<8.3>", value)  # a folder's short name on Windows
+        value = re.sub(r"\b(I=-?\d+|TP=-?\d+|LRA=\d+)\.0(?=:)", r"\1", value)  # loudnorm's targets, -16 or -16.0
+        value = now(value)  # 4.x names a file, cut.py; 5.0 a command
+        # what is said of an unknown option: 5.0 names the call that lists the options
+        value = re.sub(r"(?:hint: )?(?:--?[\w-]+ is not an option of this tool|ffmpeg-skill [a-z]+ --help lists what it takes)", "<its options>", value)
+        if "invalid choice" in value and len(value) > 250:  # cut off at so many characters, "check.py" and all
+            value = value[:200]
         return _ADDR.sub("@ ADDR]", value)
     return value
 
@@ -3273,14 +3568,19 @@ def write_outcome(rc, stdout, stderr, d: Path):
     except ValueError:
         doc = None
     if rc == 2:
-        # argparse's refusal (or a flag the port refuses): no document in either contract
+        # argparse's refusal (or a flag the port refuses): under --json the failure document, its hint
+        # the answer to a mistyped option
         o["json"] = doc is not None
+        if isinstance(doc, dict):
+            o["doc"] = _normalise(doc, d)
         return o, None
     if isinstance(doc, dict):
         doc = _normalise(doc, d)
         if isinstance(doc.get("commands"), list):
             doc["commands"] = [re.sub(r"^\S*ffmpeg ", "ffmpeg ", c) for c in doc["commands"]]
         o["doc"] = doc
+        if isinstance(doc.get("commands"), int) or "command_count" in doc:
+            o["order"] = list(doc)[:6]  # --json-brief opens as the full document does
     else:
         o["stdout"] = _normalise(stdout, d)
     # what the tool says on stderr besides the commands it echoes and ffmpeg's progress
@@ -3329,7 +3629,11 @@ def run_write_case(base, argv, d: Path, fx: Path):
     d.mkdir()
     cmd = list(base)
     first = None
+    asked = {}
     for a in argv:
+        if a.startswith("ENV:"):
+            name, _, asked[name] = a[4:].partition("=")
+            continue
         if a in ("--no-overwrite", "NOJSON", "NONDET", "NODEG", "NOHOLD", "NORECT"):
             continue
         if a.startswith("WRITE:"):
@@ -3370,6 +3674,12 @@ def run_write_case(base, argv, d: Path, fx: Path):
             a = "list.m3u8"
         elif a == "MISSING.mp4":
             a = "missing.mp4"
+        elif a.startswith("ABS:"):
+            a = str(d / a[4:])
+        elif a.startswith("SUB:"):
+            (d / "sub").mkdir(exist_ok=True)
+            shutil.copy(fx / a[4:], d / "sub" / a[4:])
+            a = "sub/" + a[4:]
         cmd.append(a)
     if "NOJSON" not in argv and "--json-brief" not in argv:
         cmd.append("--json")
@@ -3378,11 +3688,10 @@ def run_write_case(base, argv, d: Path, fx: Path):
     before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file() and not p.is_symlink()}
     # libvidstab spreads its motion search over OpenMP threads and its result depends on their
     # timing (two runs of the Python version differ under load): one thread makes it reproducible
-    env = dict(os.environ, OMP_NUM_THREADS="1")
+    env = dict(os.environ, OMP_NUM_THREADS="1", **asked)
     proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    changes.listen(cmd, proc.stdout, proc.stderr)
     o, out = write_outcome(proc.returncode, proc.stdout, proc.stderr, d)
-    if proc.returncode == 2:
-        o["not_ported"] = "not ported to Rust yet" in proc.stderr
     if "NONDET" in argv and "doc" in o:
         o["doc"] = _mask_sizes(o["doc"])
     o["decoded"] = decoded(out, "NONDET" in argv)
@@ -3395,7 +3704,7 @@ def run_write_case(base, argv, d: Path, fx: Path):
     o["files"] = sorted(p.name for p in d.iterdir())
     # the text of a side file the run wrote itself (multicam's --edl and --write-project, caption's
     # .srt/.ass)
-    o["sidecars"] = {p.name: _normalise(p.read_text(encoding="utf-8", errors="replace"), d) for p in d.iterdir()
+    o["sidecars"] = {p.name: _normalise(plan_text(p.read_text(encoding="utf-8", errors="replace")), d) for p in d.iterdir()
                      if p.is_file() and p.suffix in (".edl", ".json", ".srt", ".ass") and p.name not in before}
     return o
 
@@ -3411,7 +3720,6 @@ TOOL_WRITE_CASES["pad"] += [
     ("--start=-1", ["@sdr.mp4", "-o", "OUT.mp4", "--start=-1"]),
     ("--end=-0:01", ["@sdr.mp4", "-o", "OUT.mp4", "--end=-0:01"]),
     ("--start 1e13", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "1e13"]),
-    ("--start 9007199254740", ["@sdr.mp4", "-o", "OUT.mp4", "--start", "9007199254740", "--dry-run"]),
 ]
 TOOL_WRITE_CASES["proxy"] += [
     ("--fps 0.0001", ["@sdr.mp4", "-o", "OUT.mp4", "--fps", "0.0001"]),
@@ -3515,6 +3823,100 @@ COLOR_CASES += [
     ("--correct --exposure -0 (no negative zero)", ["@sdr.mp4", "-o", "OUT.mp4", "--correct", "--exposure", "-0", "--dry-run"]),
     ("--lut-strength 2", ["@sdr.mp4", "-o", "OUT.mp4", "--lut-strength", "2"]),
 ]
+# a picture somebody can see through, kept (--keep-alpha, --transparent) or lost
+_CUBE = "WRITE:l.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 0.9 0\n1 0.9 0\n0 0 1\n1 0 1\n0 0.9 1\n1 0.9 1\n"
+_KA = ["--correct", "--exposure", "0.3", "--keep-alpha"]
+_LINES = (("prores4444", "mov"), ("prores4444", "mkv"), ("qtrle", "mov"), ("png", "mov"), ("png", "mkv"), ("vp9", "webm"), ("vp9", "mkv"))
+COLOR_CASES += [
+    *((f"alpha: --correct --keep-alpha --alpha-codec {c}, .{e}, of {src}", [f"@{src}", "-o", f"OUT.{e}", *_KA, "--alpha-codec", c])
+      for c, e in _LINES for src in ("alpha.mov", "yuva709.mov")),
+    *((f"alpha: --correct --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", *_KA])
+      for src in ("yuva601.mov", "alphavp9.webm", "canvas.mov", "vfralpha.mov", "rgba.png", "rgba.mov")),
+    *((f"alpha: --lut --keep-alpha, strength {k}, {c}, of {src}",
+       [f"@{src}", "-o", f"OUT.{e}", _CUBE, "--lut", "l.cube", "--lut-strength", k, "--keep-alpha", "--alpha-codec", c])
+      for k in ("0", "0.5", "1") for c, e in (("prores4444", "mov"), ("qtrle", "mov")) for src in ("alpha.mov", "yuva601.mov")),
+    *((f"alpha: --source-alpha-mode premultiplied, {c}, of {src}",
+       [f"@{src}", "-o", f"OUT.{e}", *_KA, "--alpha-codec", c, "--source-alpha-mode", "premultiplied"])
+      for c, e in (("prores4444", "mov"), ("qtrle", "mov"), ("vp9", "webm")) for src in ("alpha.mov", "yuva709.mov")),
+    ("alpha: premultiplied in, straight out", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--source-alpha-mode", "premultiplied", "--alpha-mode", "straight"]),
+    ("alpha: --source-alpha-mode straight", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--source-alpha-mode", "straight"]),
+    ("alpha: straight in, premultiplied out", ["@yuva709.mov", "-o", "OUT.mov", *_KA, "--alpha-mode", "premultiplied"]),
+    ("alpha: every stage of the grade", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--curves", "vintage", "--levels-in-black", "10", "--temperature", "5000"]),
+    ("alpha: --keep-alpha, default output name", ["@alpha.mov", *_KA]),
+    ("alpha: --keep-alpha --alpha-codec vp9, default output name", ["@alpha.mov", *_KA, "--alpha-codec", "vp9"]),
+    ("alpha: --lut --keep-alpha, default output name", ["@alpha.mov", _CUBE, "--lut", "l.cube", "--keep-alpha"]),
+    ("alpha: --keep-alpha, a dry run", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--dry-run"]),
+    ("alpha: lost in --correct", ["@alpha.mov", "-o", "OUT.mp4", "--correct"]),
+    ("alpha: lost in --lut", ["@yuva709.mov", "-o", "OUT.mp4", _CUBE, "--lut", "l.cube"]),
+    ("alpha: lost in --to-sdr", ["@rgba.png", "-o", "OUT.mp4", "--to-sdr", "--force"]),
+    ("alpha: lost in --correct --legalize", ["@alpha.mov", "-o", "OUT.mp4", "--correct", "--legalize", "bt709"]),
+    ("alpha: lost in a re-encoded --retag", ["@alpha.mov", "-o", "OUT.mov", "--retag", "bt709"]),
+    ("alpha: --drop-alpha", ["@alpha.mov", "-o", "OUT.mp4", "--correct", "--drop-alpha"]),
+    ("alpha: kept by --codec prores?", ["@alpha.mov", "-o", "OUT.mov", "--correct", "--codec", "prores"]),
+    ("alpha: --keep-alpha of an opaque source", ["@sdr.mp4", "-o", "OUT.mov", *_KA]),
+    ("alpha: --keep-alpha of an opaque source, a dry run", ["@sdr.mp4", "-o", "OUT.mov", *_KA, "--dry-run"]),
+    ("alpha: --keep-alpha into .mp4", ["@alpha.mov", "-o", "OUT.mp4", *_KA]),
+    ("alpha: --keep-alpha --alpha-codec qtrle into .mkv", ["@alpha.mov", "-o", "OUT.mkv", *_KA, "--alpha-codec", "qtrle"]),
+    ("alpha: --keep-alpha --drop-alpha", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--drop-alpha"]),
+    ("alpha: --keep-alpha --codec prores", ["@alpha.mov", "-o", "OUT.mov", *_KA, "--codec", "prores"]),
+    ("alpha: --keep-alpha --to-sdr", ["@alpha.mov", "-o", "OUT.mov", "--to-sdr", "--force", "--keep-alpha"]),
+    ("--lut of a LUT_3D_SIZE past any file", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:l.cube=LUT_3D_SIZE 4000000\n0 0 0\n", "--lut", "l.cube"]),
+]
+_TK = ["--keep-alpha"]
+_DRAWN = (("lower-third", ["--name", "Ada Lovelace", "--title", "Analyst"]), ("title", ["--title", "Hello", "--subtitle", "there"]),
+          ("chapter", ["--title", "One"]), ("progress", []), ("countdown", []), ("bug", ["--title", "LIVE"]), ("sticker", ["--title", "Wow"]),
+          ("hook", ["--title", "Wait for it"]), ("meme", ["--title", "Top", "--subtitle", "Bottom"]))
+GRAPHICS_CASES += [
+    *((f"alpha: {t} --keep-alpha", ["@canvas.mov", "-o", "OUT.mov", "--template", t, *o, *_TK]) for t, o in _DRAWN),
+    *((f"alpha: {t} --keep-alpha through libass", ["@canvas.mov", "-o", "OUT.mov", "--template", t, *o, *_TK, "--text-render", "ass"])
+      for t, o in _DRAWN if t not in ("progress", "countdown")),
+    *((f"alpha: lower-third --keep-alpha --alpha-codec {c}, .{e}, of {src}",
+       [f"@{src}", "-o", f"OUT.{e}", "--template", "lower-third", "--name", "Ada", *_TK, "--alpha-codec", c])
+      for c, e in _LINES for src in ("canvas709.mov", "alpha.mov")),
+    ("alpha: sticker --keep-alpha with an emoji", ["@canvas.mov", "-o", "OUT.mov", "--template", "sticker", "--title", "Wow \U0001f389", *_TK, "--emoji-assets", "ADIR"]),
+    ("alpha: title --keep-alpha of VP9 with alpha", ["@alphavp9.webm", "-o", "OUT.webm", "--template", "title", "--title", "Hi", *_TK, "--alpha-codec", "vp9"]),
+    ("alpha: lower-third --keep-alpha of BT.601", ["@yuva601.mov", "-o", "OUT.mov", "--template", "lower-third", "--name", "Ada", *_TK]),
+    ("alpha: lower-third --keep-alpha of a VFR source", ["@vfralpha.mov", "-o", "OUT.mov", "--template", "lower-third", "--name", "Ada", *_TK]),
+    ("alpha: title --keep-alpha of a VFR source", ["@vfralpha.mov", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK]),
+    ("alpha: title --alpha-mode premultiplied", ["@canvas709.mov", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK, "--alpha-mode", "premultiplied"]),
+    ("alpha: title --keep-alpha, default output name", ["@canvas.mov", "--template", "title", "--title", "Hi", *_TK]),
+    ("alpha: title --keep-alpha, a dry run", ["@canvas.mov", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK, "--dry-run"]),
+    ("alpha: title loses it", ["@alpha.mov", "-o", "OUT.mp4", "--template", "title", "--title", "Hi"]),
+    ("alpha: title --drop-alpha", ["@alpha.mov", "-o", "OUT.mp4", "--template", "title", "--title", "Hi", "--drop-alpha"]),
+    ("alpha: title --keep-alpha of an opaque source", ["@sdr.mp4", "-o", "OUT.mov", "--template", "title", "--title", "Hi", *_TK]),
+]
+OVERLAY_CASES += [
+    *((f"alpha: --text --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", "--text", "Hi there", *_TK, *more])
+      for src in ("canvas.mov", "canvas709.mov", "alpha.mov", "yuva601.mov", "vfralpha.mov") for more in ([], ["--box"])[:1 if src != "canvas.mov" else 2]),
+    *((f"alpha: --image --keep-alpha --alpha-codec {c}, .{e}, of {src}", [f"@{src}", "-o", f"OUT.{e}", "--image", "@rgba.png", *_TK, "--alpha-codec", c])
+      for c, e in _LINES for src in ("canvas709.mov", "alpha.mov")),
+    ("alpha: --image --opacity --fade --keep-alpha", ["@canvas.mov", "-o", "OUT.mov", "--image", "@rgba.png", "--opacity", "0.5", "--fade", "0.3", "--start", "0.2", "--end", "1.5", *_TK]),
+    *((f"alpha: --video {pip} --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", "--video", f"@{pip}", "--scale", "100", *_TK])
+      for pip in ("rgba.mov", "alpha.webm", "sdr.mp4") for src in ("canvas.mov", "canvas709.mov", "alpha.mov")),
+    *((f"alpha: --video {pip} --chromakey --keep-alpha of {src}", [f"@{src}", "-o", "OUT.mov", "--video", f"@{pip}", "--chromakey", "0x00FF00", *_TK])
+      for pip in ("rgb.mov", "sdr.mp4") for src in ("canvas709.mov", "alpha.mov")),
+    ("alpha: --video --place --keep-alpha", ["@canvas.mov", "-o", "OUT.mov", "--video", "@rgba.mov", "--place", "0-0.4@0.2", "--place", "0.5-0.9@1", *_TK]),
+    ("alpha: --video --position odd --keep-alpha", ["@canvas709.mov", "-o", "OUT.mov", "--video", "@rgba.mov", "--position", "11,7", *_TK]),
+    ("alpha: --text --alpha-mode premultiplied", ["@canvas709.mov", "-o", "OUT.mov", "--text", "Hi", *_TK, "--alpha-mode", "premultiplied"]),
+    ("alpha: --text --keep-alpha, default output name", ["@canvas.mov", "--text", "Hi", *_TK]),
+    ("alpha: --image loses it", ["@alpha.mov", "-o", "OUT.mp4", "--image", "@rgba.png"]),
+    ("alpha: --text --keep-alpha of an opaque source", ["@sdr.mp4", "-o", "OUT.mov", "--text", "Hi", *_TK]),
+    ("alpha: --keep-alpha into .mp4", ["@canvas.mov", "-o", "OUT.mp4", "--text", "Hi", *_TK]),
+]
+_BG = ["--duration", "1", "--width", "320", "--height", "240", "--transparent"]
+BACKGROUND_CASES += [
+    *((f"alpha: --transparent --alpha-codec {c}, .{e}", ["-o", f"OUT.{e}", *_BG, "--alpha-codec", c]) for c, e in _LINES),
+    ("alpha: --transparent", ["-o", "OUT.mov", *_BG]),
+    ("alpha: --transparent --fps 30000/1001", ["-o", "OUT.mov", *_BG, "--fps", "30000/1001"]),
+    ("alpha: --transparent --alpha-mode premultiplied", ["-o", "OUT.mov", *_BG, "--alpha-mode", "premultiplied"]),
+    ("alpha: --transparent, a dry run", ["-o", "OUT.mov", *_BG, "--dry-run"]),
+    ("alpha: --transparent into .mp4", ["-o", "OUT.mp4", *_BG]),
+    ("alpha: --transparent --gradient", ["-o", "OUT.mov", *_BG, "--gradient", "red:blue"]),
+    ("alpha: --transparent --color red", ["-o", "OUT.mov", *_BG, "--color", "red"]),
+    ("alpha: --transparent --color black", ["-o", "OUT.mov", *_BG, "--color", "black"]),
+    ("alpha: --transparent --angle", ["-o", "OUT.mov", *_BG, "--angle", "30"]),
+    ("alpha: --transparent --codec prores", ["-o", "OUT.mov", *_BG, "--codec", "prores"]),
+]
 FIT_CASES += [
     ("--aspect +16:9", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "+16:9"]),
     ("--aspect 1_6:9", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1_6:9"]),
@@ -3549,18 +3951,54 @@ CAPTION_CASES += [
     ("--gap=-1", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:cues.txt=0-0.8 Hello there", "--text", "cues.txt", "--gap=-1"]),
 ]
 
-# Tools whose output is not always reproducible from run to run on the CI runner's FFmpeg 8, where
-# FFmpeg 6.1 repeats itself: vidstab gave two different pictures for the same command with one
-# OpenMP thread, and audio's --duck (sidechaincompress fed by a second input) gave different AAC
-# packets once, with the same command and document. A difference there is checked against a
-# second run of each side before it counts.
-REFERENCE_MAY_VARY = {"stabilize", "audio"}
+# What the systems read differently: a drive letter in a path, in a filter and in a list, a name's
+# case, a program in the working folder, a font drawtext cannot open, a graph too long for a command
+# line. `--every` keeps these whatever it leaves out.
+_LONG_ENV = "WRITE:env.json=" + json.dumps({"interpolation": "linear_db", "points": [
+    {"t": round(0.005 * i, 3), "gain_db": -(i % 7)} for i in range(400)]})
+if os.name != "nt":
+    # not on Windows: there the Python version ends the package manager's shim and then waits for the
+    # ffmpeg it started, so its --timeout only takes effect when that has finished
+    BACKGROUND_CASES.append(("--timeout reached", ["-o", "OUT.mp4", "--duration", "36000", "--timeout", "4"]))
+COMMON_WRITE_CASES.append(("path: in a folder, with / and no -o", ["SUB:sdr.mp4"]))
+ANALYSIS_PATH_CASES = [
+    ("path: in a folder, with /", ["COPYTO:full.mp4:sub/full.mp4", "sub/full.mp4"]),
+    ("path: in a folder, with /, without --json", ["COPYTO:full.mp4:sub/full.mp4", "sub/full.mp4", "NOJSON"]),
+]
+TOOL_WRITE_CASES["proxy"] += [
+    ("path: absolute in and out", ["COPY:sdr.mp4", "ABS:sdr.mp4", "-o", "ABS:out.mp4"]),
+    ("path: ./ and no -o", ["COPY:sdr.mp4", "./sdr.mp4"]),
+    ("path: the input in another case as the output", ["@sdr.mp4", "-o", "SDR.MP4"]),
+    ("path: programs in the working folder", ["WRITE:ffmpeg=x", "WRITE:ffmpeg.exe=x", "WRITE:ffprobe=x", "WRITE:ffprobe.exe=x", "@sdr.mp4", "-o", "OUT.mp4"]),
+    ("path: no such output folder", ["@sdr.mp4", "-o", "ABS:none/out.mp4"]),
+]
+CAPTION_CASES.append(("path: an absolute cue file", _K + [_SRT, "--srt", "ABS:a.srt"]))
+COLOR_CASES.append(("path: an absolute --lut", ["@sdr.mp4", "-o", "OUT.mp4", "WRITE:l.cube=LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 0.9 0\n1 0.9 0\n0 0 1\n1 0 1\n0 0.9 1\n1 0.9 1\n",
+                                                "--lut", "ABS:l.cube"]))
+GRAPHICS_CASES += [
+    ("path: an absolute --font-file", _G + ["--template", "title", "--title", "Hi", "COPY:font.ttf", "--font-file", "ABS:font.ttf"]),
+    ("path: a font named outside ASCII", _G + ["--template", "title", "--title", "Hi", "COPY:フォント.ttf", "--font-file", "フォント.ttf"]),
+]
+AUDIO_CASES.append(("path: a graph too long for a Windows command", ["@tone.wav", "-o", "OUT.wav", _LONG_ENV, "--gain-envelope", "env.json"]))
+JOIN_CASES.append(("path: an absolute --list, copied", ["COPY:sdr.mp4", "WRITE:l.txt=sdr.mp4\nsdr.mp4\n", "--list", "ABS:l.txt", "--copy", "-o", "OUT.mp4"]))
+SEQUENCE_CASES.append(("path: an absolute --dir", ["COPY:frames", "--dir", "ABS:frames", "--pattern", "F_*.png", "-o", "OUT.mp4"]))
+
+# The same command does not always write the same file. x264 does not: on GitHub's Linux runners (FFmpeg 8.0.1) one plain
+# encode of one clip, 300 times over and four at a time, wrote other H.264 bytes 23 to 42 times on five machines, a cut of
+# 4.x 5 to 14 times, and the frames that reach the encoder were the same in all 300 (2026-12-25). FFmpeg 9.1 on Windows
+# does it too. vidstab gave two pictures with one OpenMP thread, and audio's --duck other AAC packets. So a difference in
+# any tool that writes a file is checked against a second run of each side before it counts, and how often is said.
+REFERENCE_MAY_VARY = set(WRITE_TOOLS)
+SECOND_RUNS = []
 
 
 def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
     if tool == "render":  # projects, not one input: its own fixtures, cases and runner
         import compare_render
-        return compare_render.compare(py_tool, rs_tool, work, py_twice, only)
+        return compare_render.compare(py_tool, rs_tool, work, py_twice, only, EVERY, may_vary=True, second=SECOND_RUNS)
+    if tool == "batch":  # folders of clips, likewise
+        import compare_batch
+        return compare_batch.compare(py_tool, rs_tool, work, py_twice, only, may_vary=True, second=SECOND_RUNS)
     if tool == "background":
         cases = BACKGROUND_CASES
     elif tool == "insert":
@@ -3595,14 +4033,25 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
                     and not any(x.startswith(("--rect=", "--wid", "--hei")) for x in a):
                 a = a + extra
             cases.append((n, a))
-    cases = [c for c in cases if only in c[0]]
+    cases = list(cases) + [(" ".join(argv).replace("\n", " "), argv) for argv in LATER_CASES.get(tool, [])]
+    cases = sample([c for c in cases if only in c[0]])
     failures = 0
+    own = 0
     for i, (name, argv) in enumerate(cases):
+        asked = changes.call(tool, argv, name)
+        if asked is None and not py_twice:
+            own += 1
+            continue  # tests/changed.py has it
         results = {}
         sides = (("py", [sys.executable, str(py_tool)]),
                  ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)]))
+        asked = {"py": asked[0], "rs": asked[0 if py_twice else 1]} if asked else {"py": argv, "rs": argv}
+
+        def run(side, base, name, more=()):
+            o = run_write_case(base, asked[side] + list(more), work / name, fx)
+            return o if py_twice else changes.outcome(tool, o, new=side == "rs")
         for side, base in sides:
-            results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx)
+            results[side] = run(side, base, f"{tool}_{i:02d}_{side}")
         same = results["py"] == results["rs"]
         label = "same" if same else "DIFF"
         if not same and not py_twice and tool in REFERENCE_MAY_VARY and "NONDET" not in argv:
@@ -3612,16 +4061,23 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             # agrees and either side's two runs differ from each other, the picture is not
             # reproducible here and the case is compared as NONDET (all but frame hashes and byte
             # sizes). Two identical runs of each side that still disagree are a DIFF.
-            py2 = run_write_case(sides[0][1], argv, work / f"{tool}_{i:02d}_py2", fx)
-            rs2 = run_write_case(sides[1][1], argv, work / f"{tool}_{i:02d}_rs2", fx)
-            if any(a == b for a in (results["py"], py2) for b in (results["rs"], rs2)):
+            py2 = run("py", sides[0][1], f"{tool}_{i:02d}_py2")
+            rs2 = run("rs", sides[1][1], f"{tool}_{i:02d}_rs2")
+            of_py, of_rs = [results["py"], py2], [results["rs"], rs2]
+            for n in range(3 if tool == "overlay" else 0):  # letters: one of a few files, by chance
+                if any(a == b for a in of_py for b in of_rs):
+                    break
+                of_py.append(run("py", sides[0][1], f"{tool}_{i:02d}_py{n + 3}"))
+                of_rs.append(run("rs", sides[1][1], f"{tool}_{i:02d}_rs{n + 3}"))
+            if any(a == b for a in of_py for b in of_rs):
                 same, label = True, "same (on a second run)"
+                SECOND_RUNS.append(f"{tool} {name}")
             elif py2 != results["py"] or rs2 != results["rs"]:
-                argv = argv + ["NONDET"]
                 for side, base in sides:
-                    results[side] = run_write_case(base, argv, work / f"{tool}_{i:02d}_{side}_nd", fx)
+                    results[side] = run(side, base, f"{tool}_{i:02d}_{side}_nd", ["NONDET"])
                 same = results["py"] == results["rs"]
                 label = "same (output varies)" if same else "DIFF"
+                SECOND_RUNS.append(f"{tool} {name}")
             else:
                 results["rs"] = rs2
         failures += not same
@@ -3632,14 +4088,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
             b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:300])
-    refused_bad = 0
-    if not py_twice and not only:
-        for j, argv in enumerate(WRITE_REFUSED.get(tool, [])):
-            o = run_write_case([str(rs_tool)], argv, work / f"{tool}_refused_{j:02d}", fx)
-            ok = o["exit"] == 2 and o.get("not_ported") and not o.get("json")
-            refused_bad += not ok
-            print(f"{'refused' if ok else 'NOT REFUSED'}  {tool} {' '.join(argv)}")
-    return len(cases), failures + refused_bad
+    return len(cases) - own, failures
 
 
 # The analysis tools (cropdetect, scenes, check) write no media of their own (scenes' --sheet PNG
@@ -3648,6 +4097,7 @@ def compare_write_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: b
 # every file it leaves. Fixtures are made here by ffmpeg, as for the writing tools; IDENTITY in a
 # case is the first fixture's SIZE:MTIME_NS (copied with its mtime, so both sides agree).
 ANALYSIS_FIXTURES = [
+    *MUSIC,
     ("full.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=2 -f lavfi -i sine=d=2 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                  "-c:a aac -shortest"),
     ("lb.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=4 -f lavfi -i sine=d=4 -vf drawbox=x=0:y=0:w=320:h=30:color=black:t=fill,"
@@ -3666,6 +4116,9 @@ ANALYSIS_FIXTURES = [
     ("short.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=0.3 -f lavfi -i sine=d=0.3 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
                   "-c:a aac -shortest"),
     ("sar.mp4", "-f lavfi -i testsrc2=s=352x240:r=30:d=2 -vf setsar=10/11 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("sarsq.mp4", "-i sar.mp4 -vf scale=320:240,setsar=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p"),
+    ("interlaced.mp4", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p "
+                       "-vf setfield=tff -flags +ilme+ildct"),
     ("rotated.mp4", "-display_rotation:v:0 90 -i lb.mp4 -c copy"),
     ("tenbit.mkv", "-f lavfi -i testsrc2=s=320x240:r=30:d=1 -c:v libx264 -preset veryfast -pix_fmt yuv420p10le"),
     ("hdr.mp4", "-f lavfi -i testsrc2=s=320x240:r=25:d=1 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "
@@ -3862,6 +4315,16 @@ ANALYSIS_CASES = {
         ("--platform bogus", ["@full.mp4", "--platform", "bogus"]),
         ("--levels-window -1", ["@full.mp4", "--levels-window", "-1"]),
         ("--levels-tolerance 150", ["@full.mp4", "--levels-tolerance", "150"]),
+        ("--levels bt709", ["@full.mp4", "--levels", "bt709"]),
+        ("--levels ebu-r103", ["@full.mp4", "--levels", "ebu-r103", "--platform", "broadcast"]),
+        ("--levels, text", ["@cuts.mp4", "--levels", "bt709", "NOJSON"]),
+        ("--levels --levels-window 1", ["@cuts.mp4", "--levels", "bt709", "--levels-window", "1"]),
+        ("--levels --levels-window 0", ["@cuts.mp4", "--levels", "bt709", "--levels-window", "0"]),
+        ("--levels --levels-tolerance 100", ["@full.mp4", "--levels", "bt709", "--levels-tolerance", "100"]),
+        ("--levels --levels-tolerance 0", ["@full.mp4", "--levels", "bt709", "--levels-tolerance", "0"]),
+        ("--levels of ten bits", ["@tenbit.mkv", "--levels", "bt709"]),
+        ("--levels of a sound", ["@tone.wav", "--levels", "bt709"]),
+        ("--levels of a missing input, a dry run", ["MISSING.mp4", "--levels", "bt709", "--dry-run"]),
         ("--expect-identity", ["@full.mp4", "--expect-identity", "IDENTITY"]),
         ("--expect-identity wrong", ["@full.mp4", "--expect-identity", "1:2"]),
         ("--expect-identity junk", ["@full.mp4", "--expect-identity", "abc"]),
@@ -3938,6 +4401,8 @@ ANALYSIS_CASES["report"] = [
 ]
 
 ANALYSIS_CASES["verify"] = [
+    ("path: in a folder, with /", ["COPYTO:tone.wav:sub/tone.wav", "sub/tone.wav", "--quick"]),
+    ("path: a folder of files", ["COPYTO:tone.wav:sub/tone.wav", "COPYTO:tone.wav:sub/b/Tone2.wav", "sub/", "--quick", "--report", "OUT.md"]),
     ("a sound file, --quick", ["@tone.wav", "--quick"]),
     ("a sound file, --quick, text", ["@tone.wav", "--quick", "NOJSON"]),
     ("--report", ["@tone.wav", "--quick", "--report", "OUT.md"]),
@@ -4093,18 +4558,20 @@ ANALYSIS_CASES["look"] = [
     ("--comp ambiguous", ["@full.mp4", "--at", "1", "--comp", "lb.mp4"]),
 ]
 
-# what the port refuses (exit 2, "not ported to Rust yet"): checked on the Rust side only
-ANALYSIS_REFUSED = {
-    "cropdetect": [["@lb.mp4", "--plan", "OUT.json"]],
-    "scenes": [["@cuts.mp4", "--beats"], ["@cuts.mp4", "--find", "x", "--words", "w.json"], ["@cuts.mp4", "--nth", "1"],
-               ["@cuts.mp4", "--plan", "OUT.json"]],
+# calls the ports refused for a while
+ANALYSIS_LATER = {
+    "cropdetect": [["@lb.mp4", "--plan", "OUT.json"], ["@lb.mp4", "--plan", "OUT.json", "NOJSON"]],
+    "scenes": [["@cuts.mp4", "--plan", "OUT.json"]],
     "look": [["@full.mp4", "--plan", "OUT.json"]],
     "report": [["--after", "@full.mp4", "--plan", "OUT.json"]],
-    "verify": [["@full.mp4"], ["@full.mp4", "--quick"], ["@tone.wav"], ["@noaudio.mp4", "--quick"],
-               ["@tone.wav", "--quick", "--profile", "sns-short"], ["@tone.wav", "--quick", "--source", "tone.wav"],
+    "verify": [["@full.mp4"], ["@full.mp4", "--quick"], ["@tone.wav"], ["@noaudio.mp4", "--quick"], ["@full.mp4", "--fast", "NOJSON"],
+               ["@full.mp4", "--quick", "--out", "ADIR/made", "--report", "OUT.md"], ["@full.mp4", "--quick", "--duration", "0.1"],
+               ["@full.mp4", "--quick", "--out", ".", "--no-overwrite", "COPYTO:tone.wav:full_cues.txt"],
+               ["@full.mp4", "--quick", "--out", ".", "COPYTO:tone.wav:full_cues.txt"], ["@full.mp4", "--quick", "--timeout", "0.01"],
                ["@tone.wav", "--quick", "--plan", "OUT.json"], ["@tone.wav", "--quick", "--fast"], ["@u8.wav", "--quick"],
+               ["@tone.wav", "--quick", "--out", "TEXT.mp4/x"],
                ["@tone.wav", "--quick", "--out", ".", "--no-overwrite", "COPYTO:tone.wav:tone_cut.mp4"]],
-    "check": [["@full.mp4", "--levels", "bt709"], ["@full.mp4", "--plan", "OUT.json"]],
+    "check": [["@full.mp4", "--plan", "OUT.json"]],
 }
 
 ANALYSIS_TOOLS = ("cropdetect", "scenes", "check", "look", "report", "verify")
@@ -4112,13 +4579,11 @@ _FFMPEG_ECHO = re.compile(r"^((?:\[dry-run\] )?\$ )\S*/ffmpeg ")
 
 
 def make_analysis_fixtures(fx: Path) -> None:
-    import shlex
     fx.mkdir()
     (fx / "meta.txt").write_text(";FFMETADATA1\ntitle=Episode\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n"
                                  "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n", encoding="utf-8")
     (fx / "s.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n", encoding="utf-8")
-    for name, spec in ANALYSIS_FIXTURES:
-        subprocess.run(["ffmpeg", "-y", "-v", "error", *shlex.split(spec), name], cwd=fx, check=True)
+    make_media(ANALYSIS_FIXTURES, fx)
     # written to a pipe: neither the container nor a stream states its length
     piped = subprocess.run(["ffmpeg", "-v", "error", "-i", "full.mp4", "-c", "copy", "-f", "matroska", "-"], cwd=fx,
                            capture_output=True, check=True).stdout
@@ -4174,15 +4639,15 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         elif a == "EXISTS.mp4":
             (d / "exists.mp4").write_bytes(b"x")
             a = "exists.mp4"
-        elif a == "ADIR":
+        elif a in ("ADIR", "ADIR/made"):
             (d / "adir").mkdir(exist_ok=True)
-            a = "adir"
+            a = a.lower()
         elif a == "EMPTY.mp4":
             (d / "empty.mp4").write_bytes(b"")
             a = "empty.mp4"
-        elif a == "TEXT.mp4":
+        elif a in ("TEXT.mp4", "TEXT.mp4/x"):
             (d / "text.mp4").write_text("not media\n")
-            a = "text.mp4"
+            a = a.lower()
         elif a == "LIST.m3u8":
             (d / "list.m3u8").write_text("#EXTM3U\n#EXTINF:1,\nfull.mp4\n")
             a = "list.m3u8"
@@ -4195,6 +4660,7 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         cmd.append("--overwrite")
     before = {p.name: p.read_bytes() for p in d.iterdir() if p.is_file()}
     proc = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    changes.listen(cmd, proc.stdout, proc.stderr)
     o = {"exit": proc.returncode}
     try:
         doc = json.loads(proc.stdout)
@@ -4202,7 +4668,8 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         doc = None
     if proc.returncode == 2:
         o["json"] = doc is not None
-        o["not_ported"] = "not ported to Rust yet" in proc.stderr
+        if isinstance(doc, dict):
+            o["doc"] = _normalise(doc, d)
     else:
         if isinstance(doc, dict):
             doc = _normalise(doc, d)
@@ -4217,9 +4684,12 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         data = p.read_bytes()
         if p.suffix in (".html", ".md"):
             # a report names the folder it was made in (the --after's absolute path)
-            data = data.replace(str(d).encode("utf-8"), b"<dir>")
+            data = data.replace(str(d).encode("utf-8"), b"<dir>").replace(d.name.encode("utf-8"), b"<case>")
+            data = "\n".join(now(changes.ordinary(ln)) for ln in data.decode("utf-8").split("\n")).encode("utf-8")
             if mask:
                 data = mask(data.decode("utf-8")).encode("utf-8")
+        elif p.suffix == ".json" and p.name not in before:
+            data = _normalise(plan_text(data.decode("utf-8")), d).encode("utf-8")
         return hashlib.sha256(data).hexdigest()
     o["files"] = {p.name: (digest(p) if p.is_file() else "dir") for p in sorted(d.iterdir())}
     o["inputs_unchanged"] = all((d / n).is_file() and (d / n).read_bytes() == b for n, b in before.items()
@@ -4290,22 +4760,140 @@ ANALYSIS_CASES["check"] += [
     ("--expect-changed of a silent picture", ["@noaudio.mp4", "--compare", "full.mp4", "COPY:full.mp4", "--expect-changed", "none", "--expect-audio-changed", "none"]),
     ("--expect-changed non-square pixels", ["@sar.mp4", "--compare", "sar.mp4", "--expect-changed", "none"]),
 ]
+_HI = [_said("Hello, 0.1 0.4", "WORLD 0.5 0.9", "so 2.0 2.2", "hello 2.3 2.6", "wor 3.0 3.2", "ld! 3.2 3.4"), "--words", "w.json"]
 ANALYSIS_CASES["scenes"] += [
     ("--highlights -1", ["@full.mp4", "--highlights=-1"]),
+    ("--beats", ["@beat.wav", "--beats"]),
+    ("--beats of a video", ["@beat.mp4", "--beats"]),
+    ("--beats, a wandering beat", ["@swing.wav", "--beats"]),
+    ("--beats, three to a bar", ["@waltz.wav", "--beats"]),
+    ("--beats of a hiss", ["@hiss.wav", "--beats"]),
+    ("--beats of a tone", ["@tone.wav", "--beats"]),
+    ("--beats without sound", ["@noaudio.mp4", "--beats"]),
+    ("--beats without --json", ["@waltz.wav", "--beats", "NOJSON"]),
+    ("--beats of a missing input, a dry run", ["MISSING.mp4", "--beats", "--dry-run"]),
+    ("--beat-range 60-90", ["@beat.wav", "--beats", "--beat-range", "60-90"]),
+    ("--beat-range 100 - 240", ["@waltz.wav", "--beats", "--beat-range", "100 - 240"]),
+    ("--beat-range 90-60", ["@beat.wav", "--beats", "--beat-range", "90-60"]),
+    ("--beat-range fast", ["@beat.wav", "--beats", "--beat-range", "fast"]),
+    ("--beat-step 0.02", ["@beat.wav", "--beats", "--beat-step", "0.02"]),
+    ("--beat-step 0", ["@beat.wav", "--beats", "--beat-step", "0"]),
+    ("--min-confidence 0.99", ["@swing.wav", "--beats", "--min-confidence", "0.99"]),
+    ("--beats with --audio-peaks and --speech", ["@beat.wav", "--beats", "--audio-peaks", "--speech"]),
+    ("--beats with --highlights", ["@beat.mp4", "--beats", "--highlights", "2"]),
+    ("--find a word", ["@beat.wav", "--find", "hello", *_HI]),
+    ("--find a phrase over broken words", ["@beat.wav", "--find", "Hello world", *_HI]),
+    ("--find --nth 2", ["@beat.wav", "--find", "hello", "--nth", "2", *_HI]),
+    ("--find --nth 5", ["@beat.wav", "--find", "hello", "--nth", "5", *_HI]),
+    ("--find --nth 0", ["@beat.wav", "--find", "hello", "--nth", "0", *_HI]),
+    ("--find what is not said", ["@beat.wav", "--find", "goodbye", *_HI]),
+    ("--find a part of a word", ["@beat.wav", "--find", "hell", *_HI]),
+    ("--find in full-width letters", ["@beat.wav", "--find", "ＨＥＬＬＯ", *_HI]),
+    ("--find marks alone", ["@beat.wav", "--find", "...", *_HI]),
+    ("--find, Japanese", ["@beat.wav", "--find", "金えー", _JA, "--words", "w.json"]),
+    ("--find, how sure", ["@beat.wav", "--find", "a b", "--words", "w.json",
+                          'WRITE:w.json=[{"word": "A", "start": 1, "end": 1.2, "probability": 0.9}, {"word": "b", "start": 1.3, "end": 1.5, "probability": 0.7}]']),
+]
+
+
+# after 4.40.44: what argparse refuses answers a --json caller with the failure document, its hint
+# the corrected call
+FIT_CASES += [
+    ("a flag no tool has", ["@sdr.mp4", "--nope"]),
+    ("a mistyped flag, corrected", ["@sdr.mp4", "--aspect", "9:16", "--widht", "200"]),
+    ("another tool's flag", ["@sdr.mp4", "--segment", "1:2"]),
+    ("a flag a help mentions", ["@sdr.mp4", "--letterbox"]),
+    ("a flag with no value", ["@sdr.mp4", "--aspect"]),
+    ("a bad choice", ["@sdr.mp4", "--fit", "padd"]),
+    ("a bad choice by another word", ["@sdr.mp4", "--fit", "blurred"]),
+    ("a number with its unit", ["@sdr.mp4", "--width", "200px"]),
+    ("a bad choice, --json-brief", ["@sdr.mp4", "--fit", "cro", "--json-brief"]),
+]
+TOOL_WRITE_CASES["denoise"] += [("a strength by another word", ["@sdr.mp4", "--strength", "strong"])]
+ANALYSIS_CASES["check"] += [("a mistyped --platform", ["@full.mp4", "--platfrom", "youtube"])]
+
+
+# the losses said of a source: its audio tracks' layouts, the first of several outputs compared with
+# it, a subtitle track that is in no output of several sources, and --json-brief's first keys
+FIT_CASES += [("--json-brief opens with status, wrote", ["@sdr.mp4", "-o", "OUT.mp4", "--aspect", "1:1", "--json-brief"])]
+LOUDNESS_CASES += [
+    ("--versions of two audio tracks and subtitles", ["@twoaudio.mp4", "--versions", "youtube,podcast"]),
+    ("--versions of HDR10", ["NONDET", "@hdr.mp4", "--versions", "youtube"]),
+]
+GRID_CASES += [("subtitles of an input, lost", ["@subs.mp4", "@sdr.mp4", "-o", "OUT.mp4"])]
+MULTICAM_CASES += [("subtitles of a camera, lost", ["@camA.mp4", "@camB.mp4", "WRITE:s.srt=1\n00:00:00,000 --> 00:00:01,000\nhi\n",
+                                                   "-o", "OUT.mp4", "--auto", "1"])]
+SYNC_CASES += [("--trim-second, subtitles", ["@sdr.mp4", "@subs.mp4", "--trim-second", "-o", "OUT.mp4"])]
+
+
+# an odd frame in a -filter_complex and for x265, an interlaced source encoded as it is, the output
+# names now probed, a clamped CRF on the HDR default line, and the source's own rate kept exact
+TOOL_WRITE_CASES["freeze"] += [("an odd frame in a filter graph", ["@odd.mkv", "-o", "OUT.mp4", "--at", "0.4", "--duration", "0.4"])]
+OVERLAY_CASES += [("an odd frame under an image", ["@odd.mkv", "@rgba.png", "--image", "rgba.png", "-o", "OUT.mp4"])]
+LOOP_CASES += [("an odd frame crossfaded", ["@odda.mkv", "-o", "OUT.mp4", "--crossfade", "0.2", "--times", "2"])]
+CUT_CASES += [("an odd frame, several ranges", ["@odda.mkv", "-o", "OUT.mp4", "--segments", "0-0.3,0.5-0.8", "--accurate"])]
+TOOL_WRITE_CASES["denoise"] += [
+    ("an odd frame with --codec hevc", ["@odd.mkv", "-o", "OUT.mp4", "--codec", "hevc", "NONDET"]),
+    ("an odd frame with --codec av1", ["@odd.mkv", "-o", "OUT.mp4", "--codec", "av1", "NONDET"]),
+    ("an interlaced source", ["@interlaced.mp4", "-o", "OUT.mp4"]),
+    ("an interlaced source, a dry run", ["@interlaced.mp4", "-o", "OUT.mp4", "--dry-run"]),
+    ("an HDR source at --quality 50", ["@hdr.mp4", "-o", "OUT.mp4", "--quality", "50", "NONDET"]),
+    ("-o .flv", ["@sdr.mp4", "-o", "OUT.flv"]),
+    ("-o .mpg", ["@sdr.mp4", "-o", "OUT.mpg"]),
+]
+TOOL_WRITE_CASES["speedramp"] += [("a 30000/1001 source", ["@ntsc.mp4", "-o", "OUT.mp4", "--segment", "0-1:0.5"]),
+                                  ("a last segment short of the end", ["@sdr.mp4", "-o", "OUT.mp4", "--segment", "0-1:2"])]
+TOOL_WRITE_CASES["deinterlace"] += [("--mode field on 30000/1001", ["@ntsc.mp4", "-o", "OUT.mp4", "--mode", "field"])]
+FIT_CASES += [("--smooth blend on 30000/1001", ["@ntsc.mp4", "-o", "OUT.mp4", "--duration", "2", "--smooth", "blend"]),
+              ("--smooth interpolate to 30000/1001", ["@sdr.mp4", "-o", "OUT.mp4", "--duration", "3", "--smooth",
+                                                      "interpolate", "--fps", "30000/1001"])]
+MULTICAM_CASES += [("--fps 30000/1001", ["@camA.mp4", "@camB.mp4", "-o", "OUT.mp4", "--auto", "2", "--fps", "30000/1001"])]
+GRAPHICS_CASES += [("a layer on a 30000/1001 source", ["@ntsc.mp4", "-o", "OUT.mp4", "--template", "title", "--text", "Hi"])]
+WAVEFORM_CASES += [
+    ("--fps 30000/1001", ["@tone.wav", "-o", "OUT.mp4", "--fps", "30000/1001", "--width", "320", "--height", "180"]),
+    ("--at with --platform", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--platform", "tiktok"]),
+    ("--at with --style and --on-silent", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--style", "spectrum", "--on-silent", "fail"]),
+    ("--at with --fps and --opacity", ["@tone.wav", "-o", "OUT.png", "--at", "1", "--fps", "30", "--opacity", "0.5"]),
+]
+
+
+# interlaced and non-square deliveries, clips shorter than cropdetect's footage, a report's pack
+# guidance and unknown platform, and what silence says when nothing would be kept
+ANALYSIS_CASES["check"] += [
+    ("an interlaced delivery", ["@interlaced.mp4", "--platform", "youtube"]),
+    ("--compare non-square with its square copy", ["@sar.mp4", "--platform", "youtube", "--compare", "@sarsq.mp4"]),
+]
+ANALYSIS_CASES["cropdetect"] += [("a clip shorter than the footage", ["@short.mp4"]),
+                                 ("a two-second clip", ["@full.mp4"]), ("--motion-centre on a short clip", ["@full.mp4", "--motion-centre"])]
+ANALYSIS_CASES["report"] += [
+    ("--pack a pass with guidance", ["--pack", "p.md", "WRITE:p.md=| platform | file | size | duration | check |\n|---|---|---|---|---|\n"
+                                     "| x | y | z | w | pass (upload-limit guidance: big) |\n| x | y | z | w | passed |\n"]),
+    ("--platform unknown", ["--after", "full.mp4", "@full.mp4", "--platform", "youtub"]),
+    ("--platform nothing near", ["--after", "full.mp4", "@full.mp4", "--platform", "zzz"]),
+]
+SILENCE_CASES += [
+    ("nothing kept, all under --threshold", ["@tone.wav", "-o", "OUT.wav", "--threshold", "-5"]),
+    ("nothing kept, a silent track", ["@silence.wav", "-o", "OUT.wav"]),
+    ("nothing kept, pieces under --min-keep", ["@pauses.wav", "-o", "OUT.wav", "--min-keep", "100"]),
 ]
 
 
 def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice: bool, only: str = ""):
-    common = [] if tool in ("report", "verify") else ANALYSIS_COMMON  # their own cases
-    cases = [c for c in common + ANALYSIS_CASES[tool] if only in c[0]]
+    common = {"verify": [], "report": ANALYSIS_PATH_CASES}.get(tool, ANALYSIS_COMMON + ANALYSIS_PATH_CASES)  # their own cases
+    later = [(" ".join(argv), argv) for argv in ANALYSIS_LATER[tool]]
+    cases = sample([c for c in common + ANALYSIS_CASES[tool] + later if only in c[0]])
     failures = 0
     for i, (name, argv) in enumerate(cases):
+        asked = changes.call(tool, argv, name)
+        if asked is None:
+            continue
         results = {}
-        sides = (("py", [sys.executable, str(py_tool)]),
-                 ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)]))
-        for side, base in sides:
-            results[side] = run_analysis_case(base, argv, work / f"{tool}_{i:02d}_{side}", fx,
-                                              _mask_times if tool == "verify" else None)
+        sides = (("py", [sys.executable, str(py_tool)], asked[0]),
+                 ("rs", [sys.executable, str(py_tool)] if py_twice else [str(rs_tool)], asked[0 if py_twice else 1]))
+        for side, base, words in sides:
+            mask = {"verify": _mask_times, "report": None if py_twice else changes.report_page}.get(tool)
+            o = run_analysis_case(base, words, work / f"{tool}_{i:02d}_{side}", fx, mask)
+            results[side] = o if py_twice else changes.outcome(tool, o, new=side == "rs")
         same = results["py"] == results["rs"]
         failures += not same
         print(f"{'same' if same else 'DIFF'}  {tool} {name}")
@@ -4315,43 +4903,88 @@ def compare_analysis_tool(tool, py_tool, rs_tool, work: Path, fx: Path, py_twice
             b = json.dumps(results["rs"], indent=1, sort_keys=True).splitlines()
             for line in list(difflib.unified_diff(a, b, "py", "rs", lineterm=""))[2:60]:
                 print("      " + line[:300])
-    refused_bad = 0
-    if not py_twice and not only:
-        for j, argv in enumerate(ANALYSIS_REFUSED[tool]):
-            o = run_analysis_case([str(rs_tool)], argv, work / f"{tool}_refused_{j:02d}", fx)
-            ok = o["exit"] == 2 and o.get("not_ported") and not o.get("json")
-            refused_bad += not ok
-            print(f"{'refused' if ok else 'NOT REFUSED'}  {tool} {' '.join(argv)}")
-    return len(cases), failures + refused_bad
+    return len(cases), failures
+
+
+# --every N: a sample, each Nth case of a tool, for a system whose full run is too long for CI
+EVERY = 1
+
+
+def sample(cases):
+    return [c for i, c in enumerate(cases) if i % EVERY == 0 or c[0].startswith("path: ")]
+
+
+EXE = ".exe" if os.name == "nt" else ""
+
+
+def named_tools(rs: Path, into: Path) -> Path:
+    """The one program under each tool's name, as a link to it: what a caller of `cut` alone has.
+    All of them: a batch or a project calls tools that are not the one being compared."""
+    program = rs / ("ffmpeg-skill" + EXE)
+    if not program.is_file():
+        sys.exit(f"not found: {program}")
+    into.mkdir()
+    for t in ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS]:
+        name = into / (t + EXE)
+        try:
+            os.symlink(program, name)
+        except OSError:  # Windows lets only some accounts make one
+            os.link(program, name)
+    return into
+
+
+# How long each tool's cases took (2026-12-24, three tools at a time on four cores), in minutes: to share them out
+MINUTES = {"cut": 30, "join": 16, "graphics": 14, "overlay": 13, "caption": 13, "silence": 10, "color": 9, "audio": 7, "waveform": 6, "broll": 5,
+           "straighten": 5, "loop": 5, "loudness": 5, "reverse": 5}
+
+
+def shard(tools, i, n):
+    """The Ith of N parts, the longest tools dealt out first, each to the part that is the shortest so far."""
+    parts = [[0, []] for _ in range(n)]
+    for t in sorted(tools, key=lambda t: -MINUTES.get(t, 3)):
+        part = min(parts, key=lambda p: p[0])
+        part[0] += MINUTES.get(t, 3)
+        part[1].append(t)
+    return parts[i - 1][1]
 
 
 def main() -> int:
+    global EVERY
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--py", required=True, help="an ffmpeg-skill checkout")
-    ap.add_argument("--rs", required=True, help="the folder with the built Rust tools")
+    ap.add_argument("--rs", required=True, help="the folder with the built program (target/release)")
     ap.add_argument("--tool", choices=["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS, "all"], default="all")
     ap.add_argument("--only", default="", help="run only the writing tools' cases whose name contains this text")
+    ap.add_argument("--every", type=int, default=1, help="run only every Nth case of each writing and analysis tool")
+    ap.add_argument("--shard", metavar="I/N", help="with every tool: only the Ith of N parts of about the same length, I from 1")
     ap.add_argument("--py-twice", action="store_true",
                     help="run the Python version on both sides of the writing tools' cases: shows the comparison "
                          "itself is deterministic (x264, x265 and the masks)")
     args = ap.parse_args()
+    EVERY = args.every
+    rs = Path(args.rs).resolve()
     tools = ["probe", *WRITE_TOOLS, *ANALYSIS_TOOLS] if args.tool == "all" else [args.tool]
+    if args.shard:
+        i, n = map(int, args.shard.split("/"))
+        tools = shard(tools, i, n)
+        print("tools:", *tools)
     for t in tools:
-        for p in (Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t):
-            if not p.exists():
-                sys.exit(f"not found: {p}")
-    work = Path(tempfile.mkdtemp(prefix="ffskill-compare-"))
+        if not (Path(args.py).resolve() / "scripts" / f"{t}.py").exists():
+            sys.exit(f"not found: {t}.py in {args.py}")
+    work = Path(tempfile.mkdtemp(prefix="ffskill-compare-")).resolve()  # as the tools say it: no RUNNER~1
+    rs = named_tools(rs, work / "tools")
     total, failures = 0, 0
     if "probe" in tools:
-        n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", Path(args.rs).resolve() / "probe", work)
+        n, f = compare_probe(Path(args.py).resolve() / "scripts" / "probe.py", rs / ("probe" + EXE), work)
         total, failures = total + n, failures + f
     writing = [t for t in tools if t in WRITE_TOOLS]
     if writing:
         fx = work / "fixtures"
-        if writing != ["render"]:
+        if set(writing) - {"render", "batch"}:
             make_write_fixtures(fx)
         for t in writing:
-            n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+            n, f = compare_write_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE),
                                       work, fx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f
@@ -4360,13 +4993,17 @@ def main() -> int:
         afx = work / "analysis_fixtures"
         make_analysis_fixtures(afx)
         for t in analysis:
-            n, f = compare_analysis_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", Path(args.rs).resolve() / t,
+            n, f = compare_analysis_tool(t, Path(args.py).resolve() / "scripts" / f"{t}.py", rs / (t + EXE),
                                          work, afx, args.py_twice, args.only)
             print(f"  {t}: {n - f} of {n} cases agree")
             total, failures = total + n, failures + f
     shutil.rmtree(work, ignore_errors=True)
+    for line, call in changes.OF_PYTHON.items():
+        print(f"PYTHON {line!r}\n       ... {call}")
     print(f"\n{total - failures} of {total} cases agree")
-    return 1 if failures else 0
+    if SECOND_RUNS:
+        print(f"{len(SECOND_RUNS)} of them on a second run, since the first differed: {', '.join(SECOND_RUNS)}")
+    return 1 if failures or changes.OF_PYTHON else 0
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 //! the share of each edge its app's own UI covers (look.py --safe).
 
 /// PLATFORM_CHOICES: the compliance targets plus every alias, sorted.
+use editing::places::{self, Safe};
 pub const PLATFORM_CHOICES: [&str; 17] = [
     "broadcast",
     "custom",
@@ -47,59 +48,17 @@ pub fn resolve(name: Option<&str>) -> Option<String> {
 }
 
 /// One edge set: the fraction of the frame the app's UI covers at top, bottom, left, right.
-#[derive(Clone, Copy)]
-pub struct Safe {
-    pub top: f64,
-    pub bottom: f64,
-    pub left: f64,
-    pub right: f64,
-}
-
-const SAFE_5: Safe = Safe {
-    top: 0.05,
-    bottom: 0.05,
-    left: 0.05,
-    right: 0.05,
-};
-const NO_SAFE: Safe = Safe {
-    top: 0.0,
-    bottom: 0.0,
-    left: 0.0,
-    right: 0.0,
-};
+const SAFE_5: Safe = Safe::all(0.05);
+const NO_SAFE: Safe = Safe::all(0.0);
 
 /// (frame width, height) or None for an audio-only destination, and its safe zones.
 pub fn frame_and_safe(name: &str) -> Option<(Option<(i64, i64)>, Safe)> {
     let vertical = Some((1080, 1920));
     let wide = Some((1920, 1080));
     Some(match name {
-        "tiktok" => (
-            vertical,
-            Safe {
-                top: 0.125,
-                bottom: 0.22,
-                left: 0.06,
-                right: 0.17,
-            },
-        ),
-        "reels" => (
-            vertical,
-            Safe {
-                top: 0.13,
-                bottom: 0.22,
-                left: 0.06,
-                right: 0.17,
-            },
-        ),
-        "shorts" => (
-            vertical,
-            Safe {
-                top: 0.15,
-                bottom: 0.22,
-                left: 0.05,
-                right: 0.15,
-            },
-        ),
+        "tiktok" => (vertical, places::TIKTOK),
+        "reels" => (vertical, places::REELS),
+        "shorts" => (vertical, places::SHORTS),
         "youtube" | "youtube-hdr" | "youtube-av1" | "facebook" | "broadcast" => (wide, SAFE_5),
         "x" => (Some((1280, 720)), SAFE_5),
         "linkedin" => (Some((1080, 1080)), SAFE_5),

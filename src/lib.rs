@@ -4,26 +4,54 @@
 //! line (`args`), probe (`probe`), running ffmpeg (`runner`), the encoder decisions (`decision`)
 //! and the result document (`emit`).
 
-use serde_json::{Map, Value};
-use std::process::{Command, exit};
+// what the head of a match or an if-let holds is held to the end of its body: read it before
+#![warn(clippy::significant_drop_in_scrutinee)]
 
+use serde_json::Value;
+
+pub mod aligning;
+pub mod alpha;
 pub mod analysis;
 pub mod args;
+pub mod audition;
+pub mod bands;
+pub mod batch;
+pub mod beats;
+pub mod bounds;
 pub mod brand;
+pub mod cache;
 pub mod captions;
 pub mod changecheck;
+pub mod chars;
+pub mod checkrows;
+pub mod clock;
 pub mod color;
 pub mod contentcheck;
 pub mod cuetimes;
 pub mod cutting;
 pub mod decision;
 pub mod emit;
+pub mod emoji;
 pub mod eq;
+pub mod files;
 pub mod fitting;
+pub mod fonts;
+pub mod gpu;
+pub mod heard;
 pub mod helps;
 pub mod layers;
 pub mod levels;
+pub mod listen;
+pub mod listener;
+pub mod lock;
+pub mod longfilter;
 pub mod mixing;
+pub mod names;
+pub mod old;
+pub mod os;
+pub mod pacing;
+pub mod pacing_cut;
+pub mod planfile;
 pub mod planrun;
 pub mod platforms;
 pub mod probe;
@@ -31,94 +59,28 @@ pub mod project;
 pub mod projectdiff;
 pub mod py;
 pub mod pyjson;
+pub mod record;
 pub mod runner;
-pub mod silence_plan;
+pub mod see;
+pub mod sha256;
+pub mod shared;
+pub mod signals;
+pub mod smart;
 pub mod stage;
 pub mod stagecache;
 pub mod state;
+pub mod strip;
+pub mod teach;
 pub mod text;
+pub mod text_tables;
 pub mod timeline;
+pub mod tools;
+pub mod usage;
+pub mod words;
 pub mod xcorr;
 
-/// A refusal or failure, as ffmpeg-skill's die()/refuse() report it: "error: ..." and "hint: ..."
-/// on stderr, and under --json the failed document on stdout. Exit code 1.
-pub struct Failure<'a> {
-    pub kind: &'a str,
-    pub message: String,
-    pub hint: Option<String>,
-    pub reason: Option<&'a str>,
-    pub details: Option<Map<String, Value>>,
-}
-
-impl Failure<'_> {
-    pub fn exit(self, as_json: bool) -> ! {
-        state::st().json = as_json;
-        state::die_with(
-            self.kind,
-            self.message,
-            state::DieOpts {
-                hint: self.hint,
-                reason: self.reason.map(str::to_string),
-                details: self.details.map(Value::Object),
-                ..Default::default()
-            },
-        )
-    }
-}
-
-pub fn fail(kind: &str, message: impl Into<String>) -> Failure<'_> {
-    Failure {
-        kind,
-        message: message.into(),
-        hint: None,
-        reason: None,
-        details: None,
-    }
-}
-
-/// A call the parser cannot read: exit 2, the usage and the message on stderr, no JSON (argparse).
-pub fn usage(tool: &str, usage_line: &str, msg: &str) -> ! {
-    eprintln!("{usage_line}");
-    eprintln!("{tool}: error: {msg}");
-    exit(2)
-}
-
-/// The closest of `known` to a misspelt flag, within two edits.
-pub fn did_you_mean<'a>(flag: &str, known: &[&'a str]) -> Option<&'a str> {
-    let dist = |a: &str, b: &str| {
-        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-        let mut row: Vec<usize> = (0..=b.len()).collect();
-        for i in 1..=a.len() {
-            let mut prev = row[0];
-            row[0] = i;
-            for j in 1..=b.len() {
-                let cur = row[j];
-                row[j] = (row[j] + 1)
-                    .min(row[j - 1] + 1)
-                    .min(prev + usize::from(a[i - 1] != b[j - 1]));
-                prev = cur;
-            }
-        }
-        row[b.len()]
-    };
-    known
-        .iter()
-        .copied()
-        .min_by_key(|k| dist(flag, k))
-        .filter(|k| dist(flag, k) <= 2)
-}
-
-/// Run a child to the end: (succeeded, stdout, stderr), both decoded as UTF-8 with replacement.
-pub fn run(cmd: &[&str]) -> (bool, String, String) {
-    match Command::new(cmd[0]).args(&cmd[1..]).output() {
-        Ok(out) => (
-            out.status.success(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ),
-        Err(e) => fail("missing_tool", format!("{}: {e}", cmd[0])).exit(false),
-    }
-}
+/// This program's version. What a run leaves for a later one (a plan, a cached stage) names it.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A float as Python's str() writes it: 30.0 not 30, 29.97, 1e-07.
 pub fn py_float(f: f64) -> String {
@@ -211,4 +173,21 @@ pub fn compact(v: &Value) -> String {
     let mut s = String::new();
     write(v, &mut s, None, 0);
     s
+}
+
+/// Bytes as text: for a page, a report, an MCP answer.
+pub fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = c
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            let sign = SIGNS[(n >> (18 - 6 * i)) as usize & 63] as char;
+            out.push(if i <= c.len() { sign } else { '=' });
+        }
+    }
+    out
 }

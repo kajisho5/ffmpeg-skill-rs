@@ -6,18 +6,18 @@
 use crate::brand::{brand_caption_style, close_match, load_brand, type_name};
 use crate::decision::truthy;
 use crate::fitting::json_repr;
+use crate::os::{isabs, path_child};
 use crate::platforms::{frame_and_safe, resolve};
-use crate::py::{path_join, path_stem, path_str, repr};
+use crate::py::{path_join, path_stem, repr};
 use crate::runner::{absent_word, abspath, dirname, realpath};
 use crate::stage::py_text;
 use crate::state::{DieOpts, die, die_hint, die_with, parse_py_float, warn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
-const TOOL: &str = "render";
-
 const PROJECT_KEYS: [&str; 18] = [
     "output",
+    "platform",
     "frame",
     "clips",
     "transition",
@@ -33,8 +33,17 @@ const PROJECT_KEYS: [&str; 18] = [
     "check",
     "chapters",
     "audiogram",
-    "template",
     "snap",
+];
+
+/// Where 4.x took what has one place now; read, and named in no list.
+const OLD_KEYS: [(&str, &str); 6] = [
+    ("project", "template"),
+    ("fit", "aspect"),
+    ("fit", "fit"),
+    ("fit", "width"),
+    ("fit", "height"),
+    ("fit", "fps"),
 ];
 
 fn object_keys(schema: &str) -> Vec<&'static str> {
@@ -157,9 +166,7 @@ fn object_keys(schema: &str) -> Vec<&'static str> {
         "audio.stems" => vec!["dialogue", "music", "effects"],
         "chapters[]" => vec!["at", "title"],
         "loudness" => vec!["lufs", "tp"],
-        "fit" => vec![
-            "duration", "method", "aspect", "fit", "width", "height", "fps", "smooth",
-        ],
+        "fit" => vec!["duration", "method", "smooth"],
         "export" => vec!["preset", "fit", "crf", "normalize"],
         "check" => vec!["platform", "content"],
         _ => unreachable!(),
@@ -186,7 +193,7 @@ fn check_keys(obj: &Value, schema: &str, label: &str) {
     let Value::Object(o) = obj else { return };
     let valid = object_keys(schema);
     for key in o.keys() {
-        if valid.contains(&key.as_str()) {
+        if valid.contains(&key.as_str()) || OLD_KEYS.contains(&(schema, key)) {
             continue;
         }
         let near = near_key(schema, key)
@@ -205,7 +212,7 @@ fn check_keys(obj: &Value, schema: &str, label: &str) {
 
 /// `{value!r:.60}`
 pub fn repr60(v: &Value) -> String {
-    json_repr(v).chars().take(60).collect()
+    crate::fitting::json_said(v).chars().take(60).collect()
 }
 
 fn got(v: &Value) -> String {
@@ -235,18 +242,20 @@ fn check_overlay(ov: &Value, label: &str, rendered: bool) {
         return;
     }
     let set = |k: &&&str| !ov[**k].is_null();
+    let layers = ["video", "logo", "image", "text"];
+    let drawn: Vec<&str> = layers.into_iter().filter(|k| truthy(&ov[*k])).collect();
+    if let [one, other, ..] = drawn[..] {
+        die(format!(
+            "{label}: give one of logo, image, text or video per entry, not {one} and {other} (add a second overlays[] entry for the other layer)"
+        ));
+    }
     if truthy(&ov["video"]) {
-        if let Some(other) = ["logo", "image", "text"].iter().find(|k| truthy(&ov[**k])) {
-            die(format!(
-                "{label}: give one of logo, image, text or video per entry, not video and {other} (add a second overlays[] entry for the other layer)"
-            ));
-        }
     } else if let Some(k) = ["chromakey", "chromakey_similarity", "chromakey_blend"]
         .iter()
         .find(set)
     {
         die(format!(
-            "{label}: {k} keys a colour out of a video layer and needs \"video\" (overlay.py --chromakey needs --video)"
+            "{label}: {k} keys a colour out of a video layer and needs \"video\" (ffmpeg-skill overlay --chromakey needs --video)"
         ));
     }
     if rendered && truthy(&ov["video"]) && truthy(&ov["fade"]) {
@@ -271,9 +280,20 @@ fn check_overlay(ov: &Value, label: &str, rendered: bool) {
     }
 }
 
-const READ_ORDER: [&str; 11] = [
-    "clips", "join", "silence", "fit", "captions", "graphics", "overlays", "audio", "loudness",
-    "export", "check",
+const READ_ORDER: [&str; 13] = [
+    "clips",
+    "audiogram",
+    "join",
+    "silence",
+    "fit",
+    "captions",
+    "graphics",
+    "overlays",
+    "audio",
+    "loudness",
+    "export",
+    "chapters",
+    "check",
 ];
 
 /// Whether a run that stops after `stop_after` still runs `stage`.
@@ -306,7 +326,7 @@ pub fn validate(proj: &Value, timeline: bool, stop_after: Option<&str>) {
         };
         let stage = match name {
             "transition" => "join",
-            "silence" | "fit" | "captions" | "loudness" | "export" | "check" => name,
+            "audiogram" | "silence" | "fit" | "captions" | "loudness" | "export" | "check" => name,
             _ => return wanted,
         };
         wanted && (timeline || reaches(stage, stop_after))
@@ -340,6 +360,7 @@ pub fn validate(proj: &Value, timeline: bool, stop_after: Option<&str>) {
             got(preset)
         ));
     }
+    one_answer(proj);
     if let Value::Array(chapters) = &proj["chapters"] {
         for (i, item) in chapters.iter().enumerate() {
             check_keys(item, "chapters[]", &format!("chapters[{i}]"));
@@ -413,7 +434,7 @@ pub fn validate(proj: &Value, timeline: bool, stop_after: Option<&str>) {
     }
     if !timeline && truthy(&proj["audiogram"]) && count > 1 {
         die(format!(
-            "audiogram: an audiogram is drawn from one audio source, and this project has {count} clips (only the first would be in the output); join them first (join.py) and name the joined file as the one clip"
+            "audiogram: an audiogram is drawn from one audio source, and this project has {count} clips (only the first would be in the output); join them first (ffmpeg-skill join) and name the joined file as the one clip"
         ));
     }
     let chapters = &proj["chapters"];
@@ -425,9 +446,110 @@ pub fn validate(proj: &Value, timeline: bool, stop_after: Option<&str>) {
     }
 }
 
+/// What would be read past in silence: a second answer to one question, and a setting of something that
+/// is not there.
+fn one_answer(proj: &Value) {
+    let captions = &proj["captions"];
+    let from = ["text", "srt", "ass"].into_iter();
+    let from: Vec<&str> = from.filter(|k| truthy(&captions[*k])).collect();
+    if let [one, other, ..] = from[..] {
+        die(format!(
+            "captions.{one} and captions.{other}: the captions come from one file; leave one out"
+        ));
+    }
+    let (frame, fit) = (&proj["frame"], &proj["fit"]);
+    for k in ["aspect", "fit", "width", "height", "fps"] {
+        let (a, b) = (&frame[k], &fit[k]);
+        if truthy(a) && truthy(b) && a != b {
+            die(format!(
+                "frame.{k} is {} and fit.{k} is {}: the picture's shape goes into \"frame\", and \"fit\" says how long it is",
+                repr60(a),
+                repr60(b)
+            ));
+        }
+    }
+    let export = proj["export"].as_object();
+    let set = export.and_then(|e| e.iter().find(|(_, v)| !v.is_null()));
+    if let Some((k, _)) = set
+        && !truthy(&proj["export"]["preset"])
+        && !["platform", "template"].iter().any(|k| truthy(&proj[*k]))
+    {
+        die(format!(
+            "export.{k}: nothing reads it without a \"platform\" for the project, or a \"preset\" here"
+        ));
+    }
+}
+
+/// A project in the form the stages read. Its `platform` is where it goes: what is exported, what is
+/// checked and where a letter may stand follow it, unless `export` or `check` names its own. 4.x named
+/// it in `template`, in the export's preset and in the check.
+pub fn settled(proj: &Value) -> Value {
+    let Some(mut o) = proj.as_object().cloned() else {
+        return proj.clone();
+    };
+    let old = o.shift_remove("template").filter(truthy);
+    let Some(named) = o.get("platform").filter(|p| truthy(p)).cloned() else {
+        if let Some(old) = old {
+            let own = &proj["check"]["platform"];
+            let place = match truthy(own) {
+                true => own.clone(),
+                false => json!(template_dest(&py_text(&old))),
+            };
+            o.insert("platform".into(), place);
+        }
+        return Value::Object(o);
+    };
+    let place = place_of(&named);
+    o.insert("platform".into(), json!(place));
+    let mut section = |key: &str, field: &str, value: Option<&str>| {
+        let mut s = o.get(key).and_then(Value::as_object).cloned();
+        let s = s.get_or_insert_default();
+        if let Some(value) = value.filter(|_| !s.get(field).is_some_and(truthy)) {
+            s.insert(field.into(), json!(value));
+        }
+        if !s.is_empty() {
+            o.insert(key.into(), Value::Object(s.clone()));
+        }
+    };
+    let writes = is_platform_preset(&place).then_some(place.as_str());
+    section("export", "preset", writes);
+    section("check", "platform", Some(&place));
+    Value::Object(o)
+}
+
+/// The place a project's `platform` names, by any of its names.
+fn place_of(named: &Value) -> String {
+    let place = named.as_str().and_then(|n| resolve(Some(n)));
+    if let Some(place) = place.filter(|p| p == "podcast" || p == "broadcast" || has_frame(p)) {
+        return place;
+    }
+    let all = PLACES.join(", ");
+    let near = named.as_str().and_then(|n| close_match(n, &PLACES));
+    die(format!(
+        "platform: {} is no place this knows{}",
+        repr60(named),
+        match near {
+            Some(n) => format!(" (did you mean {}?)", repr(&n)),
+            None => format!(" ({all})"),
+        }
+    ))
+}
+
+const PLACES: [&str; 9] = [
+    "youtube",
+    "shorts",
+    "tiktok",
+    "reels",
+    "x",
+    "linkedin",
+    "facebook",
+    "podcast",
+    "broadcast",
+];
+
 /// brand_asset_files(path): (key, path) of the logo and the font a brand file names.
 pub fn brand_asset_files(path: &str) -> Vec<(&'static str, String)> {
-    let Some(data) = crate::pyjson::read_json_soft(TOOL, path) else {
+    let Some(data) = crate::pyjson::read_json_soft(path) else {
         return vec![];
     };
     let base = dirname(&realpath(path));
@@ -442,10 +564,10 @@ pub fn brand_asset_files(path: &str) -> Vec<(&'static str, String)> {
 
 /// `p` when it is absolute, else str(Path(base) / p).
 pub fn under(base: &str, p: &str) -> String {
-    if p.starts_with('/') {
+    if isabs(p) {
         p.to_string()
     } else {
-        path_str(&path_join(base, p))
+        path_child(base, p)
     }
 }
 
@@ -475,7 +597,7 @@ pub fn input_files(proj: &Value, rel: &dyn Fn(&str) -> String) -> Vec<String> {
     add(&proj["brand"], false);
     if let Some(b) = proj["brand"].as_str().filter(|b| !b.is_empty()) {
         let brand = rel(b);
-        let data = crate::pyjson::read_json_soft(TOOL, &brand).unwrap_or(Value::Null);
+        let data = crate::pyjson::read_json_soft(&brand).unwrap_or(Value::Null);
         for k in ["logo", "font_file"] {
             // resolved against the brand file, as load_brand() resolves them
             if let Some(v) = data[k].as_str().filter(|v| !v.contains("://"))
@@ -501,7 +623,7 @@ pub fn rebase(proj: &Value, base: &str) -> Value {
         let Some(o) = obj.as_object_mut() else { return };
         if let Some(Value::String(s)) = o.get(key)
             && !s.is_empty()
-            && !s.starts_with('/')
+            && !isabs(s)
             && !s.contains("://")
         {
             let joined = under(base, s);
@@ -677,17 +799,17 @@ pub fn template_names() -> Vec<&'static str> {
 }
 
 pub fn load_template(name: &str) -> Value {
-    let text = TEMPLATES.iter().find(|t| t.0 == name).unwrap().1;
-    serde_json::from_str(text).unwrap()
+    let found = TEMPLATES.iter().find(|t| t.0 == name);
+    found.map_or(Value::Null, |t| {
+        serde_json::from_str(t.1).unwrap_or_default()
+    })
 }
 
 /// The destination a template delivers to.
 pub fn template_dest(name: &str) -> String {
-    let tpl = load_template(name);
-    if truthy(&tpl["check"]["platform"]) {
-        py_text(&tpl["check"]["platform"])
-    } else {
-        name.to_string()
+    match load_template(name)["platform"].as_str() {
+        Some(place) => place.to_string(),
+        None => name.to_string(),
     }
 }
 
@@ -897,7 +1019,28 @@ pub fn template_project(name: &str, a: &Fill) -> Value {
             },
         );
     }
+    let logo = values
+        .iter()
+        .find(|(k, _)| *k == "$LOGO")
+        .unwrap()
+        .1
+        .clone();
     let (mut proj, _) = fill(&tpl, &values);
+    if given(&a.logo).is_some()
+        && let Some(overlays) = proj["overlays"].as_array_mut()
+    {
+        for ov in overlays {
+            // as wide as overlay --logo draws it: at its own width a large file covered most of
+            // the frame
+            if ov["image"].as_str() == logo.as_deref()
+                && let Some(o) = ov.as_object_mut()
+            {
+                o.entry("scale").or_insert_with(|| {
+                    load_brand(given(&a.brand).map(String::as_str))["logo_scale"].clone()
+                });
+            }
+        }
+    }
     if let Some(fit) = given(&a.fit) {
         let o = proj.as_object_mut().unwrap();
         let frame = o.entry("frame").or_insert(json!({}));
@@ -910,6 +1053,7 @@ pub fn template_project(name: &str, a: &Fill) -> Value {
 pub fn starter() -> Value {
     json!({
         "output": "final.mp4",
+        "platform": "youtube",
         "frame": {"aspect": "16:9", "width": 1920, "fps": 30},
         "clips": [{"src": "REPLACE_ME.mp4", "in": "0:00", "out": "0:30"}],
         "transition": {"type": "fade", "duration": 0.5},
@@ -919,10 +1063,7 @@ pub fn starter() -> Value {
         "graphics": [],
         "overlays": [],
         "audio": null,
-        "loudness": {"lufs": -14, "tp": -1},
         "fit": null,
-        "export": {"preset": "youtube", "normalize": true},
         "chapters": null,
-        "check": {"platform": "youtube"},
     })
 }

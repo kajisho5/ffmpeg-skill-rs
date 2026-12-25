@@ -7,19 +7,31 @@
 //! --timeout. run_keeping_subtitles() keeps a source's subtitle and data streams where the
 //! container takes them.
 
+use crate::bounds::{
+    owned_replaceable, record_checked, refuse_changed_output, refuse_input_outside,
+    refuse_output_outside, remember, report_owned_targets,
+};
+use crate::os::{self, filter_missing_hint, mtime_ns, path_join};
+pub use crate::os::{
+    abspath, basename, dirname, ext_of, mkdtemp as make_dir_in, readable, realpath, same_file,
+    temp_root, which,
+};
 use crate::py::{cmdline, g, repr, round_int};
 use crate::state::{
-    DieOpts, PROBE_TIMEOUT, die, die_with, info, not_ported, record_fallback, refuse, st,
+    DieOpts, PROBE_TIMEOUT, die, die_with, info, note, record_fallback, record_quietly, refuse, st,
+    warn,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[derive(Default)]
 pub struct Output {
-    pub code: i32,
+    /// subprocess's returncode
+    pub code: i64,
     pub stdout: String,
     pub stderr: String,
     /// stdout as the bytes the child wrote (a raw PCM or picture pipe)
@@ -32,115 +44,13 @@ impl Output {
     }
 }
 
-/// os.path.realpath: what exists resolved, a missing tail appended to its resolved folder.
-pub fn realpath(p: &str) -> String {
-    let path = Path::new(p);
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-    if let Ok(r) = std::fs::canonicalize(&abs) {
-        return r.to_string_lossy().into_owned();
-    }
-    // resolve the longest existing prefix, then append the rest, normalised
-    let mut parts: Vec<String> = vec![];
-    let mut cur = abs.clone();
-    loop {
-        if let Ok(r) = std::fs::canonicalize(&cur) {
-            let mut out = r;
-            for part in parts.iter().rev() {
-                match part.as_str() {
-                    "." => {}
-                    ".." => {
-                        out.pop();
-                    }
-                    x => out.push(x),
-                }
-            }
-            return out.to_string_lossy().into_owned();
-        }
-        match (cur.parent(), cur.file_name()) {
-            (Some(parent), Some(name)) => {
-                parts.push(name.to_string_lossy().into_owned());
-                cur = parent.to_path_buf();
-            }
-            _ => return abspath(p),
-        }
-    }
-}
-
-/// os.path.abspath: absolute and normalised, links not followed.
-pub fn abspath(p: &str) -> String {
-    let path = Path::new(p);
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("/"))
-            .join(path)
-    };
-    let mut out = PathBuf::from("/");
-    for c in abs.components() {
-        match c {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::Normal(x) => out.push(x),
-            _ => {}
-        }
-    }
-    out.to_string_lossy().into_owned()
-}
-
-/// os.path.splitext(p)[1]: ".mp4", or "" (a leading dot of the name is not an extension).
-pub fn ext_of(p: &str) -> String {
-    let name = p.rsplit('/').next().unwrap_or(p);
-    let stripped = name.trim_start_matches('.');
-    match stripped.rfind('.') {
-        Some(i) => stripped[i..].to_string(),
-        None => String::new(),
-    }
-}
-
-/// os.path.dirname
-pub fn dirname(p: &str) -> String {
-    match p.rfind('/') {
-        Some(0) => "/".into(),
-        Some(i) => p[..i].trim_end_matches('/').to_string(),
-        None => String::new(),
-    }
-}
-
-pub fn basename(p: &str) -> String {
-    p.rsplit('/').next().unwrap_or(p).to_string()
-}
-
-/// The absolute path of `name` on PATH (shutil.which), or None.
-pub fn which(name: &str) -> Option<String> {
-    let path = std::env::var("PATH").ok()?;
-    for dir in path.split(':') {
-        if dir.is_empty() || dir == "." || !dir.starts_with('/') {
-            continue; // the working directory is never searched (runner.safe_which)
-        }
-        let p = Path::new(dir).join(name);
-        if let Ok(m) = std::fs::metadata(&p) {
-            use std::os::unix::fs::PermissionsExt;
-            if m.is_file() && m.permissions().mode() & 0o111 != 0 {
-                return Some(p.to_string_lossy().into_owned());
-            }
-        }
-    }
-    None
-}
-
 fn missing_tool(name: &str) -> ! {
     die_with(
         "missing_tool",
         format!(
-            "'{name}' was not found on PATH.\nInstall FFmpeg (which includes ffprobe) for Linux:\n  Debian/Ubuntu: sudo apt install ffmpeg\n  Fedora:        sudo dnf install ffmpeg\n  Arch:          sudo pacman -S ffmpeg"
+            "'{name}' was not found on PATH.\nInstall FFmpeg (which includes ffprobe) for {}:\n{}",
+            os::SYSTEM,
+            os::INSTALL_HINT
         ),
         DieOpts {
             code: Some(127),
@@ -161,7 +71,8 @@ pub fn probe_limit() -> f64 {
 
 /// (major, minor) of the build on PATH from `ffprobe -version`, (0, 0) when unreadable; read once.
 pub fn ffmpeg_version() -> (i64, i64) {
-    if let Some((v, _)) = st().ffmpeg_version {
+    let known = st().ffmpeg_version;
+    if let Some((v, _)) = known {
         return v;
     }
     let mut found = ((0, 0), false);
@@ -207,8 +118,11 @@ pub fn require_tool(name: &str) -> String {
         die_with(
             "missing_tool",
             format!(
-                "FFmpeg {}.{} (read from ffprobe -version) is not supported since ffmpeg-skill 3.0.0 (5.x was deprecated in 2.14.0): a newer build is needed, FFmpeg 6.1 or later. On Linux:\n  Your distribution's own package may be older than that (Ubuntu 22.04 ships 4.4, Debian 12 ships 5.1).",
-                v.0, v.1
+                "FFmpeg {}.{} (read from ffprobe -version) is not supported since ffmpeg-skill 3.0.0 (5.x was deprecated in 2.14.0): a newer build is needed, FFmpeg 6.1 or later. On {}:\n{}",
+                v.0,
+                v.1,
+                os::SYSTEM,
+                os::UPGRADE_HINT
             ),
             DieOpts {
                 code: Some(127),
@@ -218,13 +132,65 @@ pub fn require_tool(name: &str) -> String {
             },
         );
     }
-    if v == (0, 0) || !release || !(6..=9).contains(&v.0) {
-        not_ported(
-            "ffmpeg-skill",
-            "the untested-build warning (an FFmpeg outside 6.x-9.x or a git build)",
-        );
+    if let Some((build, why)) = untested(v, release) {
+        note_untested(v, build, &why);
     }
     path
+}
+
+/// The FFmpeg majors the tests run on.
+const TESTED: (i64, i64) = (6, 9);
+
+/// What kind of build this is and why the tests do not cover it; None when they do.
+pub fn untested(v: (i64, i64), release: bool) -> Option<(&'static str, String)> {
+    let (lo, hi) = TESTED;
+    if v == (0, 0) {
+        Some(("unknown", "its version could not be read".into()))
+    } else if !release {
+        Some((
+            "git",
+            format!(
+                "a git or vendor build (FFmpeg {} from libavutil), so its release cannot be matched to the tested {lo}.x-{hi}.x",
+                v.0
+            ),
+        ))
+    } else if (lo..=hi).contains(&v.0) {
+        None
+    } else {
+        Some((
+            "release",
+            format!("the test suite runs FFmpeg {lo}.x-{hi}.x"),
+        ))
+    }
+}
+
+/// Said once a run. `edit`, `make` and `review` measure what they made, so there it stands in the result
+/// document only, and `doctor` says it.
+fn note_untested(v: (i64, i64), build: &str, why: &str) {
+    const CODE: &str = "ffmpeg_version_untested";
+    if st().warnings.iter().any(|w| w["code"] == CODE) {
+        return;
+    }
+    let version = match build {
+        "unknown" => None,
+        "release" => Some(format!("{}.{}", v.0, v.1)),
+        _ => Some(v.0.to_string()),
+    };
+    let text = format!(
+        "FFmpeg {} on PATH: {why}; the results are not covered by the test suite on this build",
+        version.as_deref().unwrap_or("(version unknown)")
+    );
+    let tested = format!("{}.x-{}.x", TESTED.0, TESTED.1);
+    let more = vec![
+        ("version", json!(version)),
+        ("build", json!(build)),
+        ("tested", json!(tested)),
+    ];
+    if crate::tools::find(&crate::args::tool()).is_some() {
+        warn(&text, CODE, more);
+    } else {
+        record_quietly(&text, CODE, more);
+    }
 }
 
 fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
@@ -248,8 +214,42 @@ fn capture_env(
     progress: bool,
     env: &[(&str, String)],
 ) -> Option<Output> {
-    let mut child = match Command::new(&cmd[0])
+    let (out, stopped) = capture_child(cmd, limit, progress, env, false);
+    stopped.is_none().then_some(out)
+}
+
+/// A child run to its end, and Some(it ended on SIGTERM) when it was stopped at `limit`. `sibling`:
+/// one of this skill's tools, which stops its own ffmpeg and cleans up when it is asked to.
+fn capture_child(
+    cmd: &[String],
+    limit: Option<f64>,
+    progress: bool,
+    env: &[(&str, String)],
+    sibling: bool,
+) -> (Output, Option<bool>) {
+    use crate::signals;
+    if signals::pending() != 0 && !signals::reports() {
+        interrupted(&[]);
+    }
+    debug_assert!(
+        !is_ffmpeg(cmd)
+            || cmd
+                .last()
+                .is_none_or(|o| !one_file(o) || crate::files::is_own(o)),
+        "ffmpeg writes a file under the name somebody asked for, not through run_ffmpeg: {cmd:?}"
+    );
+    let shown = cmd;
+    let (cmd, _graphs) = if is_ffmpeg(cmd) {
+        crate::longfilter::in_files(cmd)
+    } else {
+        (cmd.to_vec(), Default::default())
+    };
+    let mut program = Command::new(&cmd[0]);
+    crate::signals::ends_with_us(&mut program, sibling);
+    let mut child = match program
         .args(&cmd[1..])
+        .envs(crate::gpu::child_env())
+        .envs(sibling.then_some((WHOLE_ENV, "1")))
         .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -302,34 +302,193 @@ fn capture_env(
     } else {
         read_all(stdout)
     };
+    let mut stopped = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {}
             Err(_) => break child.wait().unwrap(),
         }
+        if signals::pending() != 0 {
+            signals::stop_child(&mut child, sibling);
+            continue;
+        }
         if let Some(l) = limit
             && t0.elapsed().as_secs_f64() > l
         {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+            stopped = Some(sibling && signals::stop_child(&mut child, true));
+            os::kill(&mut child);
+            break child.wait().unwrap();
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    if signals::pending() != 0 && !signals::reports() {
+        interrupted(shown);
+    }
     let raw = out_h.join().unwrap_or_default();
     let stdout = String::from_utf8_lossy(&raw).into_owned();
     let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
-    use std::os::unix::process::ExitStatusExt;
-    let code = status
-        .code()
-        .unwrap_or_else(|| -status.signal().unwrap_or(1));
-    Some(Output {
-        code,
+    let out = Output {
+        code: os::exit_code(status),
         stdout,
         stderr,
         raw,
+    };
+    (out, stopped)
+}
+
+/// A child whose stdout is handed to `each` in pieces of `size` bytes as it comes (an incomplete
+/// last piece is dropped), so a long picture or sound is never held whole. `each` answers false to
+/// stop early. Stopped with this run like any other child; None when it passed `limit`.
+pub fn stream_child(
+    cmd: &[String],
+    size: usize,
+    limit: Option<f64>,
+    mut each: impl FnMut(Vec<u8>) -> bool,
+) -> Option<Output> {
+    use crate::signals;
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    if signals::pending() != 0 {
+        interrupted(&[]);
+    }
+    let cmd = guard_input_names(cmd.to_vec());
+    let mut child = match Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => missing_tool(&basename(&cmd[0])),
+    };
+    let err_h = read_all(child.stderr.take().unwrap());
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = sync_channel::<Vec<u8>>(4);
+    let reader = std::thread::spawn(move || {
+        loop {
+            let mut buf = vec![0u8; size];
+            if stdout.read_exact(&mut buf).is_err() || tx.send(buf).is_err() {
+                return;
+            }
+        }
+    });
+    let t0 = Instant::now();
+    let (mut early, mut late) = (false, false);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(piece) => {
+                if !each(piece) {
+                    early = true;
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if signals::pending() != 0 {
+            signals::stop_child(&mut child, false);
+            break;
+        }
+        if limit.is_some_and(|l| t0.elapsed().as_secs_f64() > l) {
+            late = true;
+            break;
+        }
+    }
+    drop(rx);
+    if early || late {
+        os::kill(&mut child);
+    }
+    let status = child.wait().unwrap();
+    let _ = reader.join();
+    if signals::pending() != 0 && !signals::reports() {
+        interrupted(&cmd);
+    }
+    let stderr = String::from_utf8_lossy(&err_h.join().unwrap_or_default()).into_owned();
+    (!late).then(|| Output {
+        code: if early { 0 } else { os::exit_code(status) },
+        stdout: String::new(),
+        stderr,
+        raw: vec![],
     })
+}
+
+/// runner._on_signal(): the stopped command's partial output removed, and what is kept said.
+fn interrupted(cmd: &[String]) -> ! {
+    if !cmd.is_empty() {
+        cleanup_partial_output(cmd);
+    }
+    let signum = crate::signals::pending();
+    let (kept, clause) = kept_clause();
+    die_with(
+        "interrupted",
+        format!(
+            "interrupted by {}: the running command was stopped and its partial output removed; {clause}",
+            if signum == crate::signals::SIGINT {
+                "SIGINT"
+            } else {
+                "SIGTERM"
+            }
+        ),
+        DieOpts {
+            code: Some(128 + signum),
+            extra: kept
+                .map(|k| ("output".to_string(), json!(k)))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
+    )
+}
+
+/// runner.kept_output() and kept_clause(): the delivered file a stopped run leaves, and how its
+/// message ends.
+fn kept_clause() -> (Option<String>, String) {
+    let (delivered, watched, written, temps) = {
+        let s = st();
+        let mut w: Vec<String> = s.written.iter().cloned().collect();
+        w.sort();
+        (
+            s.delivered.clone(),
+            s.watched.clone(),
+            w,
+            s.temp_dirs.clone(),
+        )
+    };
+    let mut kept: Vec<(String, bool)> = delivered
+        .into_iter()
+        .filter(|(p, _)| Path::new(p).is_file())
+        .collect();
+    if let Some((p, before)) = watched {
+        let now = crate::stagecache::owned_identity(&p);
+        if now.is_some() && now != before && !kept.iter().any(|k| k.0 == p) {
+            kept.push((p, false));
+        }
+    }
+    if kept.is_empty() {
+        let temps: Vec<String> = temps.iter().map(|d| format!("{}/", realpath(d))).collect();
+        let left: Vec<String> = written
+            .into_iter()
+            .filter(|p| Path::new(p).is_file() && !temps.iter().any(|d| p.starts_with(d)))
+            .collect();
+        if left.is_empty() {
+            return (None, "nothing was written".into());
+        }
+        let said = format!(
+            "{} had already been written by this run before the stop and {} still on disk",
+            left.join(", "),
+            if left.len() == 1 { "is" } else { "are" }
+        );
+        return (None, said);
+    }
+    let names: Vec<&str> = kept.iter().map(|k| k.0.as_str()).collect();
+    let said = format!(
+        "{} had already been written by this run and {} kept, without the step that was stopped (pass --overwrite to make it again)",
+        names.join(", "),
+        if names.len() == 1 { "is" } else { "are" }
+    );
+    let main = kept.iter().rfind(|k| !k.1).or(kept.last());
+    (main.map(|k| k.0.clone()), said)
 }
 
 fn is_ffmpeg(cmd: &[String]) -> bool {
@@ -363,26 +522,7 @@ pub fn timed_out(cmd: &[String], seconds: f64) -> ! {
             g(PROBE_TIMEOUT)
         )
     };
-    let written: Vec<String> = {
-        let s = st();
-        let mut w: Vec<String> = s
-            .written
-            .iter()
-            .filter(|p| Path::new(p).is_file())
-            .cloned()
-            .collect();
-        w.sort();
-        w
-    };
-    let kept = if written.is_empty() {
-        "nothing was written".to_string()
-    } else {
-        format!(
-            "{} had already been written by this run before the stop and {} still on disk",
-            written.join(", "),
-            if written.len() == 1 { "is" } else { "are" }
-        )
-    };
+    let (output, kept) = kept_clause();
     die_with(
         "timeout",
         format!(
@@ -392,6 +532,10 @@ pub fn timed_out(cmd: &[String], seconds: f64) -> ! {
         ),
         DieOpts {
             code: Some(124),
+            extra: output
+                .map(|k| ("output".to_string(), json!(k)))
+                .into_iter()
+                .collect(),
             ..Default::default()
         },
     )
@@ -515,15 +659,7 @@ pub fn looks_like_url(v: &str) -> bool {
     if v.starts_with("subfile,") && v["subfile,".len()..].contains(':') {
         return true;
     }
-    let b = v.as_bytes();
-    if b.is_empty() || !b[0].is_ascii_alphabetic() {
-        return false;
-    }
-    let mut i = 1;
-    while i < b.len() && (b[i].is_ascii_alphanumeric() || b"+.-".contains(&b[i])) {
-        i += 1;
-    }
-    i < b.len() && b[i] == b':' && !v.starts_with("pipe:")
+    os::HERE.has_scheme(v) && !v.starts_with("pipe:")
 }
 
 fn url_scheme(v: &str) -> String {
@@ -651,6 +787,7 @@ pub fn refuse_url_media(cmd: &[String]) {
         }
     } else if ffprobe && last != "-" && Path::new(last).symlink_metadata().is_ok() {
         refuse_playlist(last);
+        refuse_input_outside(last);
     }
     for v in &values {
         if looks_like_url(v) {
@@ -665,6 +802,17 @@ pub fn refuse_url_media(cmd: &[String]) {
                 None,
                 json!({"path": v, "scheme": scheme}),
             );
+        }
+    }
+    for (i, v) in values.iter().enumerate() {
+        let last_one = i + 1 == values.len() && v == last;
+        if last_one && ffprobe && cmd[1..cmd.len() - 1].iter().any(|a| a == "-i") {
+            continue; // an option's value after an ffprobe -i
+        }
+        if last_one && !ffprobe {
+            refuse_output_outside(v);
+        } else {
+            refuse_input_outside(v);
         }
     }
 }
@@ -808,6 +956,16 @@ pub fn guard_input_names(cmd: Vec<String>) -> Vec<String> {
     guard_input_protocols(guard_input_formats(cmd))
 }
 
+/// ffmpeg to be started by the caller itself, its inputs guarded like everybody's.
+pub fn ffmpeg_command(args: &[&str]) -> Command {
+    let mut cmd = vec![require_tool("ffmpeg")];
+    cmd.extend(args.iter().map(|a| a.to_string()));
+    let cmd = guard_input_names(cmd);
+    let mut c = Command::new(&cmd[0]);
+    c.args(&cmd[1..]);
+    c
+}
+
 /// A probe or analysis command (not ffmpeg's write): guarded and run, never recorded or echoed.
 pub fn run_quiet(cmd: Vec<String>) -> Output {
     refuse_url_media(&cmd);
@@ -879,7 +1037,8 @@ fn read_ff_list(flag: &str) -> HashSet<String> {
 }
 
 pub fn ffmpeg_encoders() -> HashSet<String> {
-    if let Some(e) = st().encoders.clone() {
+    let known = st().encoders.clone();
+    if let Some(e) = known {
         return e;
     }
     let e = read_ff_list("-encoders");
@@ -893,7 +1052,8 @@ pub fn ffmpeg_decoders() -> HashSet<String> {
 }
 
 pub fn ffmpeg_filters() -> HashSet<String> {
-    if let Some(e) = st().filters.clone() {
+    let known = st().filters.clone();
+    if let Some(e) = known {
         return e;
     }
     let e = read_ff_list("-filters");
@@ -909,7 +1069,8 @@ const COMMON_OUTPUT_EXT: [&str; 40] = [
 ];
 
 fn muxer_extensions() -> Option<HashSet<String>> {
-    if let Some(m) = st().muxer_exts.clone() {
+    let known = st().muxer_exts.clone();
+    if let Some(m) = known {
         return m;
     }
     let found = (|| {
@@ -983,18 +1144,6 @@ fn muxer_extensions() -> Option<HashSet<String>> {
 
 // ---- output checks -----------------------------------------------------------------------------
 
-/// Two paths name one file: the same resolved path, or the same device and inode.
-pub fn same_file(a: &str, b: &str) -> bool {
-    if realpath(a) == realpath(b) {
-        return true;
-    }
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
-        _ => false,
-    }
-}
-
 fn check_no_overwrite_input(cmd: &[String]) {
     let output = cmd.last().unwrap();
     if output.starts_with('-') || output.starts_with("pipe:") {
@@ -1047,6 +1196,7 @@ pub fn check_output_path(cmd: &[String]) {
             json!({"path": output, "scheme": output.split(':').next().unwrap_or("").to_lowercase()}),
         );
     }
+    refuse_output_outside(output);
     let low = output.to_lowercase();
     let playlist = low.ends_with(".m3u8") || low.ends_with(".m3u") || low.ends_with(".mpd");
     let numbered = {
@@ -1079,11 +1229,7 @@ pub fn check_output_path(cmd: &[String]) {
         );
     }
     if Path::new(output).is_dir() {
-        let joined = if output.ends_with('/') {
-            format!("{output}result.mp4")
-        } else {
-            format!("{output}/result.mp4")
-        };
+        let joined = path_join(output, "result.mp4");
         refuse(
             "input",
             "output_is_directory",
@@ -1109,8 +1255,7 @@ pub fn check_output_path(cmd: &[String]) {
             json!({"output": output, "directory": parent}),
         );
     }
-    let c = std::ffi::CString::new(parent.clone()).unwrap_or_default();
-    if unsafe { access(c.as_ptr(), 2) } != 0 {
+    if !os::writable(&parent) {
         refuse(
             "input",
             "output_dir_not_writable",
@@ -1119,16 +1264,6 @@ pub fn check_output_path(cmd: &[String]) {
             json!({"output": output, "directory": parent}),
         );
     }
-}
-
-unsafe extern "C" {
-    fn access(path: *const std::os::raw::c_char, mode: i32) -> i32;
-}
-
-/// The readable check for an input (os.access R_OK).
-pub fn readable(p: &str) -> bool {
-    let c = std::ffi::CString::new(p).unwrap_or_default();
-    unsafe { access(c.as_ptr(), 4) == 0 }
 }
 
 /// The audio extensions ffmpeg-skill reads (probe.AUDIO_MEDIA_EXT).
@@ -1158,8 +1293,9 @@ fn check_output_extension(cmd: &[String]) {
     let ext = ext_of(output);
     if ext.len() > 1 {
         let low = ext.to_lowercase();
-        // a WMA stream copy is the one command let through; these tools encode
-        refuse_unwritten_output(output);
+        if low != ".wma" || !copies_wma_only(cmd) {
+            refuse_unwritten_output(output);
+        }
         if !forced && !COMMON_OUTPUT_EXT.contains(&low.as_str()) {
             let known = muxer_extensions();
             if let Some(k) = known
@@ -1233,8 +1369,7 @@ fn an_input_has(cmd: &[String], kind: &str) -> bool {
         .to_vec();
         args.extend(input_format_args(&path));
         args.push(file_arg(&path));
-        let exe = which("ffprobe").unwrap_or_else(|| "ffprobe".into());
-        let mut full = vec![exe];
+        let mut full = vec![require_tool("ffprobe")];
         full.extend(args);
         let full = guard_input_protocols(full);
         let limit = probe_limit();
@@ -1328,13 +1463,13 @@ fn container_rule(ext: &str) -> Option<ContainerRule> {
             webm_v,
             webm_a,
             "WebM, which holds only VP8/VP9/AV1 video and Opus/Vorbis sound",
-            "name a .mp4, .mov or .mkv output (Matroska holds what WebM refuses); a transparent VP9 WebM is --keep-alpha --alpha-codec vp9 or export.py --preset vp9-alpha",
+            "name a .mp4, .mov or .mkv output (Matroska holds what WebM refuses); a transparent VP9 WebM is --keep-alpha --alpha-codec vp9 or ffmpeg-skill export --preset vp9-alpha",
         ),
         ".mxf" => (
             mxf_v,
             mxf_a,
             "MXF, which holds MPEG-2/DNxHD video and PCM sound (the tools' B-frame H.264 is stored without its reorder, so a read-back loses a frame)",
-            "name a .mov (--codec prores) or .mkv output; cut.py without --accurate keeps an MXF's own streams",
+            "name a .mov (--codec prores) or .mkv output; ffmpeg-skill cut without --accurate keeps an MXF's own streams",
         ),
         ".avi" => (
             avi_v,
@@ -1518,7 +1653,7 @@ fn check_picture_into_audio_extension(cmd: &[String]) {
             repr(output),
             encoders[0]
         ),
-        Some("name a video file (.mp4, .mov, .mkv); for the sound alone, cut.py or audio.py with an audio extension extracts it".into()),
+        Some("name a video file (.mp4, .mov, .mkv); for the sound alone, ffmpeg-skill cut or ffmpeg-skill audio with an audio extension extracts it".into()),
         json!({"output": output, "extension": ext, "encoders": uniq}),
     );
 }
@@ -1677,9 +1812,7 @@ fn check_build_components(cmd: &[String]) {
             });
         }
         if let Some(name) = missing.first() {
-            let base = format!(
-                "this ffmpeg build has no {name} filter: `python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build"
-            );
+            let base = filter_missing_hint(name);
             let hint = if what == "filter" {
                 base
             } else {
@@ -1710,11 +1843,6 @@ fn check_build_components(cmd: &[String]) {
     }
 }
 
-fn mtime_ns(m: &std::fs::Metadata) -> i128 {
-    use std::os::unix::fs::MetadataExt;
-    m.mtime() as i128 * 1_000_000_000 + m.mtime_nsec() as i128
-}
-
 /// {size, mtime_ns} of a regular file (emit.file_identity).
 pub fn file_identity(p: &str) -> Option<Value> {
     let m = std::fs::metadata(p).ok()?;
@@ -1725,31 +1853,84 @@ pub fn file_identity(p: &str) -> Option<Value> {
 }
 
 pub fn check_existing_output(cmd: &[String]) {
-    let output = cmd.last().unwrap().clone();
+    let output = cmd.last().unwrap();
     if output == "-" || output.starts_with("pipe:") || output.starts_with('-') {
         return;
     }
-    let real = realpath(&output);
-    let Ok(m) = std::fs::metadata(&output) else {
+    refuse_existing_outputs(std::slice::from_ref(output));
+}
+
+/// Set for a tool that is a step of another one, which reads the commands off what is shown.
+const WHOLE_ENV: &str = "_FFMPEG_SKILL_WHOLE";
+
+/// A command as it is shown while it runs. An agent pays for every letter it reads, and a graph of some
+/// thousand tells it nothing: such a one is named by what it writes. A dry run and `--json` have all of it.
+fn in_short(cmd: &[String], line: &str) -> String {
+    const LONG: usize = 1200;
+    if line.len() <= LONG || std::env::var_os(WHOLE_ENV).is_some() {
+        return line.into();
+    }
+    let writes = cmd.last().map_or("", String::as_str);
+    format!(
+        "{} ... {} ({} characters, all of them with --json)",
+        basename(&cmd[0]),
+        crate::py::shell_quote(writes),
+        line.chars().count()
+    )
+}
+
+/// refuse_existing_outputs(paths): every file a run writes, each inside the allowed directories,
+/// and refused together when one is there already and --overwrite was not given.
+pub fn refuse_existing_outputs(paths: &[String]) {
+    let (mut existing, mut facts): (Vec<String>, Vec<Value>) = (vec![], vec![]);
+    for output in paths.iter().filter(|p| !p.is_empty()) {
+        refuse_output_outside(output);
+        let real = realpath(output);
+        let m = std::fs::metadata(output).ok().filter(|m| m.is_file());
+        record_checked(output, m.is_some());
+        let Some(m) = m else { continue };
+        if st().written.contains(&real) {
+            continue;
+        }
+        let (size, mt) = (m.len(), mtime_ns(&m));
+        st().preexisting.insert(real.clone(), (size, mt));
+        if !existing.contains(output) {
+            existing.push(output.clone());
+            facts.push(
+                json!({"path": output, "resolved": real, "size": size, "mtime_ns": mt as i64}),
+            );
+        }
+    }
+    let overwrite = st().overwrite;
+    if !overwrite {
+        // a file the batch running this step delivered, unchanged since, is the run's own
+        let keep: Vec<bool> = existing.iter().map(|p| !owned_replaceable(p)).collect();
+        let (mut a, mut b) = (keep.iter(), keep.iter());
+        existing.retain(|_| *a.next().unwrap());
+        facts.retain(|_| *b.next().unwrap());
+    }
+    if existing.is_empty() || overwrite {
+        report_owned_targets(paths);
         return;
+    }
+    let names: Vec<String> = existing.iter().map(|p| repr(p)).collect();
+    let msg = if names.len() == 1 {
+        format!(
+            "refusing to overwrite existing output {}: pass --overwrite to replace it, or choose another -o path",
+            names[0]
+        )
+    } else {
+        format!(
+            "refusing to overwrite existing outputs {}: pass --overwrite to replace them, or choose another -o path",
+            names.join(", ")
+        )
     };
-    if !m.is_file() || st().written.contains(&real) {
-        return;
-    }
-    let (size, mt) = (m.len(), mtime_ns(&m));
-    st().preexisting.insert(real.clone(), (size, mt));
-    if st().overwrite {
-        return;
-    }
     refuse(
         "input",
         "output_exists",
-        format!(
-            "refusing to overwrite existing output {}: pass --overwrite to replace it, or choose another -o path",
-            repr(&output)
-        ),
+        msg,
         Some("pass --overwrite, or choose another -o path".into()),
-        json!({"outputs": [{"path": output, "resolved": real, "size": size, "mtime_ns": mt as i64}]}),
+        json!({"outputs": facts}),
     );
 }
 
@@ -1757,6 +1938,7 @@ fn cleanup_partial_output(cmd: &[String]) {
     if !is_ffmpeg(cmd) {
         return;
     }
+    drop_earlier_pass();
     let output = cmd.last().unwrap();
     if output.starts_with('-') || output.starts_with("pipe:") || !Path::new(output).exists() {
         return;
@@ -1771,18 +1953,26 @@ fn cleanup_partial_output(cmd: &[String]) {
     let _ = std::fs::remove_file(output);
 }
 
+/// What an earlier pass of this run wrote under the name this one writes over: once this one goes wrong or is
+/// stopped, it is not what was asked for, and does not stay there.
+fn drop_earlier_pass() {
+    let earlier = st().earlier_pass.take();
+    if let Some(earlier) = earlier {
+        let _ = std::fs::remove_file(earlier);
+    }
+}
+
 fn remember_output(cmd: &[String]) {
     let output = cmd.last().unwrap();
     if output == "-" || output.starts_with("pipe:") || output.starts_with('-') {
         return;
     }
-    st().written.insert(realpath(output));
+    remember(output);
 }
 
 /// ffmpeg's own words for a failure a caller can act on: (reason, hint, details).
 pub fn classify_ffmpeg_failure(stderr: &str) -> Option<(String, String, Value)> {
-    let doctor =
-        "`python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build";
+    let doctor = "`ffmpeg-skill doctor` lists what it has and how to get a fuller build";
     if stderr.contains("No space left on device") {
         return Some(("disk_full".into(), "the disk the output is written to is full: free space there (or write elsewhere with -o) and run again".into(), json!({})));
     }
@@ -1838,44 +2028,66 @@ pub fn classify_ffmpeg_failure(stderr: &str) -> Option<(String, String, Value)> 
         return Some(("input_incomplete".into(), "the input is incomplete: copy it again from its source; if the recording itself was cut off but has its index, `export --preset copy --repair` writes the part that is there so it can be edited; a missing index cannot be rebuilt".into(), json!({})));
     }
     if stderr.contains("Invalid data found when processing input") {
-        return Some(("input_unreadable".into(), "ffmpeg cannot read the input as media: check that it plays and finished copying; `check.py --content` names damaged spans in a file that does".into(), json!({})));
+        return Some(("input_unreadable".into(), "ffmpeg cannot read the input as media: check that it plays and finished copying; `ffmpeg-skill check --content` names damaged spans in a file that does".into(), json!({})));
     }
     None
 }
 
+/// What ffmpeg says without the places where it names `path`: a file may be called `No space left on
+/// device.mp4`, and that is no reason for anything.
+fn without_path(said: &str, path: &str) -> String {
+    let named = |before: &str| {
+        let bare = before.strip_suffix(['\'', '"']).unwrap_or(before);
+        let word = ["file ", "input ", "output ", "for ", "to "];
+        before.is_empty() || before.ends_with('\n') || word.iter().any(|w| bare.ends_with(w))
+    };
+    let over = |after: &str| {
+        let rest = after.strip_prefix('.');
+        after.starts_with(['\'', '"', ':'])
+            || rest.is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+    };
+    let mut out = String::new();
+    let mut at = 0;
+    for (i, _) in said.match_indices(path) {
+        if named(&said[..i]) && over(&said[i + path.len()..]) {
+            out.push_str(&said[at..i]);
+            out.push_str("<path>");
+            at = i + path.len();
+        }
+    }
+    out + &said[at..]
+}
+
 /// The failure of an ffmpeg command (runner._fail): kind ffmpeg, exit 1, stderr's last 15 lines.
-pub fn fail(cmd: &[String], returncode: i32, stderr: &str, diagnostic: Option<String>) -> ! {
+pub fn fail(cmd: &[String], returncode: i64, stderr: &str, diagnostic: Option<String>) -> ! {
     let lines: Vec<&str> = stderr.trim().lines().collect();
     let tail = lines[lines.len().saturating_sub(15)..].join("\n");
     let mut stderr = stderr.to_string();
     if diagnostic.is_none() {
         let mut paths: Vec<String> = inputs_of(cmd);
         paths.push(cmd.last().unwrap().clone());
-        let mut forms = vec![];
         for p in paths {
             for f in [p.clone(), basename(&p)] {
                 if !f.is_empty() && f != "-" && classify_ffmpeg_failure(&f).is_some() {
-                    forms.push(f);
+                    stderr = without_path(&stderr, &f);
                 }
             }
         }
-        if !forms.is_empty() {
-            not_ported(
-                "ffmpeg-skill",
-                "a file name that reads as an ffmpeg failure",
-            );
-        }
     }
     let cls = classify_ffmpeg_failure(diagnostic.as_deref().unwrap_or(&stderr));
-    stderr.clear();
-    let what = &cmd[0];
+    let of_chip = crate::gpu::of_failure(cmd, &stderr);
+    let (encoder, more) = of_chip.unwrap_or_default();
+    let what = format!("{}{encoder}", cmd[0]);
     let head = if returncode == 0 {
         "reported an error despite exit 0".to_string()
     } else {
         format!("failed ({returncode})")
     };
     let mut opts = DieOpts {
-        extra: vec![("ffmpeg_returncode".into(), json!(returncode))],
+        extra: [("ffmpeg_returncode".into(), json!(returncode))]
+            .into_iter()
+            .chain(more)
+            .collect(),
         ..Default::default()
     };
     if let Some((reason, hint, details)) = cls {
@@ -1886,16 +2098,68 @@ pub fn fail(cmd: &[String], returncode: i32, stderr: &str, diagnostic: Option<St
     die_with("ffmpeg", format!("command {head}: {what}\n{tail}"), opts)
 }
 
-/// The odd-size retry: the same command with an even scale at the end of its -vf.
+const EVEN: &str = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+
+/// An odd-sized frame refused for a 4:2:0 line, in x264's, x265's and SVT-AV1's words.
+fn odd_frame(stderr: &str) -> bool {
+    [
+        "not divisible by 2",
+        "integer multiple of the specified chroma subsampling",
+        "must be even for YUV_420",
+    ]
+    .iter()
+    .any(|w| stderr.contains(w))
+}
+
+/// Each `[K:v]` (`[K:V]`, `[K:v:0]`) of `graph` for a K in `inputs`: where it starts and ends.
+fn picture_reads(graph: &str, inputs: &[usize]) -> Vec<(usize, usize)> {
+    graph
+        .match_indices('[')
+        .filter_map(|(at, _)| {
+            let rest = &graph[at + 1..];
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let k = &rest[..digits];
+            if !inputs.iter().any(|i| i.to_string() == k) {
+                return None;
+            }
+            let tail = rest[digits..]
+                .strip_prefix(":v")
+                .or_else(|| rest[digits..].strip_prefix(":V"))?;
+            let tail = tail.strip_prefix(":0").unwrap_or(tail);
+            let after = tail.strip_prefix(']')?;
+            Some((at, graph.len() - after.len()))
+        })
+        .collect()
+}
+
+/// The odd-size retry: the same command with an even scale at the end of its -vf; in a
+/// -filter_complex, on each read of the first input's picture, the source the tools' graphs keep the
+/// size of, through every input that opens that file (a cut opens it once per range).
 fn odd_dimension_retry(cmd: &[String], stderr: &str) -> Option<Vec<String>> {
-    const EVEN: &str = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
-    if !stderr.contains("not divisible by 2") || cmd.iter().any(|a| a.contains(EVEN)) {
-        return None;
-    }
-    if cmd.contains(&"-filter_complex".to_string()) {
+    if !odd_frame(stderr) || cmd.iter().any(|a| a.contains(EVEN)) {
         return None;
     }
     let mut new = cmd.to_vec();
+    if let Some(i) = new.iter().position(|a| a == "-filter_complex") {
+        let paths = inputs_of(cmd);
+        let same: Vec<usize> = (0..paths.len()).filter(|k| paths[*k] == paths[0]).collect();
+        let graph = new[i + 1].clone();
+        let reads = picture_reads(&graph, &same);
+        if reads.is_empty() {
+            return None;
+        }
+        let mut even = String::new();
+        let mut rest = String::new();
+        let mut done = 0;
+        for (k, (from, to)) in reads.iter().enumerate() {
+            even.push_str(&format!("{}{EVEN}[even{k}];", &graph[*from..*to]));
+            rest.push_str(&format!("{}[even{k}]", &graph[done..*from]));
+            done = *to;
+        }
+        rest.push_str(&graph[done..]);
+        new[i + 1] = even + &rest;
+        return Some(new);
+    }
     if let Some(i) = new.iter().position(|a| a == "-vf") {
         new[i + 1] = format!("{},{EVEN}", new[i + 1]);
         return Some(new);
@@ -2035,7 +2299,7 @@ fn fold_matrix(cmd: Vec<String>) -> Vec<String> {
 }
 
 /// -aac_coder fast after every AAC encoder from FFmpeg 9.1 on.
-fn pin_aac_coder(cmd: Vec<String>) -> Vec<String> {
+pub fn pin_aac_coder(cmd: Vec<String>) -> Vec<String> {
     if ffmpeg_version() < (9, 1) || cmd.contains(&"-aac_coder".to_string()) {
         return cmd;
     }
@@ -2049,82 +2313,60 @@ fn pin_aac_coder(cmd: Vec<String>) -> Vec<String> {
     out
 }
 
-struct Lock(Option<String>);
+pub use crate::lock::{Held, Lock, release_locks};
 
-impl Lock {
-    fn take(output: &str) -> Lock {
-        if output == "-" || output.starts_with("pipe:") || output.starts_with('-') {
-            return Lock(None);
-        }
-        let abs = abspath(output);
-        let path = format!("{}/.{}.ffskill-lock", dirname(&abs), basename(&abs));
-        use std::io::Write;
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                let _ = write!(f, "{}", std::process::id());
-                st().locks.push(path.clone());
-                Lock(Some(path))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => not_ported(
-                "ffmpeg-skill",
-                "an output lock held by another run (its refusal or takeover)",
-            ),
-            Err(_) => not_ported("ffmpeg-skill", "running without an output lock"),
-        }
-    }
+/// Whether a command that writes `output` writes that one file: no pipe or device, no pictures by number, no
+/// playlist with its pieces. It is written under a hidden name and takes its own when it is whole, so that a
+/// run that is killed leaves no half of one behind.
+fn one_file(output: &str) -> bool {
+    let path = Path::new(output);
+    let ext = ext_of(&basename(output)).to_lowercase();
+    !output.starts_with('-')
+        && !output.starts_with("pipe:")
+        && !output.contains('%')
+        && !["", ".m3u8", ".mpd"].contains(&ext.as_str())
+        && (path.is_file() || std::fs::symlink_metadata(path).is_err())
+        && Path::new(&dirname(&abspath(output))).is_dir()
 }
 
-impl Drop for Lock {
-    fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            let _ = std::fs::remove_file(p);
-            st().locks.retain(|x| x != p);
-        }
-    }
-}
-
-/// Remove the output locks this run holds (before an exit that skips Drop).
-pub fn release_locks() {
-    let locks = std::mem::take(&mut st().locks);
-    for p in locks {
-        let _ = std::fs::remove_file(p);
-    }
-}
-
-fn reserve_sibling(output: &str) -> String {
-    let (d, base) = (dirname(output), basename(output));
-    let ext = ext_of(&base);
-    let stem = &base[..base.len() - ext.len()];
-    let pid = std::process::id();
-    let mut n = 1;
-    loop {
-        let name = format!(
-            ".{stem}.ffskill-{pid}{}{ext}",
-            if n > 1 {
-                format!("-{n}")
-            } else {
-                String::new()
-            }
-        );
-        let path = if d.is_empty() {
-            name
-        } else {
-            format!("{d}/{name}")
+/// What runs that were killed have left of `output` under their hidden names.
+fn sweep_siblings(d: &str, stem: &str, ext: &str) {
+    let front = format!(".{stem}.ffskill-");
+    let Ok(all) = std::fs::read_dir(if d.is_empty() { "." } else { d }) else {
+        return;
+    };
+    for e in all.flatten() {
+        let name = e.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(&front)) else {
+            continue;
         };
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(_) => return path,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(_) => return path,
+        let pid = rest.strip_suffix(ext).unwrap_or("").split('-');
+        let pid = pid.filter_map(|p| p.parse::<i32>().ok()).next();
+        if pid.is_some_and(|p| p > 0 && !crate::signals::alive(p)) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// What a run that was killed, and could not clean up after itself, has left beside `output`: its hidden file, and
+/// the lock nobody holds any more.
+pub fn sweep_left(output: &str) {
+    let base = basename(output);
+    let ext = ext_of(&base);
+    sweep_siblings(&dirname(output), &base[..base.len() - ext.len()], &ext);
+    let lock = path_join(&dirname(output), &format!(".{base}.ffskill-lock"));
+    if Path::new(&lock).exists() {
+        // taken over, since its owner is gone, and given back
+        drop(Lock::acquire(output));
+    }
+}
+
+pub fn reserve_sibling(output: &str) -> String {
+    let base = basename(output);
+    let ext = ext_of(&base);
+    sweep_siblings(&dirname(output), &base[..base.len() - ext.len()], &ext);
+    // where no file can be made, ffmpeg says why of the name it was given
+    crate::files::reserve(output, None).unwrap_or_else(|(path, _)| path)
 }
 
 fn record_media_write(cmd: &[String], output: &str) {
@@ -2151,10 +2393,145 @@ fn record_media_write(cmd: &[String], output: &str) {
     }
 }
 
+/// The filters that take a picture's two fields apart.
+const DEINTERLACERS: [&str; 6] = ["yadif", "bwdif", "w3fdif", "estdif", "nnedi", "kerndeint"];
+
+/// Notes each input marked interlaced whose picture this command encodes as whole frames, once and
+/// by name. Judged from the command, so it holds for every tool that encodes and for a dry run.
+/// Nothing is said of a stream copy or an FFV1 encode, which keep the fields, of a measurement,
+/// which writes no picture, or of a graph that deinterlaces.
+fn note_interlaced_sources(cmd: &[String]) {
+    if st().interlaced_inputs.is_empty() {
+        return;
+    }
+    let encoder = cmd
+        .windows(2)
+        .rev()
+        .find(|w| ["-c:v", "-vcodec", "-codec:v"].contains(&w[0].as_str()))
+        .map(|w| w[1].as_str())
+        .or_else(|| {
+            cmd.last()
+                .is_some_and(|o| o.to_lowercase().ends_with(".gif"))
+                .then_some("gif")
+        });
+    if matches!(encoder, None | Some("copy" | "ffv1")) {
+        return;
+    }
+    const GRAPH_OPTIONS: [&str; 6] = [
+        "-vf",
+        "-af",
+        "-filter:v",
+        "-filter:a",
+        "-filter_complex",
+        "-lavfi",
+    ];
+    let graph = cmd
+        .windows(2)
+        .filter(|w| GRAPH_OPTIONS.contains(&w[0].as_str()))
+        .map(|w| w[1].as_str())
+        .collect::<Vec<_>>()
+        .join(";");
+    if graph_filter_names(&graph)
+        .iter()
+        .any(|n| DEINTERLACERS.contains(&n.as_str()))
+    {
+        return;
+    }
+    let maps: Vec<String> = output_opts(cmd)
+        .windows(2)
+        .filter(|w| w[0] == "-map")
+        .map(|w| w[1].clone())
+        .collect();
+    let selected = !maps.is_empty() || cmd.iter().any(|t| t == "-filter_complex" || t == "-lavfi");
+    // a list for the concat demuxer names the probed files itself, and a file this run wrote holds
+    // the picture of the ones it probed
+    let listed = cmd.windows(2).any(|w| w[0] == "-f" && w[1] == "concat");
+    for (n, path) in inputs_of(cmd).iter().enumerate() {
+        let mapped = maps.iter().any(|m| {
+            m.strip_prefix(&n.to_string()).is_some_and(|rest| {
+                rest.starts_with(":v") || rest.starts_with(":V") || rest.is_empty() || rest == "?"
+            })
+        });
+        let read = graph.contains(&format!("[{n}:v")) || graph.contains(&format!("[{n}:V"));
+        if !(read || mapped || (n == 0 && !selected)) {
+            continue;
+        }
+        let real = realpath(path);
+        let mut said: Vec<String> = vec![];
+        {
+            let mut s = st();
+            let keys: Vec<String> = if listed || s.written.contains(&real) {
+                s.interlaced_inputs.iter().map(|(p, _)| p.clone()).collect()
+            } else {
+                vec![real.clone()]
+            };
+            for key in keys {
+                if let Some(i) = s.interlaced_inputs.iter().position(|(p, _)| *p == key) {
+                    let (_, words) = s.interlaced_inputs.remove(i);
+                    if !s.written.contains(&key) {
+                        said.push(words);
+                    }
+                }
+            }
+        }
+        said.into_iter().for_each(note);
+    }
+}
+
 /// ffmpeg-skill's run() for an ffmpeg command: checked, recorded, echoed, skipped under
 /// --dry-run, written beside an existing output, retried at an even size. `check`: a failure ends
 /// the run; otherwise it is returned.
 pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
+    run_told(cmd, check, true)
+}
+
+/// The same without a word on stderr.
+pub fn run_ffmpeg_unechoed(cmd: Vec<String>) -> Output {
+    run_told(cmd, true, false)
+}
+
+/// The same for a command that only measures: recorded, not echoed, and its failure returned.
+pub fn run_ffmpeg_quiet(cmd: Vec<String>) -> Output {
+    run_told(cmd, false, false)
+}
+
+/// The command that ran in place of the one recorded last, recorded under the output's own name.
+fn named_as_run(cmd: &[String], output: &str) -> String {
+    let mut shown = cmd.to_vec();
+    *shown.last_mut().unwrap() = output.to_string();
+    let line = cmdline(&shown);
+    *st().commands.last_mut().unwrap() = line.clone();
+    line
+}
+
+/// A command run, and once more at an even size where the encoder refused an odd one: what came of it,
+/// and the command that ran.
+fn run_at_an_even_size(cmd: Vec<String>, output: &str) -> (Output, Vec<String>) {
+    let proc = execute(&cmd);
+    if proc.code == 0 {
+        return (proc, cmd);
+    }
+    if let Some(retry) = odd_dimension_retry(&cmd, &proc.stderr) {
+        record_fallback(
+            "source has odd dimensions; scaling to even before encoding (yuv420p needs it)",
+            "odd_dimensions_scaled_even",
+            vec![
+                ("output", json!(output)),
+                ("scale", json!("scale=trunc(iw/2)*2:trunc(ih/2)*2")),
+            ],
+        );
+        named_as_run(&retry, output);
+        return (execute(&retry), retry);
+    }
+    if odd_frame(&proc.stderr) {
+        die(
+            "the source has odd dimensions (width or height not divisible by 2) and this tool's filter graph cannot pad them itself; make them even first, e.g. ffmpeg-skill fit --width/--height, then retry",
+        );
+    }
+    (proc, cmd)
+}
+
+fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
     refuse_url_media(&cmd);
     let cmd = guard_input_names(cmd);
     let cmd = crate::stage::stage_command(pin_aac_coder(fold_matrix(cmd)));
@@ -2165,16 +2542,20 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
     check_picture_into_audio_extension(&cmd);
     check_build_components(&cmd);
     check_existing_output(&cmd);
+    note_interlaced_sources(&cmd);
     let line = cmdline(&cmd);
     let dry = {
         let mut s = st();
         s.commands.push(line.clone());
         s.dry_run
     };
-    info(&format!(
-        "{}{line}",
-        if dry { "[dry-run] $ " } else { "$ " }
-    ));
+    if echo && !matches!(crate::args::tool().split(' ').next(), Some("make" | "edit")) {
+        if dry {
+            info(&format!("[dry-run] $ {line}"));
+        } else {
+            info(&format!("$ {}", in_short(&cmd, &line)));
+        }
+    }
     if dry {
         return Output {
             code: 0,
@@ -2186,44 +2567,49 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
     flush_pending_files(&cmd);
     let output = cmd.last().unwrap().clone();
     let _lock = Lock::take(&output);
-    let staged = Path::new(&output).is_file() && !st().written.contains(&realpath(&output));
-    let (exec_cmd, tmp) = if staged {
+    refuse_changed_output(&output, None);
+    let (exec_cmd, tmp) = if one_file(&output) {
         let tmp = reserve_sibling(&output);
         let mut c = cmd.clone();
         *c.last_mut().unwrap() = tmp.clone();
+        // the hidden name is there already, empty, and ffmpeg has to be told that it may write it
+        if !c.iter().any(|w| w == "-y") {
+            c.insert(1, "-y".into());
+        }
         (c, Some(tmp))
     } else {
         (cmd.clone(), None)
     };
-    let mut proc = execute(&exec_cmd);
-    let mut tried = exec_cmd.clone();
-    if proc.code != 0 {
-        if let Some(retry) = odd_dimension_retry(&tried, &proc.stderr) {
-            record_fallback(
-                "source has odd dimensions; scaling to even before encoding (yuv420p needs it)",
-                "odd_dimensions_scaled_even",
-                vec![
-                    ("output", json!(output)),
-                    ("scale", json!("scale=trunc(iw/2)*2:trunc(ih/2)*2")),
-                ],
-            );
-            let mut shown = retry[..retry.len() - 1].to_vec();
-            shown.push(output.clone());
-            *st().commands.last_mut().unwrap() = cmdline(&shown);
-            proc = execute(&retry);
-            tried = retry;
-        } else if proc.stderr.contains("not divisible by 2") {
-            die(
-                "the source has odd dimensions (width or height not divisible by 2) and this tool's filter graph cannot pad them itself; make them even first, e.g. fit.py --width/--height, then retry",
-            );
+    let again = tmp.is_some() && st().written.contains(&realpath(&output));
+    st().earlier_pass = again.then(|| output.clone());
+    let (mut proc, mut tried) = run_at_an_even_size(exec_cmd.clone(), &output);
+    if let Some(tmp) = &tmp {
+        proc.stderr = proc.stderr.replace(tmp.as_str(), &output);
+    }
+    if proc.code != 0
+        && let Some((reason, cpu)) = crate::gpu::way_back(&tried, &proc.stderr)
+    {
+        info(&format!("{reason}; retrying on the CPU encoder"));
+        let line = named_as_run(&cpu, &output);
+        if echo {
+            info(&format!("$ {line}"));
         }
+        (proc, tried) = run_at_an_even_size(cpu, &output);
+        crate::gpu::retried(&reason, proc.code == 0);
     }
     if proc.code != 0 && check {
+        drop_earlier_pass();
         fail(&tried, proc.code, &proc.stderr, None);
     }
+    st().earlier_pass = None;
     if let Some(tmp) = tmp {
-        if proc.code == 0 {
-            if let Err(e) = std::fs::rename(&tmp, &output) {
+        let nothing = std::fs::metadata(&tmp).is_ok_and(|m| m.len() == 0);
+        if proc.code == 0 && nothing && !Path::new(&output).exists() {
+            // ffmpeg ended well and wrote no byte: there is no file, and no empty one is left
+            let _ = std::fs::remove_file(&tmp);
+        } else if proc.code == 0 {
+            refuse_changed_output(&output, Some(&tmp));
+            if let Err(e) = crate::files::put(&tmp, &output) {
                 cleanup_partial_output(&exec_cmd);
                 die_with(
                     "output",
@@ -2231,7 +2617,7 @@ pub fn run_ffmpeg(cmd: Vec<String>, check: bool) -> Output {
                     DieOpts::default(),
                 );
             }
-            st().written.insert(realpath(&output));
+            remember(&output);
         } else {
             cleanup_partial_output(&exec_cmd);
         }
@@ -2250,15 +2636,14 @@ pub fn place_output_move(src: &str, dst: &str) {
     check_output_path(&cmd);
     check_existing_output(&cmd);
     let _lock = Lock::take(dst);
+    refuse_changed_output(dst, None);
     let copied = st().stream_copy_outputs.contains(&realpath(src));
-    // shutil.move(): a rename, or a copy and a delete across filesystems
-    let moved = std::fs::rename(src, dst).is_ok()
-        || (std::fs::copy(src, dst).is_ok() && std::fs::remove_file(src).is_ok());
-    if moved {
-        remember_output(&cmd);
-        if copied {
-            st().stream_copy_outputs.insert(realpath(dst));
-        }
+    if let Err(e) = crate::files::put(src, dst) {
+        crate::files::not_placed(dst, &e);
+    }
+    remember_output(&cmd);
+    if copied {
+        st().stream_copy_outputs.insert(realpath(dst));
     }
 }
 
@@ -2269,16 +2654,9 @@ pub fn place_output(src: &str, dst: &str) {
     check_output_path(&cmd);
     check_existing_output(&cmd);
     let _lock = Lock::take(dst);
+    refuse_changed_output(dst, None);
     let copied = st().stream_copy_outputs.contains(&realpath(src));
-    let tmp = reserve_sibling(dst);
-    // the bytes, not the mode: the sibling was made as a new file of this run
-    let placed = std::fs::File::open(src)
-        .and_then(|mut i| {
-            std::fs::File::create(&tmp).and_then(|mut o| std::io::copy(&mut i, &mut o))
-        })
-        .and_then(|_| std::fs::rename(&tmp, dst));
-    if let Err(e) = placed {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = crate::files::copy(src, dst) {
         die_with(
             "output",
             format!(
@@ -2300,15 +2678,7 @@ pub fn sibling_temp(dst: &str, tag: &str) -> String {
     let ext = ext_of(&base);
     let stem = &base[..base.len() - ext.len()];
     let pid = std::process::id();
-    let join = |name: String| {
-        if d.is_empty() {
-            name
-        } else if d.ends_with('/') {
-            format!("{d}{name}")
-        } else {
-            format!("{d}/{name}")
-        }
-    };
+    let join = |name: String| path_join(&d, &name);
     let mut path = join(format!(".{stem}.ffskill-{tag}-{pid}{ext}"));
     let mut n = 1;
     while std::fs::symlink_metadata(&path).is_ok() {
@@ -2628,30 +2998,6 @@ pub fn run_keeping_subtitles_relabel(
     true
 }
 
-/// The shared refusal for a value ffmpeg-skill reads but this port does not: names it.
-pub fn refuse_env(tool: &str) {
-    for (var, on) in [
-        ("FFMPEG_SKILL_ROOTS", false),
-        ("FFMPEG_SKILL_ENCODE", false),
-        ("FFMPEG_SKILL_MCP_PROGRESS", true),
-        ("FFMPEG_SKILL_USAGE_LOG", false),
-        ("FFMPEG_SKILL_HW", true),
-        ("_FFMPEG_SKILL_HW_EXPLICIT", true),
-        ("_FFMPEG_SKILL_OWNED", false),
-    ] {
-        if let Ok(v) = std::env::var(var) {
-            let set = if on {
-                ["1", "true", "yes", "on"].contains(&v.trim().to_lowercase().as_str())
-            } else {
-                !v.trim().is_empty()
-            };
-            if set {
-                not_ported(tool, &format!("${var}"));
-            }
-        }
-    }
-}
-
 // ---- chapters moved onto the output's clock -----------------------------------------------------
 
 /// runner.declare_time_map(how): how a tool that changes the output's length moved its chapters.
@@ -2659,21 +3005,9 @@ pub fn declare_time_map(how: &str) {
     st().time_mapped = Some(how.to_string());
 }
 
-pub fn temp_root() -> String {
-    for var in ["TMPDIR", "TEMP", "TMP"] {
-        if let Ok(v) = std::env::var(var)
-            && !v.is_empty()
-            && Path::new(&v).is_dir()
-        {
-            return v;
-        }
-    }
-    "/tmp".into()
-}
-
 /// _drawtext_tmpdir(create): the run's private directory for the side files a command reads
 /// (mkdtemp, removed when the run ends); under --dry-run only the name it would have.
-fn text_tmpdir(create: bool) -> String {
+pub fn text_tmpdir(create: bool) -> String {
     let made = {
         let s = st();
         s.text_tmpdir.clone().or(s.text_tmpdir_kept.clone())
@@ -2684,7 +3018,8 @@ fn text_tmpdir(create: bool) -> String {
         return d;
     }
     if !create {
-        return format!("{}/ffmpeg-skill-text-{}", temp_root(), std::process::id());
+        let name = format!("ffmpeg-skill-text-{}", std::process::id());
+        return path_join(&temp_root(), &name);
     }
     if let Some(dir) = crate::stage::recipe_text_dir() {
         // a planned stage's text is read by the one-pass export after this process ends
@@ -2692,29 +3027,9 @@ fn text_tmpdir(create: bool) -> String {
         st().text_tmpdir_kept = Some(dir.clone());
         return dir;
     }
-    use std::os::unix::fs::DirBuilderExt;
-    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-        ^ ((std::process::id() as u64) << 32);
-    for _ in 0..100 {
-        let name: String = (0..8)
-            .map(|_| {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                chars[((seed >> 33) % chars.len() as u64) as usize]
-            })
-            .collect();
-        let path = format!("{}/ffmpeg-skill-text-{name}", temp_root());
-        if std::fs::DirBuilder::new().mode(0o700).create(&path).is_ok() {
-            st().text_tmpdir = Some(path.clone());
-            return path;
-        }
-    }
-    not_ported("ffmpeg-skill", "a run with no private temp directory")
+    let path = make_dir_in(&temp_root(), "ffmpeg-skill-text-").unwrap_or_else(|e| no_room(&e));
+    st().text_tmpdir = Some(path.clone());
+    path
 }
 
 /// drawtext_text_opts(text): `textfile=<path>:expansion=none`, the text in a file of the run's
@@ -2723,7 +3038,7 @@ pub fn drawtext_text_opts(text: &str) -> String {
     let cleaned = crate::py::drawtext_clean(text);
     let name = format!("t_{}.txt", &crate::py::sha256_hex(cleaned.as_bytes())[..16]);
     let dry = st().dry_run;
-    let path = format!("{}/{name}", text_tmpdir(!dry));
+    let path = path_join(&text_tmpdir(!dry), &name);
     st().pending_files.push((path.clone(), cleaned));
     format!(
         "textfile={}:expansion=none",
@@ -2742,18 +3057,7 @@ pub fn flush_pending_files(cmd: &[String]) {
         if !joined.contains(&basename(&path)) || Path::new(&path).exists() {
             continue;
         }
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(0o400000) // O_NOFOLLOW
-            .open(&path)
-        {
-            let _ = f.write_all(body.as_bytes());
-        }
+        os::write_private(&path, &body).unwrap_or_else(|e| no_room(&e));
     }
 }
 
@@ -2813,10 +3117,9 @@ pub fn with_mapped_chapters(
     }
     let dry = st().dry_run;
     let n_pending = st().pending_files.len();
-    let path = format!(
-        "{}/chapters-{}-{n_pending}.ffmeta",
-        text_tmpdir(!dry),
-        std::process::id()
+    let path = path_join(
+        &text_tmpdir(!dry),
+        &format!("chapters-{}-{n_pending}.ffmeta", std::process::id()),
     );
     st().pending_files.push((path.clone(), body));
     let last = cmd.iter().rposition(|a| a == "-i").unwrap();
@@ -2830,41 +3133,47 @@ pub fn with_mapped_chapters(
 
 // ---- what stabilize and insert use --------------------------------------------------------------
 
+/// Where the machine lets nothing be put aside for the run.
+pub fn no_room(e: &std::io::Error) -> ! {
+    die_with(
+        "output",
+        format!(
+            "nothing can be put aside in {}: {}",
+            temp_root(),
+            crate::os::strerror(e)
+        ),
+        DieOpts {
+            hint: Some("free space there, or name another folder with TMPDIR".into()),
+            ..Default::default()
+        },
+    )
+}
+
+/// A folder the caller named, made with the ones above it.
+pub fn make_folder(path: &str) {
+    if let Err(e) = std::fs::create_dir_all(path) {
+        use std::io::ErrorKind::{AlreadyExists, NotADirectory};
+        if matches!(e.kind(), AlreadyExists | NotADirectory) {
+            die(format!(
+                "{path} cannot be a folder: a file has that name, or one on the way to it"
+            ));
+        }
+        let why = crate::pyjson::os_call_error(&e, path);
+        die(format!("the folder cannot be made: {why}"));
+    }
+}
+
+/// A file the run makes for itself, in its own temporary folder.
+pub fn write_own(path: &str, text: &str) {
+    crate::files::own_text(path, text);
+}
+
 /// tempfile.mkdtemp(prefix=...) under the temp root: a private directory the run removes when it
 /// ends (and the tool may remove sooner with remove_temp_dir).
 pub fn make_temp_dir(prefix: &str) -> String {
-    let path = make_dir_in(&temp_root(), prefix)
-        .unwrap_or_else(|_| not_ported("ffmpeg-skill", "a run with no private temp directory"));
+    let path = make_dir_in(&temp_root(), prefix).unwrap_or_else(|e| no_room(&e));
     st().temp_dirs.push(path.clone());
     path
-}
-
-/// tempfile.mkdtemp(prefix=..., dir=...): a new private directory, the caller's to remove.
-pub fn make_dir_in(dir: &str, prefix: &str) -> std::io::Result<String> {
-    use std::os::unix::fs::DirBuilderExt;
-    let chars: Vec<char> = "abcdefghijklmnopqrstuvwxyz0123456789_".chars().collect();
-    let mut seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0)
-        ^ ((std::process::id() as u64) << 32);
-    for _ in 0..100 {
-        let name: String = (0..8)
-            .map(|_| {
-                seed = seed
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                chars[((seed >> 33) % chars.len() as u64) as usize]
-            })
-            .collect();
-        let path = crate::py::path_join(dir, &format!("{prefix}{name}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
-            Ok(()) => return Ok(path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Err(std::io::Error::other("no free name"))
 }
 
 /// The end of a `with tempfile.TemporaryDirectory()` block: the directory and what is in it removed.
@@ -2898,9 +3207,7 @@ pub fn require_filter(name: &str, why: &str) {
         "ffmpeg",
         format!("this ffmpeg build has no {name} filter, which {why} needs"),
         DieOpts {
-            hint: Some(format!(
-                "this ffmpeg build has no {name} filter: `python3 scripts/_contract.py doctor` lists what it has and how to get a fuller build"
-            )),
+            hint: Some(filter_missing_hint(name)),
             reason: Some("filter_missing".into()),
             details: Some(json!({"name": name})),
             ..Default::default()
@@ -2925,6 +3232,11 @@ pub fn still_input_args(path: &str) -> Vec<String> {
 
 // ---- running a sibling tool (report, verify) ----------------------------------------------------
 
+/// This tool's own name.
+pub fn tool_name() -> String {
+    crate::args::tool()
+}
+
 /// child_args(): the shared flags a tool that runs its siblings forwards to them.
 pub fn child_args() -> Vec<String> {
     let s = st();
@@ -2943,7 +3255,7 @@ pub fn child_args() -> Vec<String> {
     a
 }
 
-/// child_limit(): the wall-clock ceiling of one sibling run, 4x the per-call --timeout plus 60 s.
+/// How long one tool started from here may go on: four FFmpeg runs of --timeout, and a minute.
 pub fn child_limit() -> Option<f64> {
     let t = st().timeout;
     if t == 0.0 || t.is_nan() || t > crate::state::MAX_TIMEOUT {
@@ -2952,13 +3264,12 @@ pub fn child_limit() -> Option<f64> {
     Some(t * 4.0 + 60.0)
 }
 
-/// The path of the sibling tool `name`: the ported binary beside this one.
-pub fn sibling_tool(name: &str) -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(name)))
+/// The command that starts the tool `name`: this program again, whatever name it was started by.
+pub fn sibling_tool(name: &str) -> Vec<String> {
+    let me = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.to_string())
+        .unwrap_or_else(|_| std::env::args().next().unwrap_or_default());
+    vec![me, crate::tools::BY_NAME.into(), name.into()]
 }
 
 /// run_tool([script, *args]): a sibling tool run to its end under child_limit(), its stdin its
@@ -2971,20 +3282,33 @@ pub fn run_tool(name: &str, args: &[String]) -> (i32, String, String) {
 
 /// run_tool(argv, env=...): variables added to the child's environment.
 pub fn run_tool_env(name: &str, args: &[String], env: &[(&str, String)]) -> (i32, String, String) {
-    let limit = child_limit();
-    match run_sibling_env(name, args, limit, env) {
-        Some(r) => r,
-        None => {
-            let msg = format!(
-                "{name}.py did not finish within {} s (4x the per-ffmpeg --timeout plus 60 s) and was stopped",
-                crate::py::g(limit.unwrap_or(0.0))
-            );
-            let doc = serde_json::json!({"status": "failed", "exit_code": 124,
-                "error": {"kind": "timeout", "message": msg, "code": "TIMEOUT", "retryable": false},
-                "commands": []});
-            (124, crate::compact(&doc), format!("\nerror: {msg}\n"))
-        }
-    }
+    run_tool_within(name, args, env, child_limit())
+}
+
+/// run_tool() under a ceiling of the caller's.
+pub fn run_tool_within(
+    name: &str,
+    args: &[String],
+    env: &[(&str, String)],
+    limit: Option<f64>,
+) -> (i32, String, String) {
+    let (code, stdout, stderr, stopped) = run_sibling_env(name, args, limit, env);
+    let Some(clean) = stopped else {
+        return (code, stdout, stderr);
+    };
+    let msg = format!(
+        "{name} did not finish within {} s (4x the per-ffmpeg --timeout plus 60 s) and was {}",
+        crate::py::g(limit.unwrap_or(0.0)),
+        if clean { "stopped" } else { "killed" }
+    );
+    let doc = serde_json::json!({"status": "failed", "exit_code": 124,
+        "error": {"kind": "timeout", "message": msg, "code": "TIMEOUT", "retryable": false},
+        "commands": []});
+    (
+        124,
+        crate::compact(&doc),
+        format!("{stderr}\nerror: {msg}\n"),
+    )
 }
 
 /// The sibling tool `name` run to its end, or None when it was stopped at `limit` seconds.
@@ -2993,7 +3317,8 @@ pub fn run_sibling(
     args: &[String],
     limit: Option<f64>,
 ) -> Option<(i32, String, String)> {
-    run_sibling_env(name, args, limit, &[])
+    let (code, stdout, stderr, stopped) = run_sibling_env(name, args, limit, &[]);
+    stopped.is_none().then_some((code, stdout, stderr))
 }
 
 fn run_sibling_env(
@@ -3001,20 +3326,77 @@ fn run_sibling_env(
     args: &[String],
     limit: Option<f64>,
     env: &[(&str, String)],
-) -> Option<(i32, String, String)> {
-    let mut cmd = vec![sibling_tool(name)];
+) -> (i32, String, String, Option<bool>) {
+    let mut cmd = sibling_tool(name);
     cmd.extend(args.iter().cloned());
-    let out = capture_env(&cmd, limit, false, env)?;
-    let prefix = format!("{name}: error: ");
-    let err: String = out
-        .stderr
-        .split_inclusive('\n')
-        .map(|l| match l.strip_prefix(&prefix) {
-            Some(rest) => format!("{name}.py: error: {rest}"),
-            None => l.to_string(),
-        })
-        .collect();
-    Some((out.code, out.stdout, err))
+    let (out, stopped) = capture_child(&cmd, limit, false, env, true);
+    (out.code as i32, out.stdout, out.stderr, stopped)
+}
+
+/// The files a command reads, those a list of parts to join names among them.
+fn all_read(cmd: &[String]) -> Option<Vec<(String, bool)>> {
+    let mut read = vec![];
+    for i in (0..cmd.len().saturating_sub(1)).filter(|i| cmd[*i] == "-i") {
+        let before = &cmd[i.saturating_sub(6)..i];
+        let joins = before.windows(2).any(|w| w[0] == "-f" && w[1] == "concat");
+        if !joins {
+            read.push((cmd[i + 1].clone(), false));
+            continue;
+        }
+        let list = std::fs::read_to_string(&cmd[i + 1]).ok()?;
+        for name in list.lines().filter_map(|l| l.trim().strip_prefix("file ")) {
+            let name = name.trim();
+            let quoted = name.strip_prefix('\'').and_then(|n| n.strip_suffix('\''));
+            let name = quoted.map_or(name.to_string(), |n| n.replace("'\\''", "'"));
+            read.push((crate::os::path_join(&dirname(&cmd[i + 1]), &name), true));
+        }
+    }
+    Some(read)
+}
+
+/// Whether a command copies WMA sound and nothing else, which `.wma` holds as it was.
+fn copies_wma_only(cmd: &[String]) -> bool {
+    const FILTERS: [&str; 7] = [
+        "-filter_complex",
+        "-lavfi",
+        "-filter_complex_script",
+        "-af",
+        "-filter:a",
+        "-vf",
+        "-filter:v",
+    ];
+    const WMA: [&str; 5] = ["wmav1", "wmav2", "wmapro", "wmalossless", "wmavoice"];
+    let of_sound = |w: &&[String]| codec_option(&w[0]).is_some_and(|s| s != "v");
+    let codecs: Vec<&[String]> = cmd.windows(2).filter(of_sound).collect();
+    if cmd.iter().any(|t| FILTERS.contains(&t.as_str()))
+        || codecs.is_empty()
+        || codecs.iter().any(|w| w[1] != "copy")
+    {
+        return false;
+    }
+    let Some(read) = all_read(cmd).filter(|r| !r.is_empty()) else {
+        return false;
+    };
+    let no_picture = cmd.iter().any(|t| t == "-vn");
+    let dry = st().dry_run;
+    read.iter().all(|(path, part)| {
+        if !std::path::Path::new(path).is_file() {
+            // a part of a join that a dry run did not write: its own command was let through
+            return dry && *part && ext_of(path).eq_ignore_ascii_case(".wma");
+        }
+        let (code, out, _) = crate::probe::probe_read(path);
+        let told: Value = match code {
+            0 => serde_json::from_str(&out).unwrap_or_default(),
+            _ => Value::Null,
+        };
+        let streams = told["streams"].as_array().cloned().unwrap_or_default();
+        let (sound, other): (Vec<_>, Vec<_>) =
+            streams.iter().partition(|s| s["codec_type"] == "audio");
+        let wma = |s: &&Value| WMA.contains(&s["codec_name"].as_str().unwrap_or(""));
+        !sound.is_empty()
+            && sound.iter().all(wma)
+            && (no_picture || !other.iter().any(|s| s["codec_type"] == "video"))
+    })
 }
 
 /// refuse_unwritten_output(output): an output named with an audio extension this skill reads but
@@ -3105,10 +3487,7 @@ pub fn default_selection_maps(meta: &Value, dst: &str) -> Vec<String> {
         return vec![];
     }
     let mut maps = probed_maps(meta);
-    let subs = meta["subtitle_stream_details"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let subs = crate::probe::subtitles(meta);
     let codec = subs
         .first()
         .and_then(|s| s["codec"].as_str())

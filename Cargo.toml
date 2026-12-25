@@ -1,109 +1,59 @@
 [package]
 name = "ffmpeg-skill-rs"
-version = "0.1.0"
+version = "5.0.0-dev"
 edition = "2024"
 description = "A Rust port of ffmpeg-skill's tools, checked tool by tool against the Python version"
 license = "MIT"
 publish = false
-
-[[bin]]
-name = "cut"
-path = "src/bin/cut.rs"
-
-[dependencies]
-serde_json = { version = "1", features = ["preserve_order"] }
-
-[profile.release]
-strip = true
-
-[[bin]]
-name = "probe"
-path = "src/bin/probe.rs"
 
 [lib]
 name = "ffskill"
 path = "src/lib.rs"
 
 [[bin]]
-name = "deinterlace"
-path = "src/bin/deinterlace.rs"
+name = "ffmpeg-skill"
+path = "src/main.rs"
 
-[[bin]]
-name = "denoise"
-path = "src/bin/denoise.rs"
+[dependencies]
+editing = { path = "crates/editing" }
+senses = { path = "crates/senses" }
+miniz_oxide = "0.8"
+tiny-skia = "0.12"
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"
 
-[[bin]]
-name = "proxy"
-path = "src/bin/proxy.rs"
+# musl's own memory asks the system for every large block anew, a fifth of the time listening takes
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
 
-[[bin]]
-name = "cropdetect"
-path = "src/bin/cropdetect.rs"
+[workspace]
+members = ["crates/editing", "crates/in-page", "crates/senses"]
+default-members = [".", "crates/editing", "crates/senses"]
 
-[[bin]]
-name = "scenes"
-path = "src/bin/scenes.rs"
+# the models and the letters are slow without it, and seldom compiled
+[profile.dev.package."*"]
+opt-level = 3
 
-[[bin]]
-name = "check"
-path = "src/bin/check.rs"
+[profile.dev.package.senses]
+opt-level = 3
 
-[[bin]]
-name = "reverse"
-path = "src/bin/reverse.rs"
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
 
-[[bin]]
-name = "pad"
-path = "src/bin/pad.rs"
+[profile.release]
+strip = true
 
-[[bin]]
-name = "straighten"
-path = "src/bin/straighten.rs"
+# what is released: longer to build, smaller and quicker
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
 
-[[bin]]
-name = "sphere"
-path = "src/bin/sphere.rs"
-
-[[bin]]
-name = "background"
-path = "src/bin/background.rs"
-
-[[bin]]
-name = "sequence"
-path = "src/bin/sequence.rs"
-
-[[bin]]
-name = "broll"
-path = "src/bin/broll.rs"
-
-[[bin]]
-name = "loop"
-path = "src/bin/loop.rs"
-
-[[bin]]
-name = "loudness"
-path = "src/bin/loudness.rs"
-
-[[bin]]
-name = "metadata"
-path = "src/bin/metadata.rs"
-
-[[bin]]
-name = "sync"
-path = "src/bin/sync.rs"
-
-[[bin]]
-name = "multicam"
-path = "src/bin/multicam.rs"
-
-[[bin]]
-name = "waveform"
-path = "src/bin/waveform.rs"
-
-[[bin]]
-name = "color"
-path = "src/bin/color.rs"
-
-[[bin]]
-name = "silence"
-path = "src/bin/silence.rs"
+# what a browser loads with the review page: small first
+[profile.in-page]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"

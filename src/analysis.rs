@@ -5,14 +5,17 @@
 //! PCM and its RMS envelope, a picture decoded to small grey frames, scdet's scene cuts, and the
 //! guards of a side file a tool writes itself (guard_sidecar, write_sidecar).
 
+use crate::bounds::{
+    as_file, refuse_changed_output, refuse_input_outside, refuse_output_outside, remember,
+};
 use crate::decision::truthy;
 use crate::probe::{Role, fraction, probe};
 use crate::py::{cmdline, repr};
 use crate::runner::{
-    Output, capture_plain, check_existing_output, check_output_path, fail, guard_input_names,
-    limit_for, realpath, refuse_url_media, require_tool, same_file, timed_out,
+    Lock, Output, capture_plain, check_output_path, fail, guard_input_names, limit_for, realpath,
+    refuse_existing_outputs, refuse_url_media, require_tool, same_file, sibling_temp, timed_out,
 };
-use crate::state::{die_hint, parse_py_float, record_skip, refuse, st};
+use crate::state::{DieOpts, die_hint, die_with, parse_py_float, record_skip, refuse, st};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -112,9 +115,38 @@ pub fn is_still_input(meta: &Value) -> bool {
     !truthy(&meta["dry_run"]) && (fmt == "image2" || fmt.ends_with("_pipe"))
 }
 
-/// fonts.resolve_font() off Windows: (file, its first family) fc-match resolves `name` to, and
-/// whether that family is not the one asked for; None when nothing resolved.
+/// fonts._GENERIC_FAMILIES
+const GENERIC: [&str; 9] = [
+    "sans",
+    "sansserif",
+    "serif",
+    "mono",
+    "monospace",
+    "cursive",
+    "fantasy",
+    "systemui",
+    "emoji",
+];
+
+/// A name that is no family but a kind of one: any font answers to it. An empty name is one, too.
+pub fn generic_family(name: &str) -> bool {
+    GENERIC.contains(&family_key(name).as_str())
+}
+
+/// fonts._family_key()
+pub fn family_key(name: &str) -> String {
+    name.to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        .collect()
+}
+
+/// fonts.resolve_font(): (file, its first family) that fc-match (the Fonts folder on Windows)
+/// resolves `name` to, and whether that family is not the one asked for; None when nothing resolved.
 pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
+    if crate::os::WINDOWS {
+        return crate::os::windows_font(name, &GENERIC);
+    }
     let exe = crate::runner::which("fc-match")?;
     let out = std::process::Command::new(exe)
         .args(["--format=%{file}\n%{family}\n", name])
@@ -139,24 +171,8 @@ pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
                 .collect()
         })
         .unwrap_or_default();
-    let key = |n: &str| -> String {
-        n.to_lowercase()
-            .chars()
-            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-            .collect()
-    };
+    let key = family_key;
     let wanted = key(name);
-    const GENERIC: [&str; 9] = [
-        "sans",
-        "sansserif",
-        "serif",
-        "mono",
-        "monospace",
-        "cursive",
-        "fantasy",
-        "systemui",
-        "emoji",
-    ];
     let met = wanted.is_empty()
         || GENERIC.contains(&wanted.as_str())
         || families.is_empty()
@@ -167,7 +183,7 @@ pub fn resolve_font(name: &str) -> Option<(String, Option<String>, bool)> {
     Some((path, families.first().cloned(), !met))
 }
 
-/// fonts.default_font_file(name) off Windows: the file fc-match resolves the family to.
+/// fonts.default_font_file(name): the file the family resolves to.
 pub fn default_font_file(name: &str) -> Option<String> {
     resolve_font(name).map(|r| r.0)
 }
@@ -244,8 +260,35 @@ pub fn decode_pcm_mono(path: &str, rate: i64) -> Vec<f64> {
     decode_pcm_mono_at(path, rate, None, 0.0)
 }
 
+/// decode_pcm_mono(path, rate, seconds=, start=): a file that cannot be decoded ends the run.
+pub fn decode_pcm_mono_checked(
+    path: &str,
+    rate: i64,
+    seconds: Option<f64>,
+    start: f64,
+) -> Vec<f64> {
+    decoded(path, rate, seconds, start).unwrap_or_else(|stderr| {
+        let err = stderr.trim();
+        let mut opts = DieOpts::default();
+        if let Some((reason, hint, details)) = crate::runner::classify_ffmpeg_failure(err) {
+            (opts.reason, opts.hint, opts.details) = (Some(reason), Some(hint), Some(details));
+        }
+        die_with(
+            "ffmpeg",
+            format!("could not decode audio from {path}:\n{err}"),
+            opts,
+        )
+    })
+}
+
 /// decode_pcm_mono(path, rate, seconds=, start=, check=False)
 pub fn decode_pcm_mono_at(path: &str, rate: i64, seconds: Option<f64>, start: f64) -> Vec<f64> {
+    decoded(path, rate, seconds, start).unwrap_or_default()
+}
+
+/// The samples, or what ffmpeg says when there are none.
+fn decoded(path: &str, rate: i64, seconds: Option<f64>, start: f64) -> Result<Vec<f64>, String> {
+    crate::planfile::reads(path);
     let ffmpeg = require_tool("ffmpeg");
     let origin = num(&probe_soft(path)["start_time"]).unwrap_or(0.0) + start;
     let mut cmd: Vec<String> = [
@@ -286,14 +329,12 @@ pub fn decode_pcm_mono_at(path: &str, rate: i64, seconds: Option<f64>, start: f6
     );
     let out = run_analysis(cmd, false, false);
     if out.code != 0 || out.raw.is_empty() {
-        return vec![];
+        return Err(out.stderr);
     }
-    out.raw
-        .as_chunks::<2>()
-        .0
-        .iter()
+    let samples = out.raw.as_chunks::<2>().0.iter();
+    Ok(samples
         .map(|b| i16::from_le_bytes(*b) as f64 / 32768.0)
-        .collect()
+        .collect())
 }
 
 /// rms_envelope(samples, step): RMS per block of `step` samples, the short tail block kept.
@@ -525,7 +566,7 @@ pub fn input_length(meta: &Value, path: &str) -> f64 {
             format!(
                 "the length of {path} could not be read: neither its container nor its streams state one, and this operation is computed from the input's length"
             ),
-            "remux the file so its container states a length (export.py INPUT --preset copy -o remuxed.mkv), then run this on the remux",
+            "remux the file so its container states a length (ffmpeg-skill export INPUT --preset copy -o remuxed.mkv), then run this on the remux",
         );
     }
     length.unwrap_or(0.0)
@@ -566,6 +607,10 @@ pub fn guard_sidecar(path: &str, inputs: &[&str], siblings: &[&str]) {
         }
     }
     check_output_path(&[path.to_string()]);
+    if path != "/dev/null" {
+        // "-" and "pipe:1" are files of that name here, not ffmpeg's stdout
+        refuse_output_outside(&as_file(path));
+    }
     let real = realpath(path);
     for inp in inputs.iter().filter(|i| !i.is_empty()) {
         if same_file(inp, path) {
@@ -582,19 +627,37 @@ pub fn guard_sidecar(path: &str, inputs: &[&str], siblings: &[&str]) {
             );
         }
     }
-    check_existing_output(&[path.to_string()]);
+    refuse_existing_outputs(&[path.to_string()]);
 }
 
-/// runner.write_sidecar(): the text written, the file counted as this run's own.
+/// runner.write_sidecar(): the text written under the path's output lock, the file counted as this
+/// run's own: an existing one in place, a new one linked into place, so one that appeared since the
+/// output check is not written over.
 pub fn write_sidecar(path: &str, text: &str) {
-    if let Err(e) = std::fs::write(path, text) {
-        crate::state::die_with(
-            "output",
-            format!("could not write {path}: {e}"),
-            Default::default(),
-        );
+    {
+        let _lock = Lock::take(path);
+        refuse_changed_output(path, None);
+        let tmp = sibling_temp(path, "side");
+        let there = Path::new(path).exists();
+        let wrote = crate::files::own(&tmp, crate::os::text_mode(text)).and_then(|_| {
+            if there {
+                return crate::files::renew(&tmp, path);
+            }
+            crate::files::put_new(&tmp, path).or_else(|_| {
+                refuse_changed_output(path, Some(&tmp));
+                crate::files::put(&tmp, path)
+            })
+        });
+        let _ = std::fs::remove_file(&tmp);
+        if let Err(e) = wrote {
+            crate::state::die_with(
+                "output",
+                format!("could not write {path}: {e}"),
+                Default::default(),
+            );
+        }
     }
-    st().written.insert(realpath(path));
+    remember(path);
 }
 
 /// emit.refuse_still(meta, path, why): a still picture where a clip with a length is needed.
@@ -605,7 +668,7 @@ pub fn refuse_still(meta: &Value, path: &str, why: &str) {
     }
     die_hint(
         format!("{path} is a still picture (one image, no length of its own): {why}"),
-        "make a clip of the still first (insert.py STILL --duration SECONDS), then run this on that clip",
+        "make a clip of the still first (ffmpeg-skill insert STILL --duration SECONDS), then run this on that clip",
     );
 }
 
@@ -639,18 +702,21 @@ pub fn normalize_text(text: &str) -> String {
 /// runner.read_text_or_die(path, flag): a caller's UTF-8 text file, or a `kind: input` refusal
 /// naming the flag.
 pub fn read_text_or_die(path: &str, flag: &str) -> String {
+    refuse_input_outside(path);
     let p = Path::new(path);
     if p.is_dir() {
         crate::state::die(format!("{flag}: {path} is a directory, not a text file"));
     }
     let bytes = match std::fs::read(p) {
-        Ok(b) => b,
+        Ok(b) => {
+            crate::planfile::reads(path);
+            b
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             crate::state::die(format!("{flag}: {path} does not exist"))
         }
         Err(e) => {
-            let msg = e.to_string();
-            let strerror = msg.split(" (os error").next().unwrap_or(&msg).to_string();
+            let strerror = crate::os::strerror(&e);
             crate::state::die(format!("{flag}: cannot read {path}: {strerror}"))
         }
     };
@@ -703,16 +769,27 @@ pub fn loudnorm_json(stderr: &str) -> Option<Value> {
     None
 }
 
+/// The integrated loudness and the true peak of a file's first audio track, -inf for silence; None
+/// where FFmpeg measured nothing.
+pub fn measure_loudness(path: &str) -> Option<(f64, f64)> {
+    let mut cmd = vec![require_tool("ffmpeg")];
+    cmd.extend(["-hide_banner", "-nostdin", "-i"].map(String::from));
+    cmd.push(path.to_string());
+    cmd.extend(["-map", "0:a:0", "-vn", "-af"].map(String::from));
+    cmd.push("loudnorm=I=-14:TP=-1:LRA=11:print_format=json".into());
+    cmd.extend(["-f", "null", "-"].map(String::from));
+    let found = loudnorm_json(&run_analysis(cmd, false, true).stderr)?;
+    let number = |k: &str| match &found[k] {
+        Value::String(s) => crate::state::parse_py_float(s),
+        v => v.as_f64(),
+    };
+    Some((number("input_i")?, number("input_tp")?))
+}
+
 /// loudness.py's measuring pass: the first audio track through loudnorm at I/TP/LRA (written as
 /// Python's str() of a float), listed in `commands` with `record`; the run and the summary it
 /// printed, if any.
-pub fn loudnorm_pass(
-    path: &str,
-    i: f64,
-    tp: f64,
-    lra: f64,
-    record: bool,
-) -> (Output, Option<Value>) {
+pub fn loudnorm_pass(path: &str, i: f64, tp: f64, lra: f64) -> (Output, Option<Value>) {
     use crate::py::py_float;
     let cmd = vec![
         require_tool("ffmpeg"),
@@ -735,7 +812,7 @@ pub fn loudnorm_pass(
         "null".into(),
         "-".into(),
     ];
-    let out = run_analysis(cmd, false, record);
+    let out = run_analysis(cmd, false, true);
     let found = loudnorm_json(&out.stderr);
     (out, found)
 }
