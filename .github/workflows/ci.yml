@@ -121,7 +121,7 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/changed.py --program target/release/ffmpeg-skill
         if: ${{ !cancelled() }}
-      - run: python tests/edit.py --program target/release/ffmpeg-skill --part ordinary,whole,moment,guessed,local --jobs 3
+      - run: python tests/edit.py --program target/release/ffmpeg-skill --part ordinary,whole,moment,clock,twice,guessed,local --jobs 3
         if: ${{ !cancelled() }}
       - run: python tests/mcp.py --program target/release/ffmpeg-skill
         if: ${{ !cancelled() }}

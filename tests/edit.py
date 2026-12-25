@@ -381,13 +381,26 @@ class Run:
             # where the sound begins a little before the picture, the whole file is that much longer: its first picture
             # stands, or its last where FFmpeg (9.1) counts from the picture
             late = len(got) - len(want) == 1 and starts == [(0, 20)]
-            off = min(max([abs(a - b) for a, b in zip(got[at:], want)] or [999]) for at in {0, int(late)})
+            # one picture early or late is 0.4 of a level in every picture of a stretch; what an encoder makes of a
+            # slow change goes up in one and down in the next
+            def shift(at):
+                far, n = 0, at
+                for a, b in starts:
+                    long = round((b - a) * 25)
+                    apart = [x - y for x, y in zip(got[n:n + long], want[n - at:n - at + long])]
+                    far = max(far, abs(sum(apart) / len(apart)) if apart else 999, 0 if max(map(abs, apart or [999])) < 4 else 999)
+                    n += long
+                return round(far, 2)
+            off = min(shift(at) for at in {0, int(late)})
+            # a copy into Matroska or MPEG-TS begins its picture 21 ms after its sound, half a picture that has to go to
+            # one side; everywhere else it is to the picture
+            far = 0.5 if name in ("mkv", "ts") or "m.ts" in words else 0.3
             tone = subprocess.run(["ffmpeg", "-v", "info", "-i", str(out), "-af", "silencedetect=n=-40dB:d=0.2", "-f", "null", "-"],
                                   capture_output=True, text=True).stderr
             first = re.search(r"silence_end: ([\d.]+)", tone)
             at = 13 - starts[0][0]  # where the tone has to begin in what was made
             heard = first is not None and abs(float(first[1]) - at) < 0.05
-            return f"{name} {words}", len(got) - late == len(want) and off <= 1.6 and heard, f"{len(got)} frames for {len(want)}, off by {off}, tone at {first and first[1]} for {at}"
+            return f"{name} {words}", len(got) - late == len(want) and off < far and heard, f"{len(got)} frames for {len(want)}, off by {off:.2f}, tone at {first and first[1]} for {at}"
         jobs = [(n, w, s) for n in ("mp4", "mkv", "ts", "mpg") for w, s in (
             ("IN --from 12 --to 14", [(12, 14)]), ("IN --only 12-14,16-17", [(12, 14), (16, 17)]), ("IN@12-14 m.ts@16-17", [(12, 14), (16, 17)]),
             ("IN --size 160x90", [(0, 20)]))]
