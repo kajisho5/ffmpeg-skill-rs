@@ -6,6 +6,7 @@
 //! alone: a mistake in one is not carried into the next.
 
 use crate::mel::{COLUMNS, HOP, log_mel};
+use crate::open::{LATER, laid_open};
 use crate::voice;
 use editing::breaks;
 pub use editing::facts::Word;
@@ -88,6 +89,9 @@ struct Leaning {
 pub struct Listener {
     encoder: Model,
     decoder: Model,
+    /// Where the decoder is laid open: which of the values it remembers never change from word to word, and
+    /// the input each is handed over at, in the shape it is used in.
+    shaped: Vec<(usize, NodeId)>,
     bands: usize,
     layers: usize,
     heads: usize,
@@ -309,6 +313,21 @@ fn skipped(speaking: &[bool], words: &[Word], from: f64, to: f64) -> Vec<(f64, f
         .collect()
 }
 
+/// The names of what the decoder remembers: four for each layer, its own half first.
+fn memories(of: &str, layers: usize) -> Vec<String> {
+    let of_a_layer = |l: usize| {
+        ["decoder", "encoder"]
+            .into_iter()
+            .flat_map(move |side| ["key", "value"].map(|kv| format!("{of}.{l}.{side}.{kv}")))
+    };
+    (0..layers).flat_map(of_a_layer).collect()
+}
+
+/// Whether the value at `i` of [`memories`] grows with every word; the encoder's half never changes.
+fn own_half(i: usize) -> bool {
+    i % 4 < 2
+}
+
 impl Listener {
     /// The model in `folder` ([`FILES`]); what is wrong with it, otherwise.
     pub fn open(folder: &Path) -> Result<Listener, String> {
@@ -366,11 +385,37 @@ impl Listener {
                 "this model does not say which heads follow the sound (alignment_heads)".into(),
             );
         }
+        let raw = std::fs::read(folder.join(FILES[1])).map_err(|e| format!("{}: {e}", FILES[1]))?;
+        let layers = number(&config["decoder_layers"], "decoder_layers")?;
+        let (decoder, shaped) = match laid_open(&raw) {
+            Some(o) => {
+                drop(raw);
+                let decoder = Model::load(o.model).map_err(|e| format!("{}: {e}", FILES[1]))?;
+                let names = memories("past_key_values", layers);
+                let place = |(from, to): &(String, String)| {
+                    Some((
+                        names.iter().position(|n| n == from)?,
+                        decoder.find_node(to)?,
+                    ))
+                };
+                let shaped: Option<Vec<_>> = o.shaped.iter().map(place).collect();
+                let shaped = shaped.filter(|s| s.len() == 2 * layers);
+                (
+                    decoder,
+                    shaped.ok_or_else(|| format!("{}: it is built another way", FILES[1]))?,
+                )
+            }
+            None => (
+                Model::load(raw).map_err(|e| format!("{}: {e}", FILES[1]))?,
+                vec![],
+            ),
+        };
         Ok(Listener {
             encoder: model(FILES[0])?,
-            decoder: model(FILES[1])?,
+            decoder,
+            shaped,
             bands: config["num_mel_bins"].as_u64().unwrap_or(80) as usize,
-            layers: number(&config["decoder_layers"], "decoder_layers")?,
+            layers,
             heads,
             head_width: number(&config["d_model"], "d_model")? / heads,
             align,
@@ -418,13 +463,7 @@ impl Listener {
     }
 
     fn names(&self, of: &str) -> Vec<String> {
-        (0..self.layers)
-            .flat_map(|l| {
-                ["decoder", "encoder"].into_iter().flat_map(move |side| {
-                    ["key", "value"].map(|kv| format!("{of}.{l}.{side}.{kv}"))
-                })
-            })
-            .collect()
+        memories(of, self.layers)
     }
 
     /// One turn of the decoder: the wanted outputs after `ids`, given what it remembers.
@@ -460,6 +499,30 @@ impl Listener {
                 },
             ));
         }
+        self.decoder
+            .run(inputs, wanted, Some(on.clone()))
+            .map_err(|e| format!("decoder: {e}"))
+    }
+
+    /// The turn after the first of a decoder that is laid open: `fixed` is the encoder's half of what it
+    /// remembers, which is handed over as it is used.
+    fn later_turn(
+        &self,
+        ids: &[i32],
+        memory: &[Value],
+        fixed: &[(NodeId, Value)],
+        wanted: &[NodeId],
+        on: &RunOptions,
+    ) -> Result<Vec<Value>, String> {
+        let id = |n: &str| self.decoder.node_id(n).map_err(|e| format!("{n}: {e}"));
+        let ids = NdTensor::from_data([1, ids.len()], ids.to_vec());
+        let mut inputs: Vec<(NodeId, ValueOrView)> = vec![(id("input_ids")?, ids.into())];
+        for (i, name) in self.names("past_key_values").iter().enumerate() {
+            if own_half(i) {
+                inputs.push((id(name)?, (&memory[i]).into()));
+            }
+        }
+        inputs.extend(fixed.iter().map(|(id, v)| (*id, v.into())));
         self.decoder
             .run(inputs, wanted, Some(on.clone()))
             .map_err(|e| format!("decoder: {e}"))
@@ -508,13 +571,21 @@ impl Listener {
         let mut layers: Vec<usize> = self.align.iter().map(|a| a.0).collect();
         layers.sort_unstable();
         layers.dedup();
-        let mut wanted = vec![id("logits")?];
-        for l in &layers {
-            wanted.push(id(&format!("cross_attentions.{l}"))?);
+        let open = !self.shaped.is_empty();
+        let mut names = vec!["logits".to_string()];
+        names.extend(layers.iter().map(|l| format!("cross_attentions.{l}")));
+        let seen_first = names.len();
+        names.extend(self.names("present"));
+        let wanted = names.iter().map(|n| id(n)).collect::<Result<Vec<_>, _>>()?;
+        let mut later = vec![];
+        if open {
+            for (i, n) in names.iter().enumerate() {
+                if i < seen_first || own_half(i - seen_first) {
+                    later.push(id(&format!("{LATER}{n}"))?);
+                }
+            }
         }
-        for n in self.names("present") {
-            wanted.push(id(&n)?);
-        }
+        let mut fixed: Vec<(NodeId, Value)> = vec![];
         // one row for each token, saying where in the sound the next one comes from
         let mut follow: Vec<Vec<f32>> = vec![vec![]; self.align.len()];
         let mut memory: Vec<Value> = vec![];
@@ -529,9 +600,11 @@ impl Listener {
         say.extend([self.start, language, self.transcribe, self.no_times]);
         loop {
             let first = memory.is_empty();
-            let mut out = self
-                .turn(&say, sound, (!first).then_some(&memory[..]), &wanted, on)?
-                .into_iter();
+            let mut out = match open && !first {
+                true => self.later_turn(&say, &memory, &fixed, &later, on)?,
+                false => self.turn(&say, sound, (!first).then_some(&memory[..]), &wanted, on)?,
+            }
+            .into_iter();
             let at = if first { begins } else { 0 };
             let (opening, mut row) = end_rows(out.next().ok_or("no logits")?, at)?;
             if first {
@@ -548,12 +621,21 @@ impl Listener {
                 let at = t.shape()[2] - 1;
                 kept.extend((0..columns).map(|c| t[[0, *head, at, c]]));
             }
-            for (i, v) in out.enumerate() {
-                if first {
-                    memory.push(v);
-                } else if i % 4 < 2 {
-                    // the encoder's half is worked out once and comes back empty afterwards
-                    memory[i] = v;
+            if first {
+                memory = out.collect();
+                for (i, at) in &self.shaped {
+                    let none = NdTensor::<f32, 1>::from_data([0], vec![]).into();
+                    let v = std::mem::replace(&mut memory[*i], none);
+                    let v: NdTensor<f32, 4> = v.try_into().map_err(|e| format!("memory: {e}"))?;
+                    let [_, heads, columns, wide] = v.shape();
+                    let v = NdTensor::from_data([heads, columns, wide], v.into_data());
+                    fixed.push((*at, v.into()));
+                }
+            } else {
+                // the encoder's half is worked out once; where the model is not laid open it comes back empty
+                let own = (0..memory.len()).filter(|i| own_half(*i));
+                for (i, v) in own.zip(out.enumerate().filter(|(i, _)| open || own_half(*i))) {
+                    memory[i] = v.1;
                 }
             }
             for i in &self.never {

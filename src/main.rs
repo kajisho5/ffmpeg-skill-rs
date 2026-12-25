@@ -14,6 +14,11 @@ mod setup;
 use ffskill::tools::{BY_NAME, TOOLS, find};
 use std::process::{Command, exit};
 
+/// Listening lets go of large blocks and asks for them again thousands of times: here they are kept.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn overview() -> String {
     let mut out = String::from(
         "ffmpeg-skill edit in.mp4 -o out.mp4 --from 0:10 --to 0:40 --frame 9:16 --lufs -14\n    \

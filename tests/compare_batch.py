@@ -487,9 +487,9 @@ CASES = sum(GROUPS.values(), [])
 
 _TMP = r"[A-Za-z0-9_]{8}"
 _MASKS = [(re.compile(p), r) for p, r in (
-    (rf"/(\d+)-{_TMP}(?=/|\b)", r"/\1-<tmp>"),
+    (rf"([/\\])(\d+)-{_TMP}(?=[/\\]|\b)", r"\1\2-<tmp>"),
     (rf"_work_\d+_{_TMP}", "_work_<tmp>"),
-    (rf"\.ffskill-{_TMP}(?=/)", ".ffskill-<tmp>"),
+    (rf"\.ffskill-{_TMP}(?=[/\\])", ".ffskill-<tmp>"),
     (r"ffskill-(\w+-)?\d+(-\d+)?", r"ffskill-\1<pid>"),
     (r"\.normalize-\d+\.", ".normalize-<pid>."),
     (rf"(ffmpeg-skill-(?:text|measure|sequence)-)[A-Za-z0-9_]+(?=/|\b)", r"\1<tmp>"),
@@ -521,7 +521,7 @@ def _mask(value, d: Path):
     if isinstance(value, list):
         return [_mask(v, d) for v in value]
     if isinstance(value, str):
-        value = value.replace(str(d), "<d>")
+        value = value.replace(str(d), "<d>").replace(str(d).replace("\\", "\\\\"), "<d>")
         for pattern, to in _MASKS:
             value = pattern.sub(to, value)
         value = now(value)

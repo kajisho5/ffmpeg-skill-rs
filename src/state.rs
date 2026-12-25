@@ -685,7 +685,7 @@ fn drop_stub_readings(text: &str) -> String {
                         || n.strip_prefix("0.")
                             .is_some_and(|z| !z.is_empty() && z.chars().all(|c| c == '0'))
                 })
-                || b.split('/').all(|x| x == "None")
+                || b.split('/').all(|x| matches!(x, "None" | "unknown"))
         };
         reading(body) || reading(p)
     };

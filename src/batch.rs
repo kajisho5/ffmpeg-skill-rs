@@ -291,7 +291,12 @@ fn matches(name: &[char], pat: &[Piece]) -> bool {
             };
             let hit = match one {
                 Piece::Char(x) => *x == c,
-                Piece::Set(negate, r) => r.iter().any(|(a, b)| *a <= c && c <= *b) != *negate,
+                Piece::Set(negate, r) => {
+                    let within = |c: char| r.iter().any(|(a, b)| *a <= c && c <= *b);
+                    // names on Windows are the same in either case
+                    let other = || c.to_lowercase().chain(c.to_uppercase()).any(within);
+                    (within(c) || cfg!(windows) && other()) != *negate
+                }
                 _ => true,
             };
             hit && matches(&name[1..], &pat[1..])
@@ -654,7 +659,7 @@ mod tests {
     #[test]
     fn names_match_in_either_case() {
         assert!(hit("*.mp4", "GOPR.MP4"));
-        assert!(hit("[ab]?.mp4", "a1.mp4") && !hit("[ab]?.mp4", "A1.mp4"));
+        assert!(hit("[ab]?.mp4", "a1.mp4") && hit("[ab]?.mp4", "A1.mp4") == cfg!(windows));
         assert!(hit("[!]x", "[!]X") && hit("[]a].mp4", "].mp4"));
         assert!(!hit("[z-a].mp4", "b.mp4") && hit("[!a].mp4", "b.mp4"));
     }

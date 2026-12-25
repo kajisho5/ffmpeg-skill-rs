@@ -4685,7 +4685,7 @@ def run_analysis_case(base, argv, d: Path, fx: Path, mask=None):
         if p.suffix in (".html", ".md"):
             # a report names the folder it was made in (the --after's absolute path)
             data = data.replace(str(d).encode("utf-8"), b"<dir>").replace(d.name.encode("utf-8"), b"<case>")
-            data = "\n".join(now(ln) for ln in data.decode("utf-8").split("\n")).encode("utf-8")
+            data = "\n".join(now(changes.ordinary(ln)) for ln in data.decode("utf-8").split("\n")).encode("utf-8")
             if mask:
                 data = mask(data.decode("utf-8")).encode("utf-8")
         elif p.suffix == ".json" and p.name not in before:

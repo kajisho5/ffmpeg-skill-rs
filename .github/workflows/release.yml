@@ -58,6 +58,8 @@ jobs:
       - uses: ./.github/actions/ffmpeg
       - if: matrix.system == 'darwin-x64'
         run: pgrep -q oahd || softwareupdate --install-rosetta --agree-to-license
+      - if: startsWith(matrix.system, 'linux')
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools # mimalloc is written in C
       - run: rustup target add ${{ matrix.target }} wasm32-unknown-unknown # the second one is the review page's planner
       - run: cargo build --locked --profile dist --target ${{ matrix.target }}
         env:
