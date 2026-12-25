@@ -48,6 +48,7 @@ jobs:
       - run: python3 tests/mcp.py --program target/release/ffmpeg-skill
       - run: python3 tests/prove.py --program target/release/ffmpeg-skill --jobs 4
       - run: python3 tests/issues.py --program target/release/ffmpeg-skill
+      - run: python3 tests/odd.py --program target/release/ffmpeg-skill --count 1500 --jobs 4
       - run: python3 npm/build.py --try target/release/ffmpeg-skill
       # drawn text in 24 scripts, mixed scripts and emoji: the font, the line breaks, the pictures
       - run: |

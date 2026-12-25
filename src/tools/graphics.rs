@@ -895,6 +895,13 @@ fn run(a: &Parsed, opts: &[Opt], force_ass: bool) {
         if drawn.mode == Some("none") {
             let words = letters.iter().filter(|c| char_script(**c) != "emoji");
             if words.collect::<String>().chars().all(ws) {
+                if asked_emoji == "none" {
+                    die_with(
+                        "input",
+                        "the template's text is nothing but emoji, and --emoji none leaves those out: nothing would be drawn",
+                        DieOpts::default(),
+                    );
+                }
                 die_with(
                     "input",
                     format!(

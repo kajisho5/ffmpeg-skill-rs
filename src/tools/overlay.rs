@@ -832,7 +832,15 @@ pub fn main() {
         refuse_unshaped(t);
         *t = with_emoji_left(t, &a.str("emoji").unwrap());
     }
-    text = text.filter(|t| !t.is_empty());
+    let written = text.is_some();
+    text = text.filter(|t| !t.trim().is_empty());
+    if written && text.is_none() && image.is_none() && video.is_none() {
+        die_with(
+            "input",
+            "--text is nothing but emoji, and those are left out here: nothing would be drawn",
+            DieOpts::default(),
+        );
+    }
     if text.is_some()
         && let Some(ff) = &font_file
     {

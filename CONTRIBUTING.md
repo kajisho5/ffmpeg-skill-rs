@@ -31,6 +31,7 @@ target/debug/ffmpeg-skill doctor
 cargo test --workspace
 cargo clippy --all-targets -- -D warnings
 python3 tests/edit.py --program target/debug/ffmpeg-skill   # everyday requests, awkward clips, guessed calls
+python3 tests/odd.py --program target/debug/ffmpeg-skill    # odd options by the thousand: none may end in a defect
 python3 tests/readme.py --check                             # the READMEs say what the program says
 python3 tests/compare.py --py ../ffmpeg-skill-4 --tool cut  # the 41 tools against 4.x, file by file
 ```

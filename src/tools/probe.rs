@@ -259,7 +259,7 @@ pub fn main() {
     }
     if let Some(field) = a.str("field") {
         print_field(&results, &field);
-    } else if a.flag("compact") {
+    } else if a.flag("compact") && !st().json {
         results.iter().for_each(|r| println!("{}", compact_line(r)));
     } else {
         println!("{}", pretty(&completed(results)));
