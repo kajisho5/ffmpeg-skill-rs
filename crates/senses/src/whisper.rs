@@ -292,6 +292,35 @@ fn windows(chances: &[f32], seconds: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// The windows that tell the language: the first, and when that leaves a doubt some from all over the track.
+fn spread(windows: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let n = windows.len();
+    let mut out: Vec<usize> = vec![];
+    for i in [0, n / 2, n.saturating_sub(1), n / 4, 3 * n / 4] {
+        if i < n && !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    out.into_iter().map(|i| windows[i]).collect()
+}
+
+/// The language several windows speak for together: `told`, the chance of each language in each. Whisper
+/// takes English with an accent for the language of the accent, and unclear English for Welsh: 5 of 32
+/// meetings held in English. But it keeps English in mind, at 13 to 40 % in every window, where somebody
+/// who does speak Dutch or Welsh leaves it under 2 %. So another language has to be ten times as likely: over all
+/// windows it was at most 3 times in that English, and 37 times or more in 36 talks in 12 other languages.
+fn spoken(told: &[Vec<f32>], english: Option<usize>) -> Option<usize> {
+    const CLEARLY: f32 = 10.0;
+    let n = told.first()?.len();
+    // a window that is certain of a wrong one does not outvote all the others by itself
+    let of = |l: usize| told.iter().map(|t| t[l].max(1e-3).ln()).sum::<f32>() / told.len() as f32;
+    let all: Vec<f32> = (0..n).map(of).collect();
+    let first = best(&all);
+    english
+        .filter(|e| all[first] - all[*e] < CLEARLY.ln())
+        .or(Some(first))
+}
+
 /// Seconds of voice without a word that are worth a second question; an "um" is shorter.
 const SKIPPED: f64 = 0.7;
 
@@ -593,6 +622,23 @@ impl Listener {
         Ok((0..of.len()).map(|i| chance(&of, i)).collect())
     }
 
+    fn english(&self) -> Option<usize> {
+        self.languages.iter().position(|(l, _)| l == "en")
+    }
+
+    fn tongue(&self, told: &[Vec<f32>]) -> Option<usize> {
+        spoken(told, self.english())
+    }
+
+    /// Whether the first window leaves no doubt.
+    fn plain(&self, told: &[Vec<f32>]) -> bool {
+        let [only] = told else {
+            return false;
+        };
+        let english = self.english().map_or(0.0, |e| only[e]);
+        english > 0.6 || only[best(only)] > 0.95 && english < 0.01
+    }
+
     /// What is said in one window. `voiced`: whether each of its 20 ms columns holds a voice.
     fn decode(
         &self,
@@ -845,7 +891,7 @@ impl Listener {
     ) -> Result<Heard, String> {
         let (pcm, chances) = (track.pcm, track.chances);
         let mut parts = track.windows();
-        let first = parts.first().copied();
+        let all_parts = parts.clone();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         // the last digits of a sum depend on how many cores work on it: a window gets as many when only
         // a part of the track is listened to, and what is heard in it is the same to the thousandth
@@ -858,23 +904,30 @@ impl Listener {
         let speaking = voice::sure(chances);
         let sample = |s: f64| ((s * RATE) as usize).min(pcm.len());
         let part = |from: f64, to: f64| &pcm[sample(from)..sample(to)];
-        // the first window of the track tells the language, whichever are listened to
-        let mut opening = None;
-        let (language, code) = match (language, first) {
-            (Some(l), _) => {
+        // the windows heard to find the language out, by where they begin
+        let mut encoded: Vec<(f64, Value)> = vec![];
+        let (language, code) = match language {
+            Some(l) => {
                 let known = self.languages.iter().find(|(k, _)| k == l).cloned();
                 known.ok_or_else(|| format!("this model does not know the language {l:?}"))?
             }
-            (None, Some((from, to))) => {
-                let mel = log_mel(part(from, to), self.bands);
-                let sound = self.encode(mel, to - from, &RunOptions::default())?;
-                let c = self.language_chances(&sound)?;
-                opening = (parts.first() == Some(&(from, to))).then_some(sound);
-                self.languages[best(&c)].clone()
+            None => {
+                // the same windows of the track tell it, whichever are listened to
+                let mut told: Vec<Vec<f32>> = vec![];
+                for (from, to) in spread(&all_parts) {
+                    let mel = log_mel(part(from, to), self.bands);
+                    let sound = self.encode(mel, to - from, &RunOptions::default())?;
+                    told.push(self.language_chances(&sound)?);
+                    encoded.push((from, sound));
+                    if self.plain(&told) {
+                        break;
+                    }
+                }
+                let l = self.tongue(&told);
+                l.map_or_else(Default::default, |l| self.languages[l].clone())
             }
-            (None, None) => Default::default(),
         };
-        let opening = Mutex::new(opening);
+        let encoded = Mutex::new(encoded);
         let manner = how(&language);
         let wanted: Vec<String> = manner.rather.iter().map(|w| plain(w)).collect();
         let leaning = self.leaning(&manner);
@@ -908,11 +961,10 @@ impl Listener {
         };
         let window = |i: usize, on: &RunOptions| -> Result<(Vec<Word>, Vec<Turns>), String> {
             let (from, to) = parts[i];
-            let known = opening
-                .lock()
-                .ok()
-                .filter(|_| i == 0)
-                .and_then(|mut o| o.take());
+            let known = encoded.lock().ok().and_then(|mut e| {
+                let at = e.iter().position(|k| k.0 == from)?;
+                Some(e.swap_remove(at).1)
+            });
             let (mut words, turns) = hear(from, to, known, on)?;
             let mut turns = vec![turns];
             // the model sometimes passes over a sentence or two: what it said nothing about, although
@@ -1093,6 +1145,34 @@ fn place(m: &[f32], rows: usize, voiced: &[bool]) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_with_an_accent_is_english() {
+        // English, Welsh, Dutch, as whisper small tells them
+        let told = |rows: &[[f32; 3]]| rows.iter().map(|r| r.to_vec()).collect::<Vec<_>>();
+        let en = Some(0);
+        let unclear = [[0.20, 0.80, 0.0], [0.26, 0.73, 0.0], [0.40, 0.59, 0.0]];
+        assert_eq!(spoken(&told(&unclear), en), Some(0));
+        let accent = [[0.32, 0.0, 0.66], [0.28, 0.0, 0.71], [0.12, 0.0, 0.87]];
+        assert_eq!(spoken(&told(&accent), en), Some(0));
+        // one window that is certain of the wrong one
+        let once = [[0.02, 0.97, 0.0], [0.70, 0.28, 0.0], [0.95, 0.03, 0.0]];
+        assert_eq!(spoken(&told(&once), en), Some(0));
+        // who does speak Welsh, once hard to understand
+        let welsh = [[0.02, 0.93, 0.0], [0.001, 0.99, 0.0], [0.34, 0.43, 0.0]];
+        assert_eq!(spoken(&told(&welsh), en), Some(1));
+        assert_eq!(spoken(&told(&[[0.005, 0.0, 0.98]]), en), Some(2));
+        assert_eq!(spoken(&[], en), None);
+    }
+
+    #[test]
+    fn the_language_is_asked_for_all_over_the_track() {
+        let w: Vec<(f64, f64)> = (0..12).map(|i| (i as f64, i as f64 + 1.0)).collect();
+        let from: Vec<f64> = spread(&w).iter().map(|w| w.0).collect();
+        assert_eq!(from, [0.0, 6.0, 11.0, 3.0, 9.0]);
+        assert_eq!(spread(&w[..2]).len(), 2);
+        assert!(spread(&[]).is_empty());
+    }
 
     #[test]
     fn a_repeating_end_is_found_and_kept_once() {

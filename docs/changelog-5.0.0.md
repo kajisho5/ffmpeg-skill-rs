@@ -47,6 +47,10 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 - A caption without a place to break (Chinese between Japanese lines, Korean without spaces, a long address) goes on in the
   next line; a long word drawn smaller keeps its first and last letters.
 - `edit --frame 9:16` gives 1080x1920 from 720p on, and an upright video stays upright with `--for x`, `linkedin` and `youtube`.
+- An "um" that is cut leaves the words beside it whole: where it ends is read from the sound, and nothing that belongs to a
+  heard word is taken. In 15 minutes of English meetings with 339 ums, words lost to the cuts went from 92 to 14 and words
+  with a shaved edge from 170 to 46, with as many ums gone (73 %, 75 % before).
+- English with an accent is taken for English: whisper had 5 of 32 meetings for Welsh or Dutch and wrote nonsense.
 - A second sound track that is left out is named by every command (#935, #939).
 - A mono cutaway in a 5.1 video is heard where it is placed (#947).
 - `render --init` and `--write-project` write nothing in a dry run (#942); six more from #940.

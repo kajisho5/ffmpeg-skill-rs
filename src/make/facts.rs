@@ -12,6 +12,7 @@ use ffskill::heard;
 use ffskill::see;
 use ffskill::state::{die_hint, joined, warn};
 use senses::faces::Finder;
+use senses::murmur;
 use senses::voice;
 use senses::whisper::Track;
 use serde_json::{Value, json};
@@ -87,7 +88,7 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
             .first()
             .zip(ask.within.last())
             .map(|(a, b)| (a.0, b.1));
-        let on = json!({"model": model.as_ref().map(|m| m.1.to_string_lossy()), "language": ask.language, "within": within, "ums": true});
+        let on = json!({"model": model.as_ref().map(|m| m.1.to_string_lossy()), "language": ask.language, "within": within, "ums": 2});
         let waiting = || {
             super::going_on("another run is listening to this file: waiting for what it hears ...")
         };
@@ -96,11 +97,11 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
             let pcm = sound::for_the_ear(src, hull);
             let chances = voice::chances(&pcm);
             let mut all = vec![];
+            let zero = hull.map_or(0.0, |h| h.0);
+            let parts = ask.within.iter().map(|w| (w.0 - zero, w.1 - zero));
+            let parts: Vec<_> = parts.filter(|_| ask.within.len() > 1).collect();
             if let Some(m) = &model {
                 let lang = ask.language.as_deref();
-                let zero = hull.map_or(0.0, |h| h.0);
-                let parts = ask.within.iter().map(|w| (w.0 - zero, w.1 - zero));
-                let parts: Vec<_> = parts.filter(|_| ask.within.len() > 1).collect();
                 let track = Track {
                     pcm: &pcm,
                     chances: &chances,
@@ -122,6 +123,17 @@ pub fn heard(src: &Source, ask: &Ask, cache: &Cache, told: impl FnMut(f64, &[Wor
                         u.0 = u.0.min(end + 0.04);
                     }
                 }
+            }
+            // Where an "um" ends whisper only guesses: the sound itself says it. The ear for that was taught
+            // with English talk; for any other language what whisper heard stays, but for what belongs to a
+            // word.
+            let words: Vec<_> = out.words.iter().map(|w| (w.start, w.end)).collect();
+            if out.language != "en" {
+                out.ums = murmur::sparing(std::mem::take(&mut out.ums), &words);
+            } else {
+                out.ums = murmur::hesitating(&pcm, &out.ums, &words);
+                let listened = |u: &(f64, f64)| parts.iter().any(|p| p.0 <= u.0 && u.1 <= p.1);
+                out.ums.retain(|u| parts.is_empty() || listened(u));
             }
             if let Some((from, _)) = hull {
                 for w in &mut out.words {

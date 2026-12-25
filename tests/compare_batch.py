@@ -587,6 +587,8 @@ def _put(d: Path, fx: Path, spec: str):
         os.symlink(target.replace("<d>", str(d)), d / name)
         return
     name, _, text = spec.partition("=")
+    if os.name == "nt":  # no file is called that there: the rest of the name stays as awkward as it is
+        name = name.replace('"', "`")
     to = d / name
     to.parent.mkdir(parents=True, exist_ok=True)
     source = text or ("" if spec.endswith("=") else Path(name).name)

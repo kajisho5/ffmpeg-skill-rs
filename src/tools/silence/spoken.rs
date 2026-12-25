@@ -147,6 +147,23 @@ fn code(named: &Value) -> String {
     known.to_string()
 }
 
+/// The words beside a filler this program heard keep all of their sound.
+fn spare(found: &mut words::Fillers, said: &[Timed]) {
+    let spans = found.spans.iter();
+    let gone: Vec<(f64, f64)> = spans.map(|f| (f.start, f.end)).collect();
+    let whole: Vec<(f64, f64)> = said
+        .iter()
+        .map(|w| (w.start, w.end))
+        .filter(|w| !gone.iter().any(|g| g.0 < w.1 && w.0 < g.1))
+        .collect();
+    found.spans.retain_mut(|f| {
+        let left = senses::murmur::sparing(vec![(f.start, f.end)], &whole);
+        let first = left.first().copied();
+        (f.start, f.end) = first.unwrap_or((f.start, f.end));
+        first.is_some()
+    });
+}
+
 /// resolve_filler(): the words, the list for their language, and what is taken out of them.
 pub(super) fn fillers(a: &Parsed, input: &str, meta: &Value) -> (Fillers, Said) {
     let asked = a.str("filler_lang").unwrap_or_else(|| "auto".into());
@@ -237,7 +254,10 @@ pub(super) fn fillers(a: &Parsed, input: &str, meta: &Value) -> (Fillers, Said) 
         pad: a.float("filler_pad").unwrap_or(trim.pad),
         ..trim
     };
-    let found = words::fillers(&said.words, &untimed, &list, trim);
+    let mut found = words::fillers(&said.words, &untimed, &list, trim);
+    if heard && a.float("filler_pad").is_none() {
+        spare(&mut found, &said.words);
+    }
     let mut gone: Vec<String> = found.spans.iter().map(|s| s.word.clone()).collect();
     gone.sort();
     gone.dedup();
