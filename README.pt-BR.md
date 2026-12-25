@@ -1,6 +1,6 @@
 <!-- short -->
 <p align="center">
-  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="«Say what should change.» Um cais à noite, com vídeos em pé como placas de vidro. Um homem de casaco amarelo passa por uma linha verde: à esquerda, os clipes como foram filmados; à direita, o que viraram."></a>
+  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill 5. «Say what should change.» Edição de vídeo para agentes de IA. Um cais à noite e, na pedra molhada, um 5 feito de 120 placas de vidro transparente, uma atrás da outra, como um vídeo é uma pilha de quadros. Um laser verde atravessa todas."></a>
 </p>
 
 <h1 align="center">Edição de vídeo para o seu agente de IA</h1>

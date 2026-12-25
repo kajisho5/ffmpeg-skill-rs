@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://kajisho5.github.io/ffmpeg-skill/?lang=ja"><img src="brand/hero.webp" width="960" alt="「Say what should change.」（どう変えたいかを言うだけ）。夜の港の石畳に、動画がガラスの板になって並ぶ。黄色いコートの男性が緑の線を通り過ぎる。線の左は撮ったままの動画、右は切り抜かれ、色が整い、字幕の付いた縦長になった動画。"></a>
+  <a href="https://kajisho5.github.io/ffmpeg-skill/?lang=ja"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill 5。「Say what should change.」（どう変えたいかを言うだけ）。AIエージェントのための動画編集。夜の港の濡れた石畳に、透明なガラス120枚を重ねた「5」が立つ。動画がコマの重なりでできているのと同じ形で、全部を緑のレーザーが貫いている。"></a>
 </p>
 
 <h1 align="center">AIエージェントのための動画編集</h1>

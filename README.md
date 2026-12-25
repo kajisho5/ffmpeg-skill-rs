@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="Say what should change. A quay at night, and videos standing on it as slabs of glass. A man in a yellow coat walks past a green line: left of it are clips as they were filmed, right of it what became of them, cropped, brighter, upright with captions. In a box somebody types: Cut the pauses, make it vertical, add captions."></a>
+  <a href="https://kajisho5.github.io/ffmpeg-skill/"><img src="brand/hero.webp" width="960" alt="ffmpeg-skill 5. Say what should change. Video editing for AI agents. A harbour at night, and on the wet stone a 5 made of 120 sheets of clear glass, one behind the other, the way a video is a stack of frames. A green laser runs through all of them."></a>
 </p>
 
 <h1 align="center">Video editing for your AI agent</h1>

@@ -105,7 +105,7 @@ def main():
             shutil.copytree(HERE / d, out / d, dirs_exist_ok=True)
         for w in WISHES:
             shutil.copy(ROOT / "brand" / f"{w[0]}.jpg", out / "media")
-        shutil.copy(ROOT / "brand" / "social-preview.png", out / "brand" / "social-preview.png")
+        shutil.copy(ROOT / "brand" / "social-preview.jpg", out / "brand" / "social-preview.jpg")
         # the pages 4.x had beside this one are files of the repository now
         (out / "404.html").write_text('<!doctype html><meta charset="utf-8"><title>ffmpeg-skill</title><meta http-equiv="refresh" content="0;url=' + HOME + '">'
                                       f'<p><a href="{HOME}">ffmpeg-skill</a> · <a href="https://github.com/kajisho5/ffmpeg-skill">GitHub</a></p>\n', encoding="utf-8")
