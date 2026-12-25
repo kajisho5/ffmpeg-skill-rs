@@ -95,6 +95,29 @@ pub fn speech(pcm: &[f32], chances: &[f32], words: &[Word]) -> Vec<(f64, f64)> {
     out
 }
 
+/// The longest rest between two stretches of speech in a finished sound; None when nobody speaks. `words`: those that
+/// were heard in the source, on this sound's clock. One the detector misses, said under the breath, is no rest,
+/// as long as something is to be heard where it stands.
+pub fn longest_rest(pcm: &[f32], chances: &[f32], words: &[Word]) -> Option<f64> {
+    let level = loudness(pcm);
+    let mut sorted = level.clone();
+    sorted.sort_by(f32::total_cmp);
+    let room = *sorted.get(sorted.len() / 10)?;
+    let sounds = |w: &&Word| {
+        let at = &level[idx(w.start, &level)..idx(w.end, &level)];
+        at.iter().filter(|l| **l > room + 6.0).count() >= 5
+    };
+    // how sure the model was of its letters says nothing of whether somebody spoke: that was just heard
+    let there = words.iter().filter(sounds).map(|w| Word {
+        sure: 1.0,
+        ..w.clone()
+    });
+    let there: Vec<Word> = there.collect();
+    let said = speech(pcm, chances, &there);
+    let rests = said.windows(2).map(|p| p[1].0 - p[0].1);
+    (!said.is_empty()).then(|| rests.fold(0.0, f64::max))
+}
+
 /// [`speech`], and with it whatever is about as loud as speech: a clap, a guitar, a machine. For
 /// somebody who wants the quiet out and nothing else.
 pub fn sounding(pcm: &[f32], chances: &[f32]) -> Vec<(f64, f64)> {
@@ -737,6 +760,41 @@ mod tests {
     fn a_title_does_not_end_a_sentence() {
         assert!(ends_sentence("video.") && ends_sentence("ね。") && ends_sentence("what?\""));
         assert!(!ends_sentence("Dr.") && !ends_sentence("well,"));
+    }
+
+    #[test]
+    fn a_word_under_the_breath_is_no_rest_and_a_word_in_silence_is_one() {
+        // loud for two seconds, a murmur from 2.8 to 3.1, loud again from 4 on
+        let pcm: Vec<f32> = (0..6 * 16000usize)
+            .map(|i| {
+                let t = i as f64 / 16000.0;
+                let loud = match t {
+                    t if !(2.0..4.0).contains(&t) => 0.3,
+                    t if (2.8..3.1).contains(&t) => 0.02,
+                    _ => 0.0005,
+                };
+                (i as f32 * 0.17).sin() * loud
+            })
+            .collect();
+        let steps = 0..pcm.len() / STEP;
+        let chances: Vec<f32> = steps
+            .map(|i| {
+                let t = (i * STEP) as f64 / 16000.0;
+                f32::from(u8::from(!(2.0..4.0).contains(&t)))
+            })
+            .collect();
+        let word = |start, end| Word {
+            text: "of".into(),
+            start,
+            end,
+            sure: 0.3,
+        };
+        let rest = |w: &[Word]| longest_rest(&pcm, &chances, w).unwrap();
+        assert!(rest(&[]) > 1.8);
+        assert!((0.7..1.0).contains(&rest(&[word(2.8, 3.1)])));
+        // written down where nothing sounds: still a rest
+        assert!(rest(&[word(3.4, 3.8)]) > 1.8);
+        assert_eq!(longest_rest(&[], &[], &[]), None);
     }
 
     #[test]

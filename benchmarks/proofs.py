@@ -166,7 +166,10 @@ def long_talk(a):
     clip = a.out / "long_short.mp4"
     made, two = run([a.program, "make", "short", a.long, "-o", clip, "--keep", ",".join(keep), "--overwrite", "--json"])
     d = json.loads(made.stdout) if made.returncode == 0 else {}
-    length = (d.get("probe") or {}).get("duration") or 999
+    length = 999.0
+    if d:  # of the file itself, not of what the answer says of it
+        asked, _ = run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", clip])
+        length = float(asked.stdout.strip() or 999)
     yield "two calls bring it under a minute", bool(d.get("passed")) and length <= 60, {
         "sentences": len(said), "kept": len(keep), "to": length, "seconds of each call": [one, two], "said": made.stderr.strip().splitlines()[-2:] if not d else None}
 

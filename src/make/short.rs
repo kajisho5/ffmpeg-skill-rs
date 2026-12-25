@@ -517,9 +517,22 @@ pub fn main() {
         crf: a.int("crf").unwrap_or(18).to_string(),
         preset: text("preset").unwrap_or_else(|| "veryfast".into()),
     };
+    // the words that are left, where they are in the clip
+    let left = h.words.iter().filter_map(|w| {
+        let start = pace::moved((w.start + w.end) / 2.0, &plan.kept)
+            .map(|_| pace::moved_near(w.start, &plan.kept))?;
+        let end = pace::moved_near(w.end, &plan.kept);
+        Some(Word {
+            start,
+            end,
+            ..w.clone()
+        })
+    });
+    let left: Vec<Word> = left.collect();
     let made = render::render(
         &src,
         &plan,
+        &left,
         plan::room(&e.safe()),
         e.lufs,
         &how,

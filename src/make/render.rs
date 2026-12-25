@@ -7,6 +7,7 @@ use super::pieces;
 use super::sound::{self, Level};
 use super::source::{Source, by_clock};
 use editing::captions::{band, top};
+use editing::facts::Word;
 use editing::pace;
 use editing::plan::Plan;
 use ffskill::runner::{ffmpeg_base, make_temp_dir, remove_temp_dir, run_ffmpeg};
@@ -30,11 +31,12 @@ pub struct Made {
     pub captions: Option<(Written, (u32, u32, u32, u32))>,
 }
 
-/// Make the clip. `keep`: what is encoded is kept for the next time.
+/// Make the clip. `words`: those left in it, on its own clock. `keep`: what is encoded is kept for the next time.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     src: &Source,
     plan: &Plan,
+    words: &[Word],
     room: f64,
     lufs: f64,
     how: &How,
@@ -99,9 +101,7 @@ pub fn render(
         let ear = (!finished.is_empty() && !st().dry_run).then(|| {
             s.spawn(|| {
                 let pcm = sound::thinned(&finished);
-                let said = pace::speech(&pcm, &voice::chances(&pcm), &[]);
-                (!said.is_empty())
-                    .then(|| said.windows(2).map(|p| p[1].0 - p[0].1).fold(0.0, f64::max))
+                pace::longest_rest(&pcm, &voice::chances(&pcm), words)
             })
         });
         let kept = if st().dry_run {
