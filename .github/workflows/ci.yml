@@ -1,8 +1,10 @@
 name: tests
 # A pull request: on Linux everything 5.0 does its own way and every third case of the comparison with the
-# last 4.x, on Windows a sample. Every case, on macOS too, runs once a week and when somebody asks for it.
+# last 4.x, on Windows a sample. Every case, on macOS too, runs once a week, when somebody asks for it, and for a
+# pull request that carries the label `every system`.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   schedule:
     - cron: "17 18 * * 6"
   workflow_dispatch:
@@ -87,14 +89,14 @@ jobs:
       - run: gh run download "$GITHUB_RUN_ID" --name linux --dir built && chmod +x built/ffmpeg-skill
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: python3 tests/compare.py --py reference --rs built --shard ${{ matrix.shard }}/6 --every ${{ github.event_name == 'pull_request' && 3 || 1 }}
+      - run: python3 tests/compare.py --py reference --rs built --shard ${{ matrix.shard }}/6 --every ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'every system') && 3 || 1 }}
 
   systems:
     # Each with its own FFmpeg: Homebrew's (8.x) and gyan.dev's (9.x)
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest"]' || '["windows-latest", "macos-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'every system') && '["windows-latest"]' || '["windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
