@@ -68,6 +68,13 @@ REFUSED = [
     ("ffmpeg -i a.mp4 -vf movie=b.mp4 out.mp4", 2, "give it with -i"),
 ]
 
+WRITES = [f"ffmpeg -i a.mp4 {rest}" for rest in (
+    "-i a.mp4 -lavfi psnr=f=w.txt -f null -", "-i a.mp4 -lavfi psnr=w.txt -f null -", "-i a.mp4 -lavfi ssim=w.txt -f null -", "-vf vidstabdetect o.mp4",
+    "-vf vidstabdetect=result=w.trf o.mp4", "-vf vmafmotion=w.txt o.mp4", "-vf vmafmotion=stats_file=w.txt o.mp4", "-vf signalstats,metadata=print:file=w.txt o.mp4",
+    "-af ametadata=print:file=w.txt o.mp4", "-af firequalizer=dumpfile=w.txt o.mp4", "-vf colormap=save_lut=w.png o.mp4", "-progress w.txt o.mp4",
+    "-vstats_file w.txt o.mp4", "-vstats o.mp4", "-report o.mp4", "-print_graphs_file w.txt o.mp4", "-mux_stats w.txt o.mp4",
+    "-c:v libx264 -pass 1 -an -f null -", "-x264-params stats=w.log:pass=1 o.mp4", "-f tee 'w.mp4|o.mp4'", "-f segment -segment_list w.txt o_%d.mp4",
+    "-f dash w.mpd")]
 
 def make(folder):
     def film(name, long, fps, size, more=(), sound="stereo"):
@@ -175,11 +182,21 @@ def main():
             if r.returncode != code or words not in r.stdout + r.stderr:
                 bad += 1
                 print(f"{line}\n   exit {r.returncode}, meant is {code} with {words!r}: {(r.stdout + r.stderr)[:300]}")
+        # every way FFmpeg has to write a file beside its output: a proof uses none of them
+        before = sorted(os.listdir(folder))
+        for line in WRITES:
+            prove(folder, line)
+            made = sorted(set(os.listdir(folder)) - set(before))
+            if made:
+                bad += 1
+                print(f"{line}\n   wrote {', '.join(made)}")
+                for f in made:
+                    os.remove(os.path.join(folder, f))
         left = [n for n in os.listdir(folder) if n.startswith(("out", "p1", "p2"))]
         if left:
             bad += 1
             print(f"prove left files behind: {left}")
-        n = len(CASES) + len(REFUSED)
+        n = len(CASES) + len(REFUSED) + len(WRITES)
         print(f"{n - bad} of {n} commands are told as they are" + (", also against the real run" if a.real else ""))
         return 1 if bad else 0
 

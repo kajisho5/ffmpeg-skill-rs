@@ -366,6 +366,17 @@ pub fn installed() -> (Vec<&'static str>, Vec<&'static str>) {
 }
 
 pub fn run(a: &Parsed) {
+    // where only some folders may be touched, a home folder and the system's own programs are not among them
+    let limit = std::env::var(ffskill::bounds::ROOTS_ENV).unwrap_or_default();
+    if !limit.trim().is_empty() && !st().dry_run {
+        die_hint(
+            format!(
+                "setup puts files outside the folders {} allows",
+                ffskill::bounds::ROOTS_ENV
+            ),
+            "run ffmpeg-skill setup yourself, in a terminal, without that variable",
+        );
+    }
     let all = targets(a);
     if let Some(t) = all
         .iter()

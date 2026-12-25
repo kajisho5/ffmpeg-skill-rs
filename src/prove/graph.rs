@@ -184,8 +184,21 @@ const NOT_HERE: &[&str] = &[
     "zmq", "azmq", "ladspa", "lv2", "frei0r", "frei0r_src", "coreimage", "coreimagesrc", "signature", "whisper",
     "dnn_processing", "dnn_classify", "dnn_detect", "sr", "derain", "sendcmd", "asendcmd", "libplacebo", "libvmaf",
 ];
-/// Options with the name of a file something is written to.
-const WRITTEN: [&str; 4] = ["stats_file", "log_path", "destination", "result"];
+/// They only measure two pictures against each other. All they can be told is where to write that down.
+const MEASURE: &[&str] = &["psnr", "ssim", "ssim360", "xpsnr", "vmafmotion"];
+/// In the name of an option that names a file. Those that are read are `Filter::reads`; whatever else has one of
+/// these might be written, and a proof writes nothing.
+const NAMES_A_FILE: [&str; 9] = [
+    "file",
+    "path",
+    "stats",
+    "log",
+    "dump",
+    "result",
+    "destination",
+    "save",
+    "kdtree",
+];
 /// They make see-through what has a certain colour.
 const KEYS: &[&str] = &[
     "chromakey",
@@ -235,12 +248,52 @@ impl Filter {
 
     /// Files it reads: letters to write, letters to write them with.
     pub fn reads(&self) -> Vec<String> {
-        let named: &[(&[&str], Option<usize>)] = match self.base() {
+        let named = self.reads_named().iter();
+        named.filter_map(|(n, p)| self.get(n, *p)).collect()
+    }
+
+    /// The options that name them, and where one stands without a name.
+    fn reads_named(&self) -> &'static [(&'static [&'static str], Option<usize>)] {
+        match self.base() {
             "subtitles" | "ass" => &[(&["filename", "f"], Some(0))],
             "drawtext" => &[(&["textfile"], None), (&["fontfile"], None)],
             _ => &[],
+        }
+    }
+
+    /// Take out every option that names a file and is not one of those it reads.
+    fn write_nothing(&mut self) -> Result<(), String> {
+        let Some(said) = self.said.take() else {
+            return Ok(());
         };
-        named.iter().filter_map(|(n, p)| self.get(n, *p)).collect()
+        let (mut kept, mut rest) = (vec![], said.as_str());
+        let reads = !self.reads_named().is_empty();
+        while !rest.is_empty() {
+            let one = until(rest, ":");
+            let named = one.split_once('=').map(|(k, v)| (k.trim(), v));
+            let a_name = |k: &str| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            let (names, value) = match named.filter(|n| a_name(n.0)) {
+                Some((k, v)) => (NAMES_A_FILE.iter().any(|w| k.contains(w)), v),
+                None => (false, one),
+            };
+            if reads || !names {
+                let value = plain(value);
+                let drive = value
+                    .as_bytes()
+                    .get(1..3)
+                    .is_some_and(|c| c == b":\\" || c == b":/");
+                if !reads && (value.starts_with(['/', '~']) || drive) {
+                    return Err(format!(
+                        "{} names a file, {value}: a proof writes none, so leave that out",
+                        self.base()
+                    ));
+                }
+                kept.push(one);
+            }
+            rest = rest.get(one.len() + 1..).unwrap_or("");
+        }
+        self.said = (!kept.is_empty()).then(|| kept.join(":"));
+        Ok(())
     }
 
     fn become_nothing(&mut self) {
@@ -333,17 +386,7 @@ impl Graph {
                     told.push(format!("{n} is not run"));
                     f.become_nothing();
                 }
-                _ if f
-                    .said
-                    .as_deref()
-                    .is_some_and(|s| WRITTEN.iter().any(|w| s.contains(w))) =>
-                {
-                    let said = f.said.take().unwrap_or_default();
-                    let parts = said.split(':');
-                    let kept = parts.filter(|p| !WRITTEN.iter().any(|w| p.trim().starts_with(w)));
-                    let kept = kept.collect::<Vec<_>>().join(":");
-                    f.said = (!kept.is_empty()).then_some(kept);
-                }
+                _ if MEASURE.contains(&n.as_str()) => f.said = None,
                 _ if BY_CONTENT.contains(&n.as_str()) => {
                     let what = if f.sounds() { "heard" } else { "seen" };
                     told.push(format!("{n} goes by what is {what}"));
@@ -394,6 +437,7 @@ impl Graph {
                 }
                 _ => {}
             }
+            f.write_nothing()?;
         }
         Ok(told)
     }
@@ -534,6 +578,28 @@ mod tests {
         );
         assert_eq!(told.len(), 2);
         assert!(read("movie=a.mp4").unwrap().for_doubles().is_err());
+        // nothing is written, however a file is named
+        for (said, left) in [
+            ("[0:v][1:v]psnr=f=a.txt", "psnr"),
+            ("[0:v][1:v]ssim=a.txt", "ssim"),
+            ("vidstabdetect=result=a.trf", "null"),
+            (
+                "fps=5:round=up,colormap=save_lut=a.png:nb_patches=2",
+                "colormap=nb_patches=2",
+            ),
+        ] {
+            let mut g = read(said).unwrap();
+            g.for_doubles().unwrap();
+            let last = g.all().last().unwrap();
+            let said = last
+                .said
+                .as_deref()
+                .map_or(String::new(), |s| format!("={s}"));
+            assert_eq!(format!("{}{said}", last.name), left);
+        }
+        for odd in ["fps=/tmp/a", "tpad='C:/a.txt'"] {
+            assert!(read(odd).unwrap().for_doubles().is_err(), "{odd}");
+        }
     }
 
     #[test]

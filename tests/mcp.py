@@ -141,6 +141,8 @@ def main() -> int:
         (d / "tmp").mkdir()
         r = c.ask("tools/call", {"name": "edit", "arguments": {"inputs": [str(d / "a.mp4")], "output": str(d / "in" / "z.mp4")}})["result"]
         check("bounds", r["isError"] and "FFMPEG_SKILL_ROOTS" in r["content"][0]["text"], r)
+        r = c.ask("tools/call", {"name": "tool", "arguments": {"name": "setup", "args": ["--dir", str(d / "elsewhere"), "--no-ffmpeg"]}})["result"]
+        check("bounds hold for setup", r["isError"] and not (d / "elsewhere").exists(), r)
         c.p.stdin.close()
     print("the MCP server answers as it should" if not wrong else f"{len(wrong)} wrong")
     return bool(wrong)

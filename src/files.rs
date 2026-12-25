@@ -5,10 +5,11 @@
 
 use crate::os::{new_file, path_join, text_mode};
 use crate::runner::{basename, dirname, ext_of, no_room, realpath};
-use crate::state::{DieOpts, die_with, st};
+use crate::state::{DieOpts, die_with};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Mutex;
 
 /// `from`, which is whole, takes the name `to`: at once, or across filesystems as a copy beside it that does.
 pub fn put(from: &str, to: &str) -> io::Result<()> {
@@ -104,11 +105,19 @@ pub fn dated(path: &Path, time: std::time::SystemTime) {
     }
 }
 
+/// The folders this run made for itself, wherever they are.
+static OWN: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+pub fn own_folder(path: &str) {
+    let full = crate::runner::abspath(path);
+    OWN.lock().unwrap_or_else(|e| e.into_inner()).push(full);
+}
+
 /// A file nobody but this run looks for: in a folder of its own, or under a hidden name of its own.
 pub(crate) fn is_own(path: &str) -> bool {
     let full = crate::runner::abspath(path);
-    let folders = st().temp_dirs.clone();
-    folders.iter().any(|d| full.starts_with(d.as_str()))
+    let folders = OWN.lock().unwrap_or_else(|e| e.into_inner());
+    folders.iter().any(|d| Path::new(&full).starts_with(d))
         || full.contains("ffskill")
         || full.starts_with(&crate::os::temp_root())
         || realpath(&full).starts_with(&realpath(&crate::os::temp_root()))

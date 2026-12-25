@@ -301,7 +301,10 @@ pub fn mkdtemp(dir: &str, prefix: &str) -> std::io::Result<String> {
     loop {
         let path = path_join(dir, &format!("{prefix}{}", temp_name()));
         match make_private_dir(&path) {
-            Ok(()) => return Ok(path),
+            Ok(()) => {
+                crate::files::own_folder(&path);
+                return Ok(path);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }

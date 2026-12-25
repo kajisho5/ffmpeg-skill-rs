@@ -31,7 +31,7 @@ TIME = ["0", "0.2", "0.5", "1", "1.2", "5", "-1", "0:00.4", "1e9", "500ms", "abc
 # what a tool needs besides its input
 BASE = {"join": "a.mp4 b.mp4 -o O.mp4", "grid": "a.mp4 b.mp4 --cols 2 --rows 1 -o O.mp4", "sync": "a.mp4 b.mp4 -o O.mp4", "insert": "a.mp4 --at 0.4 --image l.png --duration 0.3 -o O.mp4",
         "broll": "a.mp4 --cutaway b.mp4@0-0.4@0.3 -o O.mp4", "multicam": "a.mp4 b.mp4 -o O.mp4", "sequence": "seq -o O.mp4", "background": "a.mp4 --bg l.png -o O.mp4", "overlay": "a.mp4 --text Hi -o O.mp4",
-        "caption": "a.mp4 --srt s.srt -o O.mp4", "graphics": "a.mp4 --template title --title Hi -o O.mp4", "redact": "a.mp4 --x 4 --y 4 --width 20 --height 20 -o O.mp4", "render": "p.json", "batch": "seq --recipe r.json",
+        "caption": "a.mp4 --srt s.srt -o O.mp4", "graphics": "a.mp4 --template title --title Hi -o O.mp4", "redact": "a.mp4 --x 4 --y 4 --width 20 --height 20 -o O.mp4", "render": "p.json", "batch": "clips --recipe r.json",
         "report": "a.mp4 -o O.html", "look": "a.mp4 -o O.png", "waveform": "a.mp4 -o O.png", "speedramp": "a.mp4 --speed 2 -o O.mp4", "freeze": "a.mp4 --at 0.4 --hold 0.3 -o O.mp4", "loop": "a.mp4 --times 2 -o O.mp4",
         "cut": "a.mp4 --start 0.2 --end 0.8 -o O.mp4", "probe": "a.mp4", "check": "a.mp4", "scenes": "a.mp4", "cropdetect": "a.mp4", "edit": "a.mp4 -o O.mp4"}
 SKIP = {"verify"}  # runs all the others
@@ -56,6 +56,9 @@ def files(d):
     ff("-f", "lavfi", "-i", "color=red:s=20x10", "-frames:v", "1", "l.png")
     (d / "seq").mkdir()
     ff("-f", "lavfi", "-i", "testsrc=s=64x36:r=5:d=1", "seq/i%03d.png")
+    (d / "clips").mkdir()
+    for f in ("a.mp4", "b.mp4"):
+        shutil.copy(d / f, d / "clips" / f)
     (d / "s.srt").write_text("1\n00:00:00,100 --> 00:00:00,900\nHello\n", encoding="utf-8")
     (d / "j.json").write_text('{"a": 1}')
     (d / "l.json").write_text("[1, 2]")
@@ -137,7 +140,7 @@ def wrong(program, words, base, at, env):
                 return "failed, and exit 0"
         if own := re.search(r"[^\s'\"]*ffskill[^\s'\"]*: (Invalid data|No such file)[^\n]*", said):
             return "it could not read a file of its own: " + own[0]
-        if left := [f.name for f in at.rglob("*ffskill*") if not f.name.startswith(".ffskill-audit")]:
+        if left := [f.name for f in at.rglob("*ffskill*") if not f.name.startswith((".ffskill-audit", ".ffskill_cache"))]:
             return f"it leaves {', '.join(left)} behind"
         if r.returncode and "--dry-run" not in words:
             stays = [f.name for f in at.glob("O.*") if f.name not in said]
@@ -190,7 +193,8 @@ def main() -> int:
     program = str(Path(a.program).resolve())
     all_ = tools(program)
     names = [a.tool] if a.tool else sorted(all_)
-    work = Path(tempfile.mkdtemp(prefix="odd-"))
+    # where somebody's clips are, which is not the folder for temporary files
+    work = Path(tempfile.mkdtemp(prefix="odd-", dir=Path(program).parent))
     base = Path(a.keep) if a.keep else work / "base"
     base.mkdir(parents=True, exist_ok=True)
     files(base)

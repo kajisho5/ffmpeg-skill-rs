@@ -59,7 +59,8 @@ fn fetch(url: &str, file: &Path) -> Result<(), String> {
     let bar = if show { "--progress-bar" } else { "-sS" };
     let quiet = if show { "--show-progress" } else { "-nv" };
     let shell = format!(
-        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{url}' -OutFile '{to}'"
+        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{url}' -OutFile '{}'",
+        to.replace('\'', "''") // O'Brien has a home folder too
     );
     let ways: [(&str, Vec<&str>); 3] = [
         ("curl", vec!["-fL", "--retry", "3", bar, "-o", &to, url]),
