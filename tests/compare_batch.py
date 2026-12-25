@@ -734,8 +734,10 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
         if sys.platform == "darwin" and "--hw" in run + json.dumps(files).split('"'):
             # the encoder of a Mac's chip writes the same pictures into other bytes each time
             o["files"] = {n: "a video" if n.endswith((".mp4", ".mov")) and "out/" in n else f for n, f in o["files"].items()}
-        if os.name == "nt" and script:  # ended from outside, a run leaves its mark on the file it was at; the next run takes it away
-            o["files"] = {n: f for n, f in o["files"].items() if not n.endswith(".ffskill-lock")}
+        if os.name == "nt" and script:
+            # ended from outside, a run leaves its mark on the file it was at (the next run takes it away),
+            # and its folder in the temporary place if it was at work just then
+            o["files"] = {n: f for n, f in o["files"].items() if not n.endswith(".ffskill-lock") and not re.match(r"tmp[\\/]", n)}
         o["outside"] = sorted(n for n in o["files"] if n.startswith("outside/") and n not in had)
         tool = next((a[5:] for a in run if a.startswith("TOOL:")), "batch")
         seen.append(o if new is None else changes.batched(o, new, tool))

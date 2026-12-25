@@ -6,7 +6,7 @@
 //! another page is turned away.
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::Path;
 
 /// The largest question a page may send.
@@ -92,13 +92,19 @@ impl Server {
         answer: &(impl Fn(&Asked) -> Answer + Sync),
     ) -> std::io::Result<()> {
         let mut out = stream.try_clone()?;
-        match self.read(BufReader::new(stream)) {
+        let said = match self.read(BufReader::new(stream)) {
             Ok(asked) => {
                 let a = answer(&asked);
                 send(&mut out, a, &asked)
             }
             Err(code) => plain(&mut out, code, "text/plain; charset=utf-8", code.as_bytes()),
-        }
+        };
+        // a connection closed over bytes nobody read is cut off, and the answer can be lost with it:
+        // what is still on its way is taken in first
+        out.shutdown(Shutdown::Write)?;
+        out.set_read_timeout(Some(std::time::Duration::from_millis(500)))?;
+        let _ = std::io::copy(&mut out.take(2 * MOST as u64), &mut std::io::sink());
+        said
     }
 
     /// Read one request; what to answer instead when it is not one of ours.
@@ -324,5 +330,27 @@ mod tests {
             ask(s, "GET /00000000000000000000000000000000/file", &host).starts_with("HTTP/1.1 404")
         );
         let _ = std::fs::remove_file(file);
+    }
+
+    /// More than is taken: refused after the first lines, while the rest is still on its way.
+    #[test]
+    fn a_refusal_arrives_though_the_rest_was_never_read() {
+        let s: &'static Server = Box::leak(Box::new(Server::open(0).unwrap()));
+        std::thread::spawn(move || s.run(|_| Answer::Missing("no".into())));
+        let much = "x".repeat(300_000);
+        for _ in 0..20 {
+            let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+            let head = format!(
+                "POST /{}/say HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n\r\n",
+                s.secret,
+                s.port,
+                MOST + 1
+            );
+            c.write_all(head.as_bytes()).unwrap();
+            c.write_all(much.as_bytes()).unwrap();
+            let mut t = String::new();
+            c.read_to_string(&mut t).unwrap();
+            assert!(t.starts_with("HTTP/1.1 413"), "{t}");
+        }
     }
 }
