@@ -264,6 +264,15 @@ fn seen_from_json(v: &Value) -> Option<Seen> {
     })
 }
 
+/// The faces and the cuts around one moment, for a picture of it. A line that stands there now and then is not told from the scene
+/// in so little: that takes [`seen`].
+pub fn seen_at(src: &Source, at: f64, cache: &Cache) -> Seen {
+    // at the same moments as when all of it is looked at, for the same frame
+    let from = ((at - 1.0).max(0.0) * LOOKS).floor() / LOOKS;
+    let around = (from, (at + 1.0).min(src.seconds));
+    in_runs(src, vec![around], cache)
+}
+
 /// The faces, the cuts and the subtitles in some stretches of the source.
 pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
     // stretches a few seconds apart are read in one go
@@ -280,6 +289,10 @@ pub fn seen(src: &Source, spans: &[(f64, f64)], cache: &Cache) -> Seen {
             }
         }
     }
+    in_runs(src, runs, cache)
+}
+
+fn in_runs(src: &Source, runs: Vec<(f64, f64)>, cache: &Cache) -> Seen {
     let mut finder: Option<Finder> = None;
     let mut all = Seen::default();
     // a look that failed is not a look that found nobody

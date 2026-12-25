@@ -1,4 +1,7 @@
-//! The speech model's decoder, laid open. Its file holds two graphs in one "if": one for the first word of a
+//! The two halves of the speech model, made to do nothing twice and nothing in vain. [`elastic`] is about the
+//! encoder, [`laid_open`] about the decoder.
+//!
+//! The decoder, laid open. Its file holds two graphs in one "if": one for the first word of a
 //! window and one for every word after it, and nothing of what is inside an "if" can be worked out ahead. The
 //! second one begins by copying what the encoder found (110 MB) into another shape, for each word anew: half
 //! of the time a word takes. Here both graphs stand side by side in one, the names of the second begin with
@@ -25,6 +28,25 @@ struct Field<'a> {
     /// Nothing for a plain number.
     inside: Option<&'a [u8]>,
     whole: &'a [u8],
+}
+
+impl Field<'_> {
+    /// The numbers in it: one, or several one after the other.
+    fn numbers(&self) -> Option<Vec<i64>> {
+        let (b, mut at) = match self.inside {
+            Some(b) => (b, 0),
+            None => {
+                let mut at = 0;
+                number(self.whole, &mut at)?;
+                (self.whole, at)
+            }
+        };
+        let mut out = vec![];
+        while at < b.len() {
+            out.push(number(b, &mut at)? as i64);
+        }
+        Some(out)
+    }
 }
 
 fn number(b: &[u8], at: &mut usize) -> Option<u64> {
@@ -127,6 +149,160 @@ const SETTING: u64 = 5;
 const CALLED: u64 = 1;
 const INNER: u64 = 6;
 const TENSOR_NAME: u64 = 8;
+
+/// An encoder that works out as much sound as it is given, in place of thirty seconds each time: a word of a
+/// second took as long as half a minute of them. How long the sound is stood in two places of the file: in
+/// the table of positions, of which only the beginning is handed over now, and in the shapes.
+pub struct Elastic {
+    pub model: Vec<u8>,
+    /// The name the table is handed over under, its rows, and all of it.
+    pub table: String,
+    pub rows: usize,
+    pub positions: Vec<f32>,
+}
+
+/// The encoder made [`Elastic`]; nothing where it is built another way, and then it is run as it is.
+pub fn elastic(model: &[u8]) -> Option<Elastic> {
+    let all = fields(model)?;
+    let graph = fields(all.iter().find(|f| f.number == GRAPH)?.inside?)?;
+    let tensors = || graph.iter().filter(|f| f.number == TENSOR);
+    let mut tables = tensors()
+        .filter_map(|t| Tensor::read(t.inside?))
+        .filter(|t| {
+            t.name.ends_with("embed_positions.weight") && t.kind == FLOAT && t.shape.len() == 2
+        });
+    let (table, None) = (tables.next()?, tables.next()) else {
+        return None;
+    };
+    let (rows, wide) = (table.shape[0], table.shape[1]);
+    let positions: Vec<f32> = table
+        .raw?
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
+        .collect();
+    if rows < 2 || wide < 1 || positions.len() as i64 != rows.checked_mul(wide)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(model.len());
+    let mut freed = 0;
+    for f in &graph {
+        let tensor = match f.number {
+            TENSOR => Tensor::read(f.inside?),
+            _ => None,
+        };
+        let Some(t) = tensor else {
+            out.extend_from_slice(f.whole);
+            continue;
+        };
+        if t.name == table.name {
+            continue;
+        }
+        let shape = t.numbers().filter(|n| n.len() > 2 && n.contains(&rows));
+        let Some(shape) = shape else {
+            out.extend_from_slice(f.whole);
+            continue;
+        };
+        // one window at a time: what was free to be anything is known, and the length is what is free now
+        let shape = match shape[..] {
+            [-1, n, m] if n == rows && m == rows => vec![0, 0, 0],
+            [-1, n, w] if n == rows && w == wide => vec![1, -1, w],
+            [-1, n, w] if n == rows && w > 0 && wide % w == 0 => vec![wide / w, -1, w],
+            [-1, n, h, w] if n == rows => vec![1, -1, h, w],
+            [-1, h, n, w] if n == rows => vec![1, h, -1, w],
+            _ => return None,
+        };
+        let mut b = vec![
+            DIMENSION as u8 * 8,
+            shape.len() as u8,
+            KIND_OF_TENSOR as u8 * 8,
+            WHOLE as u8,
+        ];
+        write(&mut b, TENSOR_NAME, t.name.as_bytes());
+        let raw: Vec<u8> = shape.iter().flat_map(|n: &i64| n.to_le_bytes()).collect();
+        write(&mut b, RAW, &raw);
+        write(&mut out, TENSOR, &b);
+        freed += 1;
+    }
+    if freed == 0 {
+        return None;
+    }
+    let mut input = vec![];
+    write(&mut input, CALLED, table.name.as_bytes());
+    write(&mut input, 2, &[0x0a, 2, 8, 1]);
+    write(&mut out, INPUT, &input);
+    Some(Elastic {
+        model: with_graph(&all, &out),
+        table: table.name,
+        rows: rows as usize,
+        positions,
+    })
+}
+
+// of a tensor: its dimensions, what its numbers are, and the numbers, as bytes or one by one
+const DIMENSION: u64 = 1;
+const KIND_OF_TENSOR: u64 = 2;
+const NUMBERS: u64 = 7;
+const RAW: u64 = 9;
+const FLOAT: u64 = 1;
+const WHOLE: u64 = 7;
+
+struct Tensor<'a> {
+    name: String,
+    shape: Vec<i64>,
+    kind: u64,
+    raw: Option<&'a [u8]>,
+    listed: Vec<i64>,
+}
+
+impl Tensor<'_> {
+    fn read(b: &[u8]) -> Option<Tensor<'_>> {
+        let mut t = Tensor {
+            name: String::new(),
+            shape: vec![],
+            kind: 0,
+            raw: None,
+            listed: vec![],
+        };
+        for f in fields(b)? {
+            match f.number {
+                DIMENSION => t.shape.extend(f.numbers()?),
+                KIND_OF_TENSOR => t.kind = *f.numbers()?.first()? as u64,
+                NUMBERS => t.listed.extend(f.numbers()?),
+                TENSOR_NAME => t.name = text(&f)?,
+                RAW => t.raw = f.inside,
+                _ => {}
+            }
+        }
+        Some(t)
+    }
+
+    /// The whole numbers in it.
+    fn numbers(&self) -> Option<Vec<i64>> {
+        (self.kind == WHOLE && self.shape.len() == 1).then(|| match self.raw {
+            Some(r) => r
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|b| i64::from_le_bytes(*b))
+                .collect(),
+            None => self.listed.clone(),
+        })
+    }
+}
+
+/// The model with another graph in it.
+fn with_graph(all: &[Field], graph: &[u8]) -> Vec<u8> {
+    let mut whole = Vec::with_capacity(graph.len() + 1024);
+    for f in all {
+        match f.number {
+            GRAPH => write(&mut whole, GRAPH, graph),
+            _ => whole.extend_from_slice(f.whole),
+        }
+    }
+    whole
+}
 
 /// The model laid open; nothing where it is built another way, and then it is run as it is.
 pub fn laid_open(model: &[u8]) -> Option<Open> {
@@ -235,15 +411,8 @@ pub fn laid_open(model: &[u8]) -> Option<Open> {
         write(&mut input, 2, &[0x0a, 2, 8, 1]);
         write(&mut out, INPUT, &input);
     }
-    let mut whole = Vec::with_capacity(out.len() + 1024);
-    for f in &all {
-        match f.number {
-            GRAPH => write(&mut whole, GRAPH, &out),
-            _ => whole.extend_from_slice(f.whole),
-        }
-    }
-    (!shaped.is_empty()).then_some(Open {
-        model: whole,
+    (!shaped.is_empty()).then(|| Open {
+        model: with_graph(&all, &out),
         shaped,
     })
 }
@@ -341,6 +510,87 @@ mod tests {
         };
         assert_eq!(names(OUTPUT), ["logits", "later/logits"]);
         assert_eq!(names(INPUT), ["later/turned"]);
+    }
+
+    fn tensor(name: &str, kind: u64, shape: &[i64], raw: &[u8]) -> Vec<u8> {
+        let mut b = vec![];
+        for n in shape {
+            write_number(&mut b, DIMENSION << 3);
+            write_number(&mut b, *n as u64);
+        }
+        write_number(&mut b, KIND_OF_TENSOR << 3);
+        write_number(&mut b, kind);
+        write(&mut b, TENSOR_NAME, name.as_bytes());
+        write(&mut b, RAW, raw);
+        b
+    }
+
+    fn whole(numbers: &[i64]) -> Vec<u8> {
+        numbers.iter().flat_map(|n| n.to_le_bytes()).collect()
+    }
+
+    fn encoder(shapes: &[&[i64]]) -> Vec<u8> {
+        // four rows of six: as wide as two heads of three
+        let table: Vec<u8> = (0..24).flat_map(|n| (n as f32).to_le_bytes()).collect();
+        let mut g = vec![];
+        write(
+            &mut g,
+            TENSOR,
+            &tensor("m.embed_positions.weight", FLOAT, &[4, 6], &table),
+        );
+        write(&mut g, TENSOR, &tensor("four", WHOLE, &[1], &whole(&[4])));
+        for (i, s) in shapes.iter().enumerate() {
+            let t = tensor(&format!("s{i}"), WHOLE, &[s.len() as i64], &whole(s));
+            write(&mut g, TENSOR, &t);
+        }
+        let mut m = vec![];
+        write(&mut m, GRAPH, &g);
+        m
+    }
+
+    #[test]
+    fn an_encoder_takes_as_much_sound_as_there_is() {
+        let shapes: [&[i64]; 6] = [
+            &[-1, 4, 2, 3],
+            &[-1, 2, 4, 3],
+            &[-1, 4, 3],
+            &[-1, 4, 4],
+            &[-1, 4, 6],
+            &[-1, 5, 3],
+        ];
+        let e = elastic(&encoder(&shapes)).unwrap();
+        assert_eq!((e.rows, e.positions.len(), e.positions[7]), (4, 24, 7.0));
+        let all = fields(&e.model).unwrap();
+        let g = fields(all[0].inside.unwrap()).unwrap();
+        let tensors: Vec<Tensor> = g
+            .iter()
+            .filter(|f| f.number == TENSOR)
+            .map(|f| Tensor::read(f.inside.unwrap()).unwrap())
+            .collect();
+        let got: Vec<Vec<i64>> = tensors.iter().map(|t| t.numbers().unwrap()).collect();
+        let wanted: [&[i64]; 7] = [
+            &[4],
+            &[1, -1, 2, 3],
+            &[1, 2, -1, 3],
+            &[2, -1, 3],
+            &[0, 0, 0],
+            &[1, -1, 6],
+            &[-1, 5, 3],
+        ];
+        assert_eq!(got, wanted);
+        let input = g.iter().find(|f| f.number == INPUT).unwrap();
+        assert_eq!(texts(input.inside.unwrap(), CALLED).unwrap(), [e.table]);
+    }
+
+    #[test]
+    fn an_encoder_built_another_way_is_run_as_it_is() {
+        assert!(elastic(&encoder(&[])).is_none());
+        assert!(elastic(&encoder(&[&[7, 4, 3]])).is_none());
+        assert!(elastic(&model()).is_none());
+        let m = encoder(&[&[-1, 4, 3]]);
+        for n in 0..m.len() {
+            assert!(elastic(&m[..n]).is_none(), "{n}");
+        }
     }
 
     #[test]

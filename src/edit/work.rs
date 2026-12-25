@@ -607,17 +607,27 @@ pub fn look(w: &Wish, work: &Work) -> Looked {
         let written =
             w.title.is_some() || w.burned() || !w.letters.is_empty() && w.letters_at.is_none();
         let chosen = w.focus.filter(|_| cropped);
-        let seen =
-            if (cropped && !w.centre && chosen.is_none() || written || w.old_captions == Old::Cut)
-                && w.turn == 0
-                && !p.src.still
-                && p.src.seconds >= 0.5
-                && !st().dry_run
-            {
-                facts::seen(&p.src, &p.stretches(), &Cache::about(&p.src.path, true))
-            } else {
-                Seen::default()
-            };
+        let seen = if (cropped && !w.centre && chosen.is_none()
+            || written
+            || w.old_captions == Old::Cut)
+            && w.turn == 0
+            && !p.src.still
+            && p.src.seconds >= 0.5
+            && !st().dry_run
+        {
+            let cache = Cache::about(&p.src.path, true);
+            let stretches = p.stretches();
+            match stretches[..] {
+                [(at, _)]
+                    if work.kind == Kind::Still && !w.burned() && w.old_captions != Old::Cut =>
+                {
+                    facts::seen_at(&p.src, at, &cache)
+                }
+                _ => facts::seen(&p.src, &stretches, &cache),
+            }
+        } else {
+            Seen::default()
+        };
         let mut clip = p.src.clip.clone();
         clip.shown = turned(w, &p.src);
         let old_captions = match w.old_captions {

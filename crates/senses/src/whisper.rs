@@ -6,7 +6,7 @@
 //! alone: a mistake in one is not carried into the next.
 
 use crate::mel::{COLUMNS, HOP, log_mel};
-use crate::open::{LATER, laid_open};
+use crate::open::{LATER, elastic, laid_open};
 use crate::voice;
 use editing::breaks;
 pub use editing::facts::Word;
@@ -35,6 +35,8 @@ const WINDOW: f64 = 29.0;
 const LONG_SILENCE: f64 = 4.0;
 /// Heard before and after a window's speech.
 const MARGIN: f64 = 0.2;
+/// Seconds of silence the encoder is given after a window's sound: it was taught with sounds that end in one.
+const SPARE: f64 = 2.0;
 /// Tokens one window can hold (whisper's own limit is 224).
 const MOST_TOKENS: usize = 220;
 /// Windows that are heard at the same time, at most: each needs about 300 MB while it is.
@@ -92,6 +94,9 @@ pub struct Listener {
     /// Where the decoder is laid open: which of the values it remembers never change from word to word, and
     /// the input each is handed over at, in the shape it is used in.
     shaped: Vec<(usize, NodeId)>,
+    /// Where the encoder takes as much sound as there is: the input its table of positions goes in at, and
+    /// that table, a row for each 20 ms.
+    positions: Option<(NodeId, NdTensor<f32, 2>)>,
     bands: usize,
     layers: usize,
     heads: usize,
@@ -331,8 +336,9 @@ fn own_half(i: usize) -> bool {
 impl Listener {
     /// The model in `folder` ([`FILES`]); what is wrong with it, otherwise.
     pub fn open(folder: &Path) -> Result<Listener, String> {
-        let model =
-            |name: &str| Model::load_file(folder.join(name)).map_err(|e| format!("{name}: {e}"));
+        let bytes_of =
+            |name: &str| std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"));
+        let model = |name: &str, raw| Model::load(raw).map_err(|e| format!("{name}: {e}"));
         let json = |name: &str| -> Result<Json, String> {
             let raw = std::fs::read(folder.join(name)).map_err(|e| format!("{name}: {e}"))?;
             serde_json::from_slice(&raw).map_err(|e| format!("{name}: {e}"))
@@ -385,12 +391,24 @@ impl Listener {
                 "this model does not say which heads follow the sound (alignment_heads)".into(),
             );
         }
-        let raw = std::fs::read(folder.join(FILES[1])).map_err(|e| format!("{}: {e}", FILES[1]))?;
+        let raw = bytes_of(FILES[0])?;
+        let (encoder, positions) = match elastic(&raw) {
+            Some(e) => {
+                drop(raw);
+                let encoder = model(FILES[0], e.model)?;
+                let at = encoder.node_id(&e.table).map_err(|e| e.to_string())?;
+                let wide = e.positions.len() / e.rows;
+                let table = NdTensor::from_data([e.rows, wide], e.positions);
+                (encoder, Some((at, table)))
+            }
+            None => (model(FILES[0], raw)?, None),
+        };
+        let raw = bytes_of(FILES[1])?;
         let layers = number(&config["decoder_layers"], "decoder_layers")?;
         let (decoder, shaped) = match laid_open(&raw) {
             Some(o) => {
                 drop(raw);
-                let decoder = Model::load(o.model).map_err(|e| format!("{}: {e}", FILES[1]))?;
+                let decoder = model(FILES[1], o.model)?;
                 let names = memories("past_key_values", layers);
                 let place = |(from, to): &(String, String)| {
                     Some((
@@ -405,15 +423,13 @@ impl Listener {
                     shaped.ok_or_else(|| format!("{}: it is built another way", FILES[1]))?,
                 )
             }
-            None => (
-                Model::load(raw).map_err(|e| format!("{}: {e}", FILES[1]))?,
-                vec![],
-            ),
+            None => (model(FILES[1], raw)?, vec![]),
         };
         Ok(Listener {
-            encoder: model(FILES[0])?,
+            encoder,
             decoder,
             shaped,
+            positions,
             bands: config["num_mel_bins"].as_u64().unwrap_or(80) as usize,
             layers,
             heads,
@@ -528,11 +544,31 @@ impl Listener {
             .map_err(|e| format!("decoder: {e}"))
     }
 
-    fn encode(&self, mel: Vec<f32>, on: &RunOptions) -> Result<Value, String> {
-        let mel = NdTensor::from_data([1, self.bands, COLUMNS], mel);
-        self.encoder
-            .run_one(mel.view().into(), Some(on.clone()))
-            .map_err(|e| format!("encoder: {e}"))
+    /// What the encoder makes of `mel`, whose first `seconds` hold a sound.
+    fn encode(&self, mel: Vec<f32>, seconds: f64, on: &RunOptions) -> Result<Value, String> {
+        let failed = |e: rten::RunError| format!("encoder: {e}");
+        let Some((at, table)) = &self.positions else {
+            let mel = NdTensor::from_data([1, self.bands, COLUMNS], mel);
+            return self
+                .encoder
+                .run_one(mel.view().into(), Some(on.clone()))
+                .map_err(failed);
+        };
+        let [rows, _] = table.shape();
+        let long = (((seconds + SPARE) * 50.0).ceil() as usize).min(rows);
+        let part = |band: usize| mel[band * COLUMNS..][..2 * long].iter().copied();
+        let part: Vec<f32> = (0..self.bands).flat_map(part).collect();
+        let part = NdTensor::from_data([1, self.bands, 2 * long], part);
+        let inputs = vec![
+            (self.encoder.input_ids()[0], part.view().into()),
+            (*at, table.slice(..long).into()),
+        ];
+        let out = self.encoder.output_ids()[0];
+        let mut out = self
+            .encoder
+            .run(inputs, &[out], Some(on.clone()))
+            .map_err(failed)?;
+        Ok(out.remove(0))
     }
 
     /// The chance of each language for an encoded window.
@@ -831,7 +867,7 @@ impl Listener {
             }
             (None, Some((from, to))) => {
                 let mel = log_mel(part(from, to), self.bands);
-                let sound = self.encode(mel, &RunOptions::default())?;
+                let sound = self.encode(mel, to - from, &RunOptions::default())?;
                 let c = self.language_chances(&sound)?;
                 opening = (parts.first() == Some(&(from, to))).then_some(sound);
                 self.languages[best(&c)].clone()
@@ -853,7 +889,7 @@ impl Listener {
                     mel[band * COLUMNS + t]
                 }),
             };
-            let sound = known.map_or_else(|| self.encode(mel, on), Ok)?;
+            let sound = known.map_or_else(|| self.encode(mel, to - from, on), Ok)?;
             let columns = (part.len() / HOP / 2).clamp(1, COLUMNS / 2);
             let voiced: Vec<bool> = (0..columns)
                 .map(|c| {
