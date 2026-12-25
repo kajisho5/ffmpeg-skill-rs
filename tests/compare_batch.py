@@ -516,12 +516,14 @@ def _refused(stdout: str, d: Path):
 
 def _without(text: str, d: Path) -> str:
     """The case's own folder as `<d>`. Windows also gives a path in small letters, by its long name in
-    place of the short one (RUNNER~1), and with its backslashes doubled."""
+    place of the short one (RUNNER~1), with its backslashes doubled, and in a filter as C\\:/Users."""
     if os.name != "nt":
         return text.replace(str(d), "<d>")
     for name in {str(d), str(d.resolve())}:
         for form in (name.replace("\\", "\\\\"), name):
             text = re.sub(re.escape(form), "<d>", text, flags=re.IGNORECASE)
+        drive, _, rest = name.replace("\\", "/").partition(":")
+        text = re.sub(re.escape(drive) + r"\\*:" + re.escape(rest), "<d>", text, flags=re.IGNORECASE)
     return text
 
 
@@ -732,6 +734,8 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
         if sys.platform == "darwin" and "--hw" in run + json.dumps(files).split('"'):
             # the encoder of a Mac's chip writes the same pictures into other bytes each time
             o["files"] = {n: "a video" if n.endswith((".mp4", ".mov")) and "out/" in n else f for n, f in o["files"].items()}
+        if os.name == "nt" and script:  # ended from outside, a run leaves its mark on the file it was at; the next run takes it away
+            o["files"] = {n: f for n, f in o["files"].items() if not n.endswith(".ffskill-lock")}
         o["outside"] = sorted(n for n in o["files"] if n.startswith("outside/") and n not in had)
         tool = next((a[5:] for a in run if a.startswith("TOOL:")), "batch")
         seen.append(o if new is None else changes.batched(o, new, tool))
