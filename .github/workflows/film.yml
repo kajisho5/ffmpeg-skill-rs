@@ -1,0 +1,33 @@
+name: film
+# The film of ffmpeg-skill 5, drawn a second at a time by many machines at once. This branch is thrown away afterwards.
+on:
+  push:
+    branches: [claude/film-render]
+permissions:
+  contents: read
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        second: [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 0, 1, 2, 3, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 67, 68, 69, 70, 71, 72]
+    env:
+      P: ${{ matrix.second }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg) > apt.log 2>&1 || (cat apt.log; exit 1) & apt=$!
+          (cd src && rustc --edition 2021 -C opt-level=3 -C target-cpu=native -C panic=abort -o ../film main.rs)
+          wait $apt; ffmpeg -version | head -1; lscpu | grep -E "Model name|^CPU"
+      - run: |
+          set -o pipefail; N=60; [ "$P" = 72 ] && N=48
+          time ./film run 60 $((P * 60)) $N 1080 1080 8 | ffmpeg -nostdin -v error -y -f rawvideo -pix_fmt rgb24 -s 1080x1080 -r 60 -i - -c:v libx264 -preset veryfast -crf 8 -pix_fmt yuv444p "$(printf %02d "$P").mkv"
+          test "$(ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 "$(printf %02d "$P").mkv")" = "$N"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: second-${{ matrix.second }}
+          path: "*.mkv"
+          retention-days: 1
+          compression-level: 0
