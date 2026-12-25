@@ -500,9 +500,14 @@ pub fn big(digits: &str) -> Num {
     (v, text.to_string())
 }
 
-/// re.fullmatch(r"\d+:\d+(:\d+:\d+)?", s): the numbers of a --rect.
+/// The numbers of a --rect: W:H:X:Y or W:H, and the same as image programs write it, WxH+X+Y or WxH.
 pub fn rect_numbers(s: &str) -> Option<Vec<Num>> {
-    let parts: Vec<&str> = s.split(':').collect();
+    let sized = s.replacen(['x', 'X'], ":", 1);
+    let sized = match s.contains(':') {
+        true => s.to_string(),
+        false => sized.replace('+', ":"),
+    };
+    let parts: Vec<&str> = sized.split(':').collect();
     if !(parts.len() == 2 || parts.len() == 4)
         || parts
             .iter()

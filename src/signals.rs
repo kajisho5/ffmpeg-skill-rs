@@ -98,6 +98,30 @@ pub fn alive(pid: i32) -> bool {
     }
 }
 
+/// Where this program is killed outright, a child would go on for nobody. Linux ends it as well: ffmpeg at once,
+/// one of our own tools so that it can clean up. Elsewhere it works on to its end, under a hidden name.
+pub fn ends_with_us(program: &mut std::process::Command, sibling: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe extern "C" {
+            fn prctl(option: i32, ...) -> i32;
+        }
+        const PR_SET_PDEATHSIG: i32 = 1;
+        const SIGKILL: i32 = 9;
+        let signum = if sibling { SIGTERM } else { SIGKILL } as std::ffi::c_ulong;
+        // SAFETY: prctl is one system call, which is allowed between fork and exec
+        unsafe {
+            program.pre_exec(move || {
+                prctl(PR_SET_PDEATHSIG, signum);
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (program, sibling);
+}
+
 /// SIGTERM, then SIGKILL when it has not ended in time; true when it ended on the SIGTERM.
 #[cfg(unix)]
 pub fn stop_child(child: &mut Child, sibling: bool) -> bool {

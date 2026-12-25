@@ -118,6 +118,8 @@ wishes together at random and holds each `edit` against them this way. It found 
 - `tests/faults.py` lets FFmpeg fail at its first start, its second, and so on, and kills calls at random moments. A
   sound that could not be read made a silent video that "passed all checks"; a look for faces that failed counted as
   "nobody is there", and was remembered. Both end with an error or a warning now.
+- A file is written under a hidden name and gets its own when it is whole. A call that is killed leaves no half of a
+  video behind that looks like a finished one, on Linux its FFmpeg ends with it, and the next call sweeps up.
 - A file that is written while its check fails is named: it is there, and it is not checked.
 
 ## A correction in seconds

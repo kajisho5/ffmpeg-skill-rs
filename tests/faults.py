@@ -128,6 +128,9 @@ def failing(program, folder, call, which, out):
 def killed(program, folder, call, out, times, rnd):
     r = run(program, folder, call)
     right, bad = print_of(os.path.join(folder, out)), []
+    # how long it takes with nothing kept from before: what was killed has kept nothing either
+    shutil.rmtree(os.path.join(folder, "cache"), ignore_errors=True)
+    os.remove(os.path.join(folder, out))
     began = time.monotonic()
     run(program, folder, call)
     long = time.monotonic() - began
@@ -155,6 +158,8 @@ def killed(program, folder, call, out, times, rnd):
         r = run(program, folder, call)
         if r.returncode or print_of(here) != right:
             bad.append(f"{how.name} after {after:.2f} s: the same call then ends with {r.returncode}: {r.stderr[-200:]}")
+        elif left := [n for n in os.listdir(folder) if ".ffskill-" in n]:
+            bad.append(f"{how.name} after {after:.2f} s: the same call then leaves {left}")
         elif time.monotonic() - began > 3 * long + 5:
             bad.append(f"{how.name} after {after:.2f} s: the same call then takes {time.monotonic() - began:.0f} s")
     return bad
@@ -191,7 +196,7 @@ def main():
                 found += b
                 starts += n
                 note.append(f"{n} {which}")
-            if i % 3 == 1 and a.kills:
+            if (i % 3 == 1 or a.only) and a.kills:
                 found += killed(program, folder, c, out, a.kills, rnd)
                 note.append(f"{a.kills} kills")
             print(f"{'ok ' if not found else 'BAD'} {c}  ({', '.join(note)})", flush=True)

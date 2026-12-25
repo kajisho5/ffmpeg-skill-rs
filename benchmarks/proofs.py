@@ -159,10 +159,10 @@ def long_talk(a):
     listed, one = run([a.program, "make", "short", a.long, "--sentences", "--json"])
     said = json.loads(listed.stdout)["sentences"] if listed.returncode == 0 else []
     keep, seconds = [], 0.0
-    for s in said:  # what an agent would choose: whole sentences, one after the other, under a minute
-        if len(str(s["text"])) > 40 and seconds + s["end"] - s["start"] < 55:
-            keep.append(str(s["number"]))
-            seconds += s["end"] - s["start"]
+    for number, long, text in said:  # what an agent would choose: whole sentences, one after the other, under a minute
+        if len(text) > 40 and seconds + long < 55:
+            keep.append(str(number))
+            seconds += long
     clip = a.out / "long_short.mp4"
     made, two = run([a.program, "make", "short", a.long, "-o", clip, "--keep", ",".join(keep), "--overwrite", "--json"])
     d = json.loads(made.stdout) if made.returncode == 0 else {}

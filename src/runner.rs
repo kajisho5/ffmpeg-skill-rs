@@ -237,7 +237,9 @@ fn capture_child(
     } else {
         (cmd.to_vec(), Default::default())
     };
-    let mut child = match Command::new(&cmd[0])
+    let mut program = Command::new(&cmd[0]);
+    crate::signals::ends_with_us(&mut program, sibling);
+    let mut child = match program
         .args(&cmd[1..])
         .envs(crate::gpu::child_env())
         .envs(sibling.then_some((WHOLE_ENV, "1")))
@@ -2296,11 +2298,45 @@ pub fn pin_aac_coder(cmd: Vec<String>) -> Vec<String> {
 
 pub use crate::lock::{Held, Lock, release_locks};
 
+/// Whether a command that writes `output` writes that one file: no pipe or device, no pictures by number, no
+/// playlist with its pieces. It is written under a hidden name and takes its own when it is whole, so that a
+/// run that is killed leaves no half of one behind.
+fn one_file(output: &str) -> bool {
+    let path = Path::new(output);
+    let ext = ext_of(&basename(output)).to_lowercase();
+    !output.starts_with('-')
+        && !output.starts_with("pipe:")
+        && !output.contains('%')
+        && !["", ".m3u8", ".mpd"].contains(&ext.as_str())
+        && (path.is_file() || std::fs::symlink_metadata(path).is_err())
+        && Path::new(&dirname(&abspath(output))).is_dir()
+}
+
+/// What runs that were killed have left of `output` under their hidden names.
+fn sweep_siblings(d: &str, stem: &str, ext: &str) {
+    let front = format!(".{stem}.ffskill-");
+    let Ok(all) = std::fs::read_dir(if d.is_empty() { "." } else { d }) else {
+        return;
+    };
+    for e in all.flatten() {
+        let name = e.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(&front)) else {
+            continue;
+        };
+        let pid = rest.strip_suffix(ext).unwrap_or("").split('-');
+        let pid = pid.filter_map(|p| p.parse::<i32>().ok()).next();
+        if pid.is_some_and(|p| p > 0 && !crate::signals::alive(p)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 pub fn reserve_sibling(output: &str) -> String {
     let (d, base) = (dirname(output), basename(output));
     let ext = ext_of(&base);
     let stem = &base[..base.len() - ext.len()];
     let pid = std::process::id();
+    sweep_siblings(&d, stem, &ext);
     let mut n = 1;
     loop {
         let name = format!(
@@ -2523,8 +2559,7 @@ fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
     let output = cmd.last().unwrap().clone();
     let _lock = Lock::take(&output);
     refuse_changed_output(&output, None);
-    let staged = Path::new(&output).is_file() && !st().written.contains(&realpath(&output));
-    let (exec_cmd, tmp) = if staged {
+    let (exec_cmd, tmp) = if one_file(&output) {
         let tmp = reserve_sibling(&output);
         let mut c = cmd.clone();
         *c.last_mut().unwrap() = tmp.clone();
@@ -2533,6 +2568,9 @@ fn run_told(cmd: Vec<String>, check: bool, echo: bool) -> Output {
         (cmd.clone(), None)
     };
     let (mut proc, mut tried) = run_at_an_even_size(exec_cmd.clone(), &output);
+    if let Some(tmp) = &tmp {
+        proc.stderr = proc.stderr.replace(tmp.as_str(), &output);
+    }
     if proc.code != 0
         && let Some((reason, cpu)) = crate::gpu::way_back(&tried, &proc.stderr)
     {

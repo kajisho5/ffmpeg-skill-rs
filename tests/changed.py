@@ -201,6 +201,8 @@ def nothing_is_made_without_an_end(run):
 
 @case
 def what_is_asked_for_is_done(run):
+    size = run("crop a.mp4 -o o.mp4 --rect 100x60+10+20")
+    assert (size["probe"]["video"]["width"], size["probe"]["video"]["height"]) == (100, 60) and "crop=100:60:10:20" in str(size["commands"])
     # 4.x wrote 48000 whatever was said, as soon as there was a picture
     assert run("join a.mp4 b.mp4 -o o.mp4 --sample-rate 22050")["probe"]["audio"]["sample_rate"] == 22050
     assert run("fit a.mp4 -o o.mp4 --width 160 --codec H265")["probe"]["video"]["codec"] == "hevc"
