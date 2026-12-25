@@ -306,6 +306,6 @@ mod tests {
         ];
         let commands = split(&lines.map(String::from));
         assert_eq!(commands[0].last().unwrap(), "/none/b c.mp4");
-        assert_eq!(unbound(&commands), ["/none/a.mp4"]);
+        assert_eq!(unbound(&commands), [abspath("/none/a.mp4")]);
     }
 }

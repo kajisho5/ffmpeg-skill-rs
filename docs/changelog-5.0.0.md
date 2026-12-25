@@ -58,3 +58,17 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 - Python. The scripts, `scripts/_contract.py` and `mcp/server.py` are gone: `ffmpeg-skill NAME`, `ffmpeg-skill tools --json`
   and `ffmpeg-skill mcp` take their place.
 - Other speech engines (`--engine` is taken and not used) and their environment variables.
+
+### Thanks
+
+To the people whose reports and pull requests are in this release. The program is new, so their code could not be taken as it
+was; what it was for is here, and tested.
+
+- @iiankitsingh: `fit --aspect 9:16` alone gives a frame that can be uploaded, and the table of sizes (#936)
+- @lvhaojie456: a mono cutaway in a 5.1 video is heard where it is placed (#947)
+- @thejesh23: a benchmark does not count as right what it has no way to check (#951)
+- @robert19001-cmyk: MCP schemas that strict clients accept (#948)
+- @M-Colley: the other tempos that fit are named (#895)
+- @romanized and @mr-codastic: frame rate, dither and colours of a GIF (#889, #892); @mr-codastic: interlaced sources (#894)
+- @zhangkom: stacked Thai marks (#879)
+- @wlzksilva: a Portuguese README (#835)

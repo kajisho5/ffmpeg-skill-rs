@@ -113,11 +113,19 @@ jobs:
         with:
           python-version: "3.13"
       - uses: ./.github/actions/ffmpeg
-      - run: cargo clippy --release -- -D warnings
-      - run: cargo test --release
       - run: cargo build --release
+      # each of these is run whatever the one before found: one round says all there is to say about a system
+      - run: cargo clippy --release -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --release
+        if: ${{ !cancelled() }}
       - run: python tests/changed.py --program target/release/ffmpeg-skill
+        if: ${{ !cancelled() }}
       - run: python tests/edit.py --program target/release/ffmpeg-skill --part ordinary,whole,moment,guessed,local --jobs 3
+        if: ${{ !cancelled() }}
       - run: python tests/mcp.py --program target/release/ffmpeg-skill
+        if: ${{ !cancelled() }}
       - run: python npm/build.py --try target/release/ffmpeg-skill
+        if: ${{ !cancelled() }}
       - run: python tests/compare.py --py reference --rs target/release --every 12
+        if: ${{ !cancelled() }}
