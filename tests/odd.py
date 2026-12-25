@@ -85,6 +85,8 @@ def call(rnd, all_, tool):
         if name in NOT or name in ("--output", "-o", "--json", "--json-brief", "--dry-run", "--overwrite", "--plan"):
             continue
         v = value(rnd, o)
+        if (tool, name, v) == ("loop", "--times", "1000"):
+            v = "30"  # a quarter of an hour of video, and as long to make as it should be
         words += [name] if v is None else [f"{name}={v}"] if v.startswith("-") else [name, v]
     if rnd.random() < 0.7:
         words.append("--dry-run")
