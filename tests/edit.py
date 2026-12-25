@@ -260,6 +260,7 @@ class Run:
             ("rgb.mp4 -o focus5.mp4 --frame 9:16", lambda f: colour(f) == "green"),
             # 720p is big enough for the size every place wants, and an upright video stays one wherever it goes
             ("hd.mp4 -o size1.mp4 --frame 9:16", lambda f: size(f) == (1080, 1920)),
+            ("rgb.mp4 -o size7.mp4 --frame 1:1", lambda f: size(f) == (360, 360)),
             ("up.mp4 -o size2.mp4 --for x", lambda f: size(f) == (720, 1280)),
             ("up.mp4 -o size3.mp4 --for youtube", lambda f: size(f) == (720, 1280)),
             ("up.mp4 -o size4.mp4 --for reels", lambda f: size(f) == (1080, 1920)),

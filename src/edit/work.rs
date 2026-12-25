@@ -311,7 +311,7 @@ fn frame_for(w: &Wish, (sw, sh): (f64, f64)) -> ((u32, u32), Fit) {
             match asked.and_then(usual) {
                 // the size such a frame is delivered in (1080x1920 from 720p on), unless that only blows a
                 // small picture up
-                Some(u) if w.place.is_some() || u.0 as f64 <= 3.0 * a => u,
+                Some(u) if w.place.is_some() || sw.min(sh) >= 720.0 || u.0 as f64 <= 2.0 * a => u,
                 _ => (even(a), even(b)),
             }
         }
