@@ -72,9 +72,10 @@ for `caption --font-size`.
 5.0 becomes `main` of kajisho5/ffmpeg-skill, so the name on npm, the links, the stars and the website stay.
 
 1. The last 4.x is kept on a branch of its own, `4.x`, for fixes.
-2. One pull request puts this tree in the place of the Python one. From 4.x stay: `CHANGELOG.md`, `PRIVACY.md`,
-   `CODE_OF_CONDUCT.md`, the footage, the pictures the website uses, and the manifests of the plugin markets
-   with 5.0's text. The commit names the authors of the outside pull requests 5.0 takes over (#936, #947, #951, #895, #892,
+2. One pull request puts this tree in the place of the Python one, its workflows included: 4.x's own `release.yml` would
+   go on making 4.x releases. `CHANGELOG.md` stays, with 5.0.0 on top. The last commit of the pull request sets the
+   version, so `main` never tells of a 5.0 that npm does not have for longer than the release takes, and the
+   website follows once the release is out. The commit names the authors of the outside pull requests 5.0 takes over (#936, #947, #951, #895, #892,
    #879) as co-authors.
 3. The release job builds five programs (Linux x64 and arm64, macOS arm64 and x64, Windows x64, which Windows on
    ARM runs too), runs the tests on the system each is for, packs them with `npm/build.py`, publishes to npm and
