@@ -622,6 +622,16 @@ def outcome(tool, o, new=False):
         o["doc"].pop("preview", None)
     if tool == "check" and isinstance(o.get("stdout"), str):
         o["stdout"] = _table(o["stdout"])
+    if tool == "loudness":
+        # a filter's figures: their last digits are the system's own sine
+        def short(v):
+            if isinstance(v, str):
+                return re.sub(r"-?\d+\.\d{9,}(e-?\d+)?", lambda m: f"{float(m[0]):.9g}", v)
+            return [short(x) for x in v] if isinstance(v, list) else v
+        if isinstance(o.get("doc"), dict) and "commands" in o["doc"]:
+            o["doc"]["commands"] = short(o["doc"]["commands"])
+        if "said" in o:
+            o["said"] = short(o["said"])
     if "sidecars" in o:
         o["sidecars"] = {k: re.sub(r'"sequence_frames_sha256": "[0-9a-f]{64}"', '"sequence_frames_sha256": ""', v)
                          for k, v in o["sidecars"].items()}
