@@ -34,9 +34,9 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 
 ### Changed
 
-- Quicker, on 65 seconds of 1920x1080 talk and four cores: cut, vertical, captions and loudness together 92.7 s → 18.7 s;
-  loudness 16.8 s → 4.3 s; pauses out 39.7 s → 16.6 s; captions 51.6 s → 28.1 s. A title or a word corrected in a clip of
-  `make short`: 22 s → 8 s (`benchmarks/speed.py`).
+- Quicker, on 65 seconds of 1920x1080 talk and four cores: cut, vertical, captions and loudness together 83.3 s → 17.3 s;
+  loudness 15.6 s → 4.1 s; pauses out 38.2 s → 15.2 s; captions 49.0 s → 25.2 s. A title or a word corrected in a clip of
+  `make short`: 24 s → 6 s (`benchmarks/speed.py`).
 - What an agent reads first is 6,614 characters, down from 15,475. The 24 everyday requests of `benchmarks/tasks.py` take
   6,157 written tokens, down from 24,666, and come out right 72 times of 72, up from 67.
 - The MCP server is `ffmpeg-skill mcp`: four tools, plain schemas (#948), one form of a call (#853).

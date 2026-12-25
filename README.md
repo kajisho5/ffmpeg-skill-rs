@@ -171,15 +171,15 @@ The same jobs on the same 65 seconds of talk (1920x1080), four processor cores, 
 
 | | 4.40 | 5.0 | |
 |---|---|---|---|
-| Cut, vertical, captions and loudness together | 92.7 s (three calls) | **18.7 s** (one call) | 5.0× |
-| The loudness set | 16.8 s | **4.3 s** | 3.9× |
-| Pauses taken out | 39.7 s | **16.6 s** | 2.4× |
-| Vertical for Shorts | 66.0 s | **29.8 s** | 2.2× |
-| 30 seconds of it, to the frame | 21.5 s | **9.9 s** | 2.2× |
-| Captions on the picture | 51.6 s | **28.1 s** | 1.8× |
-| One picture of its moments | 3.6 s | **2.4 s** | 1.5× |
+| Cut, vertical, captions and loudness together | 83.3 s (three calls) | **17.3 s** (one call) | 4.8× |
+| The loudness set | 15.6 s | **4.1 s** | 3.8× |
+| Pauses taken out | 38.2 s | **15.2 s** | 2.5× |
+| Vertical for Shorts | 67.0 s | **28.6 s** | 2.3× |
+| 30 seconds of it, to the frame | 24.5 s | **10.4 s** | 2.4× |
+| Captions on the picture | 49.0 s | **25.2 s** | 1.9× |
+| One picture of its moments | 4.0 s | **2.5 s** | 1.6× |
 
-Another title, or a word corrected in the captions of a clip `make short` made: only the stretches that changed are encoded, 8 s instead of 22 s. [Measure it yourself](benchmarks/speed.py).
+Another title, or a word corrected in the captions of a clip `make short` made: only the stretches that changed are encoded, 6 s instead of 24 s. [Measure it yourself](benchmarks/speed.py).
 
 ## What is inside
 

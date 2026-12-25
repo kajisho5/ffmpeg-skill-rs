@@ -145,10 +145,16 @@ def again(a):
     """Another title and another colour: what was heard and seen is kept."""
     call = [a.program, "make", "short", a.footage / "ai_talk_en.mp4", "-o", a.out / "again.mp4", "--overwrite"]
     env = dict(os.environ, FFMPEG_SKILL_CACHE=tempfile.mkdtemp())
+    def kept():
+        """What was heard and seen, each as the file it was written to: one written anew is another file. (Its time tells when it was last used.)"""
+        files = [f for f in Path(env["FFMPEG_SKILL_CACHE"]).rglob("*") if f.name.startswith(("heard-", "seen-", "voice-", "words-"))]
+        return {f.name: f.stat().st_ino for f in files}
     first, slow = run(call, env=env)
+    before = kept()
     second, quick = run([*call, "--title", "Three ideas", "--accent", "orange"], env=env)
+    after = kept()
     shutil.rmtree(env["FFMPEG_SKILL_CACHE"], ignore_errors=True)
-    yield "the second call takes less than half as long", first.returncode == second.returncode == 0 and quick < slow / 2, [slow, quick]
+    yield "the second call listens and looks no more", first.returncode == second.returncode == 0 and before == after and len(before) > 1 and quick < slow, [slow, quick, sorted(n.split("-")[0] for n in before)]
 
 
 def long_talk(a):
