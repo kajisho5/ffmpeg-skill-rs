@@ -635,9 +635,11 @@ def outcome(tool, o, new=False):
             o["said"] = [x for x in o["said"] if not twice.match(str(x))]
         doc = o.get("doc")
         if isinstance(doc, dict) and isinstance(doc.get("notes"), list):
-            doc["notes"] = [n for n in doc["notes"] if not twice.match(str(n))]
-            if not doc["notes"]:
-                del doc["notes"]
+            rest = [n for n in doc["notes"] if not twice.match(str(n))]
+            if len(rest) < len(doc["notes"]):
+                doc["notes"] = rest
+                if not rest:
+                    del doc["notes"]
     if "order" in o:
         o["order"] = ["command_count" if k == "commands" else k for k in o["order"]]
     if new and tool == "export" and "said" in o:
