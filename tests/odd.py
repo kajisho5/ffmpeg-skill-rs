@@ -3,9 +3,10 @@
 
     python3 tests/odd.py --program target/release/ffmpeg-skill [--count 2000] [--seed 1] [--tool overlay] [--jobs 3]
 
-Each call takes one tool, or edit, and one to four of its options with values of the right kind, of the wrong kind and
+First every option of every tool by itself, with the values its help names: these run to their end. Then each call
+takes one tool, or edit, and one to four of its options with values of the right kind, of the wrong kind and
 at the edges. It may be refused, with a reason. It may not end in an internal error, hang, say that it wrote a file that
-is not there, or answer --json with something that is no JSON. A call that does is printed and can be run again:
+is not there, leave a file of its own behind, or answer --json with something that is no JSON. A call that does is printed and can be run again:
 the folder with the files is kept with --keep."""
 import argparse
 import json
@@ -60,6 +61,25 @@ def files(d):
     (d / "r.json").write_text(json.dumps({"steps": [["fit", "{in}", "-o", "{out}", "--width", "32"]]}))
 
 
+def shown(o):
+    """The values an option's own help names: after e.g., in quotes, or in a list (sns-short, youtube-talk)."""
+    told = re.findall(r"e\.g\. '?([^\s,;')]+)|[\"']([^\"']{1,40})[\"']", o["help"])
+    return [a or b for a, b in told] + re.findall(r"(?<![\w-])[a-z0-9]+(?:-[a-z0-9]+)+(?![\w-])", o["help"])
+
+
+def one_by_one(all_, names):
+    """Every option of every tool alone, with the values that ought to be right: these go all the way through."""
+    for tool in names:
+        for o in all_[tool]:
+            name = next((n for n in o["names"] if n.startswith("--")), o["names"][0])
+            if name in NOT or name in ("--help", "--dry-run", "--output", "--json", "--json-brief", "--plan"):
+                continue
+            right = {"whole number": ["2"], "number": ["0.5", "2"], "time": ["0.5"]}.get(o["takes"], [])
+            values = [None] if o["takes"] == "nothing" else (o.get("choices") or list(dict.fromkeys(shown(o)))[:5] + right or ["a.mp4"])
+            for v in values:
+                yield [tool, *BASE.get(tool, "a.mp4 -o O.mp4").split(), name] + ([] if v is None else [str(v)]) + ["--json"]
+
+
 def value(rnd, o):
     if o["takes"] == "nothing":
         return None
@@ -67,8 +87,7 @@ def value(rnd, o):
         return rnd.choice(o.get("choices") or TEXT) if rnd.random() < 0.95 else "abc"
     if rnd.random() < 0.08:
         return rnd.choice(TEXT)
-    told = re.findall(r"e\.g\. '?([^\s,;')]+)|[\"']([^\"']{1,40})[\"']", o["help"])
-    told = [a or b for a, b in told]
+    told = shown(o)
     # a value the help itself shows, now and then: that is what gets past the first look
     if told and rnd.random() < 0.4:
         return rnd.choice(told)
@@ -110,10 +129,18 @@ def wrong(program, words, base, at, env):
             except ValueError:
                 return "--json gives no JSON: " + r.stdout[:200]
             out = doc.get("output") if isinstance(doc, dict) else None
-            if r.returncode == 0 and "--dry-run" not in words and isinstance(out, str) and out and not (at / out).exists():
+            if r.returncode == 0 and not ({"--dry-run", "--plan"} & set(words)) and isinstance(out, str) and out and not (at / out).exists():
                 return f"it says it wrote {out}, which is not there"
             if r.returncode == 0 and isinstance(doc, dict) and doc.get("status") == "failed":
                 return "failed, and exit 0"
+        if own := re.search(r"[^\s'\"]*ffskill[^\s'\"]*: (Invalid data|No such file)[^\n]*", said):
+            return "it could not read a file of its own: " + own[0]
+        if left := [f.name for f in at.rglob("*ffskill*") if not f.name.startswith(".ffskill-audit")]:
+            return f"it leaves {', '.join(left)} behind"
+        if r.returncode and "--dry-run" not in words:
+            stays = [f.name for f in at.glob("O.*") if f.name not in said]
+            if stays:
+                return f"it failed, and {', '.join(stays)} is there without a word"
         if r.returncode and not said.strip():
             return f"exit {r.returncode} without a word"
         return None
@@ -129,6 +156,7 @@ def main() -> int:
     ap.add_argument("--count", type=int, default=2000)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--tool")
+    ap.add_argument("--odd-only", action="store_true", help="leave out the first part: each option by itself, with a right value")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--keep", help="write the files the calls use into this folder, and leave it")
     a = ap.parse_args()
@@ -141,7 +169,8 @@ def main() -> int:
     files(base)
     env = dict(os.environ, FFMPEG_SKILL_CACHE="off", FFMPEG_SKILL_TIMEOUT="30")  # it stops its own ffmpeg then
     rnd = random.Random(a.seed)
-    calls = [call(rnd, all_, names[i % len(names)]) for i in range(a.count)]
+    calls = [] if a.odd_only else list(one_by_one(all_, names))
+    calls += [call(rnd, all_, names[i % len(names)]) for i in range(a.count)]
     seen, bad = {}, 0
     with ThreadPoolExecutor(a.jobs) as pool:
         for words, why in zip(calls, pool.map(lambda n: wrong(program, n[1], base, work / str(n[0]), env), enumerate(calls))):
@@ -152,7 +181,7 @@ def main() -> int:
                 if seen[kind] <= 2:
                     print(f"WRONG {json.dumps(words, ensure_ascii=False)[:600]}\n      {why[:400]}", flush=True)
     shutil.rmtree(work, ignore_errors=True)
-    print(f"{a.count - bad} of {a.count} calls end as they may")
+    print(f"{len(calls) - bad} of {len(calls)} calls end as they may")
     return bool(bad)
 
 
