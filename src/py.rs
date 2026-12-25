@@ -112,6 +112,16 @@ pub fn py_str(v: &serde_json::Value) -> String {
     }
 }
 
+/// A value in a sentence for somebody to read.
+pub fn in_words(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match v {
+        Value::Null => "unknown".into(),
+        Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
+        other => py_str(other),
+    }
+}
+
 /// int(text) with Python's syntax (sign, underscores between digits, surrounding whitespace),
 /// a value past i128 held at +-10^30; None where int() raises ValueError.
 pub fn py_int_clamped(text: &str) -> Option<i128> {

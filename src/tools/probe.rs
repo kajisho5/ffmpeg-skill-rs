@@ -10,7 +10,7 @@ use crate::cutting::keyframe_times;
 use crate::decision::{time_arg, truthy};
 use crate::py::g;
 use crate::state::{DieOpts, die, die_with, st};
-use crate::{compact, pretty, py_float, round_to};
+use crate::{compact, pretty, round_to};
 use serde_json::{Value, json};
 
 const TOOL: &str = "probe";
@@ -76,22 +76,7 @@ fn compact_line(r: &Value) -> String {
     if r["dry_run"] == true {
         return format!("{file}: not measured (pending input)");
     }
-    let s = |v: &Value| match v {
-        Value::Null => "None".to_string(),
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n
-            .as_i64()
-            .map(|i| i.to_string())
-            .unwrap_or_else(|| py_float(n.as_f64().unwrap_or(0.0))),
-        Value::Bool(b) => {
-            if *b {
-                "True".into()
-            } else {
-                "False".into()
-            }
-        }
-        other => other.to_string(),
-    };
+    let s = crate::py::in_words;
     let mut line = match r["duration"].as_f64() {
         Some(d) => format!("{file}: {d:.3}s"),
         None => format!("{file}: ?s"),

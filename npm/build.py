@@ -95,6 +95,8 @@ def here():
 
 def attempt(program: Path):
     """Pack, install from the packed file alone, and start it by its name."""
+    if os.name == "nt" and not program.exists():
+        program = program.with_name(program.name + ".exe")
     npm, npx = shutil.which("npm"), shutil.which("npx")
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)

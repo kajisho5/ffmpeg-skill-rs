@@ -1100,11 +1100,13 @@ pub fn sound_scope(
     if !differ.is_empty() {
         notes.push(format!("--expect-audio-changed: the two files are not encoded alike ({differ}), so part of what was measured is the encoder's difference, not the edit"));
     }
+    let quiet = w.quiet.map_or("no unchanged window".into(), |q| {
+        format!("largest unchanged window {} dB", py_float(q))
+    });
     let floor = format!(
-        "floor {} dB against the signal and {} dB of level, largest unchanged window {} dB",
+        "floor {} dB against the signal and {} dB of level, {quiet}",
         g(AUDIO_REL_DB),
         g(AUDIO_LEVEL_DB),
-        w.quiet.map_or("None".into(), py_float)
     );
     if let Some(first) = undeclared.first() {
         let n = first["windows"].as_u64().unwrap_or(0) as usize;

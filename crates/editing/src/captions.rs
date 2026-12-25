@@ -134,11 +134,26 @@ pub fn balanced(
     style: &Style,
     letters: &mut impl Measure,
 ) -> Vec<String> {
-    let parts = breaks::pieces(text, language);
-    let wide: Vec<f32> = {
+    let (mut parts, mut wide) = (vec![], vec![]);
+    {
         let mut width = spaced(letters, style);
-        parts.iter().map(|p| width(p)).collect()
-    };
+        for p in breaks::pieces(text, language) {
+            let w = width(&p);
+            let small = match breaks::has_to_break(&p, w, widest) {
+                true => breaks::apart(&p),
+                false => vec![],
+            };
+            if small.len() < 2 {
+                wide.push(w);
+                parts.push(p);
+                continue;
+            }
+            for s in small {
+                wide.push(width(&s));
+                parts.push(s);
+            }
+        }
+    }
     let total: f32 = wide.iter().sum();
     let wanted = (total / widest).ceil().max(1.0);
     let goal = (total / wanted * 1.12).min(widest);

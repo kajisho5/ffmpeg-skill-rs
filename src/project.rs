@@ -212,7 +212,7 @@ fn check_keys(obj: &Value, schema: &str, label: &str) {
 
 /// `{value!r:.60}`
 pub fn repr60(v: &Value) -> String {
-    json_repr(v).chars().take(60).collect()
+    crate::fitting::json_said(v).chars().take(60).collect()
 }
 
 fn got(v: &Value) -> String {

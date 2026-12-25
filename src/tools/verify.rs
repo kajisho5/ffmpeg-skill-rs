@@ -762,15 +762,22 @@ pub fn main() {
         );
         let g = |x: &Value, k: &str| py_str(x.get(k).unwrap_or(&Value::Null));
         lines.push(format!("## {}", py_str(&e["file"])));
-        let mut l = format!(
-            "{}s, {} {}x{} @ {} {}",
-            g(p, "duration"),
-            g(v, "codec"),
-            g(v, "width"),
-            g(v, "height"),
-            g(v, "fps"),
-            g(v, "pix_fmt")
-        );
+        let mut l = match p.get("duration").filter(|d| !d.is_null()) {
+            Some(d) => format!("{}s, ", py_str(d)),
+            None => "length unknown, ".into(),
+        };
+        l += &if v.get("codec").is_some_and(truthy) {
+            format!(
+                "{} {}x{} @ {} {}",
+                g(v, "codec"),
+                g(v, "width"),
+                g(v, "height"),
+                g(v, "fps"),
+                g(v, "pix_fmt")
+            )
+        } else {
+            "no picture".into()
+        };
         if v.get("hdr_format").is_some_and(truthy) {
             l += &format!(" [{}]", g(v, "hdr_format"));
         }
@@ -780,7 +787,11 @@ pub fn main() {
         if v.get("rotation").is_some_and(truthy) {
             l += &format!(" rot {}", g(v, "rotation"));
         }
-        l += &format!(", audio {} {}ch", g(au, "codec"), g(au, "channels"));
+        l += &if au.get("codec").is_some_and(truthy) {
+            format!(", audio {} {}ch", g(au, "codec"), g(au, "channels"))
+        } else {
+            ", no sound".into()
+        };
         lines.push(l);
         lines.push(String::new());
         lines.push("| step | result | time | error |".into());

@@ -459,6 +459,15 @@ pub fn cfr_filter_seek(meta: &Value, seek: f64) -> String {
 }
 
 /// repr() of a JSON value as Python prints the dict/list json.loads made of it.
+/// [`json_repr`] for a sentence: a value that is not there, and yes and no, in JSON's own words.
+pub fn json_said(v: &Value) -> String {
+    match v {
+        Value::Null => "nothing".into(),
+        Value::Bool(b) => b.to_string(),
+        other => json_repr(other),
+    }
+}
+
 pub fn json_repr(v: &Value) -> String {
     match v {
         Value::Null => "None".into(),

@@ -183,7 +183,7 @@ def main() -> int:
     wanted = [c for c in cases() if args.only in c[1] and args.tool in (None, c[0])]
     if args.quick:
         wanted = [(t, n, a + ["--dry-run"]) for t, n, a in wanted]
-    work = Path(tempfile.mkdtemp(prefix="ffskill-words-"))
+    work = Path(tempfile.mkdtemp(prefix="ffskill-words-")).resolve()  # as the tools say it: no RUNNER~1
     fixtures(work / "fx", wanted)
     tools = compare.named_tools(Path(args.rs).resolve(), work / "tools")
 

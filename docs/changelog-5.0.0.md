@@ -44,6 +44,9 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 ### Fixed
 
 - `fit --aspect 9:16` gives 1080x1920 instead of a small picture with bars (#860, #936).
+- A caption without a place to break (Chinese between Japanese lines, Korean without spaces, a long address) goes on in the
+  next line; a long word drawn smaller keeps its first and last letters.
+- `edit --frame 9:16` gives 1080x1920 from 720p on, and an upright video stays upright with `--for x`, `linkedin` and `youtube`.
 - A second sound track that is left out is named by every command (#935, #939).
 - A mono cutaway in a 5.1 video is heard where it is placed (#947).
 - `render --init` and `--write-project` write nothing in a dry run (#942); six more from #940.

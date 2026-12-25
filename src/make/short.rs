@@ -458,6 +458,12 @@ pub fn main() {
     let mut e = wanted(&a);
     let src = Source::open(&a.input);
     src.first_track_only();
+    let wide =
+        editing::places::place(&e.place).is_some_and(|p| !["9:16", "4:5"].contains(&p.frame));
+    if e.frame.is_none() && wide && src.shown.0 < src.shown.1 {
+        // every place takes an upright picture as it is
+        e.frame = Some("9:16".into());
+    }
     let output = text("output").unwrap_or_else(|| super::output_for(&a.input, &e));
     let part = text("part").map(|p| part_of(&p));
     if part.is_some() && !a.flag("sentences") {

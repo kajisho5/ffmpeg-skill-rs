@@ -356,6 +356,17 @@ impl Server {
             }
             std::thread::sleep(Duration::from_millis(5));
         };
+        // on Windows it was ended at once and had no time to clean up
+        if job.dropped.load(Ordering::SeqCst) {
+            // and there FFmpeg's file is free a moment after FFmpeg is gone
+            for wait in [0, 200] {
+                if cfg!(windows) || wait == 0 {
+                    std::thread::sleep(Duration::from_millis(wait));
+                    let files = words.iter().filter(|w| w.contains('.'));
+                    files.for_each(|w| ffskill::runner::sweep_left(w));
+                }
+            }
+        }
         Ok((
             format!("{}\n{}", first.trim_end(), rest.trim_end())
                 .trim()

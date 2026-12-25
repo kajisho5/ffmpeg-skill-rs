@@ -1482,7 +1482,7 @@ pub fn main() {
             } else {
                 die(format!(
                     "recipe step names no tool of ffmpeg-skill: {} (a tool's name, like 'silence')",
-                    crate::fitting::json_repr(&step[0])
+                    crate::fitting::json_said(&step[0])
                 ));
             }
         }

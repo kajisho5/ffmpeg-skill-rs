@@ -452,7 +452,11 @@ pub fn execute(plan: &Value, path: &str) -> ! {
             );
         }
     }
-    let shown = py_text(&output);
+    let shown = if output.is_null() {
+        String::new()
+    } else {
+        format!(": {}", py_text(&output))
+    };
     let unrun = check_not_run(&check);
     if failed {
         let rows = failed_rows(&check);
@@ -462,7 +466,7 @@ pub fn execute(plan: &Value, path: &str) -> ! {
             "content".into()
         };
         info(&format!(
-            "plan done: {shown}, but the {label} check {}",
+            "plan done{shown}, but the {label} check {}",
             match &unrun {
                 Some(u) => format!("could not run, so nothing was checked: {u}"),
                 None if rows.is_empty() => "failed".into(),
@@ -472,7 +476,7 @@ pub fn execute(plan: &Value, path: &str) -> ! {
     } else {
         let advised = guidance_warns(&check);
         info(&format!(
-            "plan done: {shown}{}",
+            "plan done{shown}{}",
             if advised.is_empty() {
                 String::new()
             } else {

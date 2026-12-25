@@ -143,6 +143,35 @@ pub fn units(words: &[Word], language: &str) -> Vec<Unit> {
     out
 }
 
+/// A unit no line has room for, in parts half a line long, each with its share of the time.
+fn apart(u: Unit, widest: f32, width: &mut impl FnMut(&str) -> f32) -> Vec<Unit> {
+    if !breaks::has_to_break(&u.text, width(&u.text), widest) {
+        return vec![u];
+    }
+    let mut texts: Vec<String> = vec![];
+    for s in breaks::apart(&u.text) {
+        match texts.last_mut() {
+            Some(t) if width(&format!("{t}{s}")) <= widest / 2.0 => t.push_str(&s),
+            _ => texts.push(s),
+        }
+    }
+    let all = u.text.chars().count().max(1) as f64;
+    let mut from = 0;
+    let at = |n: usize| u.start + (u.end - u.start) * n as f64 / all;
+    texts
+        .into_iter()
+        .map(|text| {
+            let start = at(from);
+            from += text.chars().count();
+            Unit {
+                text,
+                start,
+                end: at(from),
+            }
+        })
+        .collect()
+}
+
 /// Words nobody ends a line on: they lean on the next one.
 fn leans(word: &str) -> bool {
     matches!(
@@ -244,7 +273,16 @@ pub fn pages(
     shape: &Shape,
     mut width: impl FnMut(&str) -> f32,
 ) -> Vec<Page> {
-    let units = units(words, language);
+    let mut units = units(words, language);
+    if units
+        .iter()
+        .any(|u| breaks::has_to_break(&u.text, width(&u.text), shape.widest))
+    {
+        units = units
+            .into_iter()
+            .flat_map(|u| apart(u, shape.widest, &mut width))
+            .collect();
+    }
     let n = units.len();
     if n == 0 {
         return vec![];
@@ -381,7 +419,8 @@ fn tidy(page: &mut Page, unspaced: bool, kept: bool) {
                 if !kept && end && i + 1 == lines && !t.ends_with("...") && !t.ends_with("..") {
                     t = t.trim_end_matches(['.', ',', ';', ':']).to_string();
                 }
-                if !end {
+                // a word that came apart goes on without one
+                if !end && u.text.ends_with(char::is_whitespace) {
                     t.push(' ');
                 }
             }
@@ -439,6 +478,31 @@ mod tests {
             [vec![0.5, 4.0], vec![1.5, 4.6]]
         );
         assert_eq!(told(&[(1.0, 9.0), (0.0, 9.0), (2.0, 9.0)]).len(), 3);
+    }
+
+    #[test]
+    fn what_has_no_place_to_break_comes_apart_and_nothing_is_lost() {
+        let said = "이영상에서인물이어떻게걷는지함께살펴보고결과를확인합니다";
+        let shape = Shape {
+            widest: 9.0,
+            ..Shape::subtitles(9.0, 2)
+        };
+        let one = [Word {
+            text: said.into(),
+            start: 0.0,
+            end: 4.0,
+            sure: 1.0,
+        }];
+        let of = |t: &str| t.trim_end().chars().count() as f32;
+        let pages = pages(&one, "ko", &shape, of);
+        let lines: Vec<String> = pages
+            .iter()
+            .flat_map(|p| &p.lines)
+            .map(|l| l.iter().map(|u| u.text.as_str()).collect())
+            .collect();
+        assert_eq!(lines.concat(), said);
+        assert!(lines.iter().all(|l| of(l) <= 9.0), "{lines:?}");
+        assert!(pages.windows(2).all(|p| p[0].end <= p[1].start + 1e-9));
     }
 
     #[test]

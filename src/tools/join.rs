@@ -1155,7 +1155,7 @@ fn join_audio(c: &Call, metas: &[Value], book: &mut Book) {
         "wrote {output} ({}, {}, audio {} {channels}ch {rate}Hz, {n} clips, {})",
         fmt_secs(r["duration"].as_f64()),
         expected_text(expected),
-        py_str(&au["codec"]),
+        crate::py::in_words(&au["codec"]),
         if d != 0.0 { "crossfade" } else { "butt join" }
     ));
     let overlap = book.overlap_report(&durs, expected);

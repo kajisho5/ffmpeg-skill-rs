@@ -20,7 +20,7 @@ use crate::decision::{
 use crate::emit::emit;
 use crate::levels::{LEGAL_RANGE_CHOICES, analyze_levels, legal_limits, measure_signal_range};
 use crate::probe::{Role, probe, size_said};
-use crate::py::{g, py_str};
+use crate::py::{g, in_words, py_str};
 use crate::runner::{
     absent_word, carried_stream_maps, ext_of, fail_if_classified, ffmpeg_base, require_tool,
     run_ffmpeg, run_keeping_subtitles, run_quiet,
@@ -732,7 +732,7 @@ pub fn main() {
         let r = probe(&output, Role::Output);
         info(&format!(
             "wrote {output} (dolby_vision={})",
-            py_str(&crate::emit::result_video(&output, &r)["dolby_vision"])
+            in_words(&crate::emit::result_video(&output, &r)["dolby_vision"])
         ));
         emit(&output, vec![]);
         return;
@@ -751,8 +751,8 @@ pub fn main() {
         if !truthy(&v["bt2020_or_hdr"]) && !force {
             die(format!(
                 "{input} is not tagged as HDR (transfer={}, primaries={}). Use --force to tone-map anyway.",
-                py_str(&v["color_transfer"]),
-                py_str(&v["color_primaries"])
+                in_words(&v["color_transfer"]),
+                in_words(&v["color_primaries"])
             ));
         }
         let (sdr_path, sdr_note);
@@ -914,8 +914,8 @@ pub fn main() {
         "wrote {output} ({}, {}, {}/{}, {tag})",
         fmt_secs(r["duration"].as_f64()),
         size_said(rv),
-        py_str(&rv["color_transfer"]),
-        py_str(&rv["color_primaries"])
+        in_words(&rv["color_transfer"]),
+        in_words(&rv["color_primaries"])
     ));
     let mut extra: Vec<(String, Value)> = vec![("dropped_non_av_streams".into(), json!(dropped))];
     extra.extend(sdr_extra);

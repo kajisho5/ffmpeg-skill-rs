@@ -49,7 +49,7 @@ class Box:
         argv = shlex.split(words) if isinstance(words, str) else list(words)
         more = (["--json"] if json_ else []) + ([] if "--no-overwrite" in argv else ["--overwrite"])
         p = subprocess.run([str(self.program), *[a for a in argv if a != "--no-overwrite"], *more], cwd=self.at,
-                           capture_output=True, text=True, env=dict(os.environ, **(env or {})), input=stdin)
+                           capture_output=True, text=True, encoding="utf-8", env=dict(os.environ, **(env or {})), input=stdin)
         assert p.returncode == fails, f"{shlex.join(argv)}: exit {p.returncode}, not {fails}\n{p.stdout[-600:]}\n{p.stderr[-600:]}"
         self.said = p.stderr
         return json.loads(p.stdout) if json_ else p.stdout
@@ -332,7 +332,7 @@ def options_that_do_nothing_are_taken_and_not_shown(run):
     run("export a.mp4 -o o.mp4 --preset h265 --allow-long --normalize", fails=1)  # --normalize still needs a place
     for tool, words in (("cut", ("--keep-hevc", "--edit-list")), ("export", ("--allow-long", "--normalize,")), ("redact", ("--rect",)),
                         ("audio", ("--denoise-strength", "--fast")), ("freeze", ("--mode",)), ("caption", ("--wrap",))):
-        shown = subprocess.run([str(run.program), tool, "--help"], capture_output=True, text=True).stdout
+        shown = subprocess.run([str(run.program), tool, "--help"], capture_output=True, text=True, encoding="utf-8").stdout
         for w in words:
             assert w not in shown, (tool, w)
     assert "preview" not in run("audio a.mp4 -o o.mp4 --gain -3 --fast")
@@ -440,7 +440,7 @@ def a_size_is_said_once_and_as_shown(run):
 
 @case
 def every_tool_can_be_read_by_a_program(run):
-    d = json.loads(subprocess.run([str(run.program), "tools", "--json"], capture_output=True, text=True).stdout)
+    d = json.loads(subprocess.run([str(run.program), "tools", "--json"], capture_output=True, text=True, encoding="utf-8").stdout)
     tools = {t["name"]: t for t in d["tools"]}
     assert len(tools) == 42 and all(t["about"] and t["call"].startswith(f"ffmpeg-skill {n} ") for n, t in tools.items()), list(tools)
     of = {o["names"][0]: o for o in tools["cut"]["options"]}

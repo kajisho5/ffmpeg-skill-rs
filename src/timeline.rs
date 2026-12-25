@@ -405,8 +405,8 @@ pub fn build<'a>(
     if want_w.is_some_and(|w| w <= 0) || want_h.is_some_and(|h| h <= 0) {
         return Err(format!(
             "frame width/height must be positive, got {} x {}",
-            json_repr(&frame["width"]),
-            json_repr(&frame["height"])
+            crate::fitting::json_said(&frame["width"]),
+            crate::fitting::json_said(&frame["height"])
         ));
     }
     let (src_w, src_h) = picture(first).unwrap_or((1920, 1080));

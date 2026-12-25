@@ -199,6 +199,8 @@ class Run:
         x = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"]
         third = "color=red:s=426x360:r=25:d=2[a];color=lime:s=428x360:r=25:d=2[b];color=blue:s=426x360:r=25:d=2[c];[a][b][c]hstack=3,scale=1280:360"
         ff("-filter_complex", third, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(d / "rgb.mp4"))
+        for name, shape in (("hd", "1280x720"), ("up", "720x1280")):
+            ff(*_V, f"testsrc2=s={shape}:r=25:d=1", *_A, "sine=f=440:d=1:sample_rate=48000", *x, str(d / f"{name}.mp4"))
         for name, grey, hz in (("light", "0xb0b0b0", 300), ("dark", "0x707070", 500)):
             ff(*_V, f"color={grey}:s=320x180:r=25:d=3", *_A, f"sine=f={hz}:d=3:sample_rate=48000", *x, str(d / f"{name}.mp4"))
         # the brightness says the time, ten levels a second; a tone from 2 s to 5 s of 7, and a hum
@@ -245,6 +247,9 @@ class Run:
             """White letters in this part of the picture."""
             y = planes(name, t)[0]
             return max(y[r * 160 + c] for r in range(int(rows[0] * 160), int(rows[1] * 160)) for c in range(int(cols[0] * 160), int(cols[1] * 160))) > 215
+        def size(name):
+            v = next(s for s in raw(name)["streams"] if s["codec_type"] == "video")
+            return v["width"], v["height"]
         whole = (0.0, 1.0)
         # what to call, and what the file then has to show
         all_ = [
@@ -253,6 +258,13 @@ class Run:
             ("rgb.mp4 -o focus3.mp4 --frame 9:16 --focus 1100,50", lambda f: colour(f) == "blue"),
             ("rgb.mp4 -o focus4.mp4 --frame 9:16 --focus 15%", lambda f: colour(f) == "red"),
             ("rgb.mp4 -o focus5.mp4 --frame 9:16", lambda f: colour(f) == "green"),
+            # 720p is big enough for the size every place wants, and an upright video stays one wherever it goes
+            ("hd.mp4 -o size1.mp4 --frame 9:16", lambda f: size(f) == (1080, 1920)),
+            ("up.mp4 -o size2.mp4 --for x", lambda f: size(f) == (720, 1280)),
+            ("up.mp4 -o size3.mp4 --for youtube", lambda f: size(f) == (720, 1280)),
+            ("up.mp4 -o size4.mp4 --for reels", lambda f: size(f) == (1080, 1920)),
+            ("up.mp4 -o size5.mp4 --for x --frame 1:1", lambda f: size(f) == (1080, 1080)),
+            ("hd.mp4 -o size6.mp4 --for x", lambda f: size(f) == (1080, 1080)),
             ("light.mp4 dark.mp4 -o melt1.mp4 --crossfade 1", lambda f: near(long(f), 5, 0.08) and near(grey(f, 1.8), 167, 3) and near(grey(f, 2.5), 139, 4)
              and near(grey(f, 3.2), 112, 3) and near(tone(f, 300, 2.4, 2.6), tone(f, 300, 1, 2) - 3, 1.2) and tone(f, 500, 1, 1.9) < -60),
             ("ramp.mp4@0-2,4-6 -o melt2.mp4 --crossfade 0.5", lambda f: near(long(f), 3.5, 0.08) and near(grey(f, 1.0), 50, 2) and near(grey(f, 2.5), 90, 2)),

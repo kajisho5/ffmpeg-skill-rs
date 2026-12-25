@@ -12,6 +12,7 @@ use editing::captions::Frame;
 use editing::edit::{Edit, Old};
 use editing::facts::{Face, Seen};
 use editing::pace::{self, Pace};
+use editing::places::Place;
 use editing::plan::{WHOLE, Window, framed, whole};
 use ffskill::state::{die, die_hint, note, st};
 use senses::voice;
@@ -287,9 +288,13 @@ fn frame_for(w: &Wish, (sw, sh): (f64, f64)) -> ((u32, u32), Fit) {
     let own = sw / sh;
     // a size that is asked for in full is a shape already
     let full = matches!(w.size, Some(Size::Exact(..)));
-    let asked = w
-        .shape
-        .or_else(|| w.place.filter(|_| !full).and_then(|p| shape_of(p.frame)));
+    // every place takes an upright picture as it is: it is not cut down to a square there
+    let upright = |p: &Place| sw < sh && shape_of(p.frame).is_some_and(|f| f.0 >= f.1);
+    let asked = w.shape.or_else(|| {
+        w.place
+            .filter(|p| !full && !upright(p))
+            .and_then(|p| shape_of(p.frame))
+    });
     let ratio = asked.map_or(own, |s| s.0 as f64 / s.1 as f64);
     let size = match w.size {
         Some(Size::Exact(a, b)) => (even(a as f64), even(b as f64)),
@@ -304,8 +309,9 @@ fn frame_for(w: &Wish, (sw, sh): (f64, f64)) -> ((u32, u32), Fit) {
         None => {
             let (a, b) = inside(sw, sh, ratio);
             match asked.and_then(usual) {
-                // the size such a frame is delivered in, unless that only blows a small picture up
-                Some(u) if w.place.is_some() || u.0 as f64 <= 2.0 * a => u,
+                // the size such a frame is delivered in (1080x1920 from 720p on), unless that only blows a
+                // small picture up
+                Some(u) if w.place.is_some() || u.0 as f64 <= 3.0 * a => u,
                 _ => (even(a), even(b)),
             }
         }

@@ -107,20 +107,21 @@ fn pieces(line: &str) -> Result<Vec<Piece>, String> {
                     "{c}{name} is not known here: write out what it stands for"
                 ));
             }
+            // at the end of a line it says that the next one belongs to it, on every system
+            (None | Some('"'), '\\') if matches!(it.peek(), Some('\n' | '\r')) => {
+                it.next_if_eq(&'\r');
+                it.next_if_eq(&'\n');
+            }
             // a Windows path is no escape
             (None | Some('"'), '\\') if cfg!(windows) && it.peek() != Some(&'"') => {
                 word.get_or_insert_default().push(c)
             }
             (None, '\\') => match it.next() {
-                Some('\n') | None => {}
-                Some('\r') => {
-                    it.next_if_eq(&'\n');
-                }
+                None => {}
                 Some(c) => word.get_or_insert_default().push(c),
             },
             (Some('"'), '\\') => match it.next() {
                 Some(c @ ('"' | '\\' | '$' | '`')) => word.get_or_insert_default().push(c),
-                Some('\n') => {}
                 Some(c) => word.get_or_insert_default().extend(['\\', c]),
                 None => {}
             },

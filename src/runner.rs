@@ -2348,6 +2348,19 @@ fn sweep_siblings(d: &str, stem: &str, ext: &str) {
     }
 }
 
+/// What a run that was killed, and could not clean up after itself, has left beside `output`: its hidden file, and
+/// the lock nobody holds any more.
+pub fn sweep_left(output: &str) {
+    let base = basename(output);
+    let ext = ext_of(&base);
+    sweep_siblings(&dirname(output), &base[..base.len() - ext.len()], &ext);
+    let lock = path_join(&dirname(output), &format!(".{base}.ffskill-lock"));
+    if Path::new(&lock).exists() {
+        // taken over, since its owner is gone, and given back
+        drop(Lock::acquire(output));
+    }
+}
+
 pub fn reserve_sibling(output: &str) -> String {
     let base = basename(output);
     let ext = ext_of(&base);

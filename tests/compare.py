@@ -4972,7 +4972,7 @@ def main() -> int:
     for t in tools:
         if not (Path(args.py).resolve() / "scripts" / f"{t}.py").exists():
             sys.exit(f"not found: {t}.py in {args.py}")
-    work = Path(tempfile.mkdtemp(prefix="ffskill-compare-"))
+    work = Path(tempfile.mkdtemp(prefix="ffskill-compare-")).resolve()  # as the tools say it: no RUNNER~1
     rs = named_tools(rs, work / "tools")
     total, failures = 0, 0
     if "probe" in tools:

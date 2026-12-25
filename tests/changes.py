@@ -36,7 +36,7 @@ def listen(cmd, stdout, stderr):
     except ValueError:
         said = stdout.splitlines()
     for line in said + [ln for ln in stderr.splitlines() if not re.match(r"\s*(\[dry-run\] )?\$ ", ln)]:
-        if re.search(r"\b(None|True|False)\b|Traceback", line):
+        if re.search(r"\b(None|True|False)\b|Traceback", line.replace("word_timestamps=True", "")):  # that is an option of another program
             OF_PYTHON.setdefault(line[:200], " ".join(map(str, cmd))[-160:])
 
 
@@ -399,6 +399,15 @@ def _either(text):
 def _sayings(tool, text):
     """A sentence of 4.x."""
     text = _either(text)
+    if re.search("None|True|False", text):  # Python's own words, in ordinary ones
+        for was, now_ in (("None NonexNone @ None None", "no picture"), ("audio None Nonech", "no sound"), ("Nones, ", "length unknown, "),
+                          ("largest unchanged window None dB", "no unchanged window"), ("plan done: None", "plan done"),
+                          ("karaoke=True", "karaoke=yes"), ("karaoke=False", "karaoke=no"), ("got True", "got true"), ("got bool True", "got bool true"),
+                          ("got False", "got false"), ("got bool False", "got bool false"), ("transfer=None", "transfer=unknown"),
+                          ("primaries=None", "primaries=unknown"), ("dolby_vision=None", "dolby_vision=unknown"), ("dolby_vision=True", "dolby_vision=yes"),
+                          ("dolby_vision=False", "dolby_vision=no"), (", None/None, ", ", unknown/unknown, "), ("audio None ", "audio unknown "),
+                          ("ffmpeg-skill: None (a", "ffmpeg-skill: nothing (a"), (" x None", " x nothing"), ("got None", "got nothing")):
+            text = text.replace(was, now_)
     if tool in ("join", "render", "batch"):
         text = re.sub(r" at #\d+(?:, #\d+)*", lambda m: f", {m[0].count('#')} times", text)
         text = re.sub(r"(?<![\w.])#\d+ (?=\S)", "", text)

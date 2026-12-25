@@ -56,6 +56,15 @@ fn paint(solid: f32) -> PixmapPaint {
     }
 }
 
+/// How wide a canvas is that fills `width` when it is drawn `k` times as big.
+fn wider(width: u32, k: f32) -> u32 {
+    if k < 1.0 {
+        ((width as f32 / k) as u32).next_multiple_of(2)
+    } else {
+        width
+    }
+}
+
 /// `p` drawn `size` times as big around its middle, `solid` seen through.
 fn scaled(p: &Pixmap, size: f32, solid: f32) -> Pixmap {
     let mut out = blank((p.width(), p.height()));
@@ -77,8 +86,9 @@ pub fn picture(set: &Set, look: &Look, active: Option<usize>, letters: &mut Lett
     let mut before = 0;
     for (i, (line, k)) in set.lines.iter().enumerate() {
         let y = first + i as f32 * look.step();
-        let mut on = blank(set.size);
-        let x = (w - line.width) / 2.0;
+        // one that is drawn smaller needs room at its full size first
+        let mut on = blank((wider(set.size.0, *k), set.size.1));
+        let x = (on.width() as f32 - line.width) / 2.0;
         if let Some(ink) = look.plate {
             let (s, side) = (style.size, style.size * 0.32);
             plate(
@@ -101,7 +111,7 @@ pub fn picture(set: &Set, look: &Look, active: Option<usize>, letters: &mut Lett
         let (cx, cy) = (w / 2.0, y - style.size * 0.36);
         let t = Transform::from_translate(cx, cy)
             .pre_scale(*k, *k)
-            .pre_translate(-cx, -cy);
+            .pre_translate(-(on.width() as f32) / 2.0, -cy);
         let t = if *k < 1.0 { t } else { Transform::identity() };
         p.draw_pixmap(0, 0, on.as_ref(), &paint(1.0), t, None);
         before += line.words.len();
@@ -228,8 +238,8 @@ pub fn title_picture(title: &Title, letters: &mut Letters) -> Pixmap {
     for (i, l) in title.lines.iter().enumerate() {
         let line = letters.line(&[l], &title.style);
         let k = (title.widest / line.width.max(1.0)).min(1.0);
-        let mut on = blank(size);
-        let x = (size.0 as f32 - line.width) / 2.0;
+        let mut on = blank((wider(size.0, k), size.1));
+        let x = (on.width() as f32 - line.width) / 2.0;
         let y = around + (i as f32 + 0.5) * title.step() + s * 0.36;
         let white = Ink(255, 255, 255, 1.0);
         plate(
@@ -245,7 +255,7 @@ pub fn title_picture(title: &Title, letters: &mut Letters) -> Pixmap {
         let (cx, cy) = (size.0 as f32 / 2.0, y - s * 0.36);
         let t = Transform::from_translate(cx, cy)
             .pre_scale(k, k)
-            .pre_translate(-cx, -cy);
+            .pre_translate(-(on.width() as f32) / 2.0, -cy);
         full.draw_pixmap(0, 0, on.as_ref(), &paint(1.0), t, None);
     }
     full
@@ -331,4 +341,39 @@ pub fn block_film(b: &Block, frames: u64, rate: (u32, u32), out: &str) {
         reel.show(&scaled(&b.picture, 1.0, solid), 1);
     }
     reel.finish();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editing::pages::Unit;
+
+    /// A word wider than the frame is drawn smaller, all of it: its ends used to be cut off first.
+    #[test]
+    fn a_word_drawn_smaller_keeps_its_ends() {
+        let frame = Frame {
+            width: 400,
+            height: 720,
+            rate: (25, 1),
+            frames: 25,
+        };
+        let look = Look::named("plain", 40.0);
+        let mut letters = Letters::new("en", &[]);
+        let page = Page {
+            start: 0.0,
+            end: 1.0,
+            lines: vec![vec![Unit {
+                text: "M".repeat(20),
+                start: 0.0,
+                end: 1.0,
+            }]],
+        };
+        let set = set(&page, &frame, &look, 0.8, &mut letters);
+        assert!(set.lines[0].1 < 0.7, "it has to be drawn smaller");
+        let p = picture(&set, &look, None, &mut letters);
+        let mut seen = (p.width(), 0, p.height(), 0);
+        widen(&p, &mut seen);
+        let wide = seen.1 as f32 - seen.0 as f32;
+        assert!((300.0..=330.0).contains(&wide), "{wide} of 320");
+    }
 }

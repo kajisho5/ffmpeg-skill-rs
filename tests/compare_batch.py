@@ -573,6 +573,11 @@ def _said(stderr: str, d: Path):
     return out
 
 
+def _here(text: str, d: Path, name=""):
+    """`<d>` as this case's folder; in JSON a Windows path's backslashes are doubled."""
+    return text.replace("<d>", json.dumps(str(d))[1:-1] if name.endswith(".json") else str(d))
+
+
 def _put(d: Path, fx: Path, spec: str):
     """`path` (the fixture of its name), `path=fixture`, `path=text`, `path->target` (a link)."""
     if "->" in spec and "=" not in spec:
@@ -587,7 +592,7 @@ def _put(d: Path, fx: Path, spec: str):
     if source and "\n" not in source and len(source) < 100 and "/" not in source and (fx / source).is_file():
         shutil.copy2(fx / source, to)
     else:
-        to.write_text(text.replace("<d>", str(d)), encoding="utf-8")
+        to.write_text(_here(text, d, name), encoding="utf-8")
 
 
 def _act(d: Path, fx: Path, what: str) -> bool:
@@ -664,7 +669,7 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
     for name, body in files.items():
         text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
         (d / name).parent.mkdir(parents=True, exist_ok=True)
-        (d / name).write_text(text.replace("<d>", str(d)), encoding="utf-8")
+        (d / name).write_text(_here(text, d, name), encoding="utf-8")
     runs = argv if isinstance(argv, list) and argv and isinstance(argv[0], list) else [argv]
     seen, had = [], {str(p.relative_to(d)) for p in (d / "outside").rglob("*")}
     for run in runs:
@@ -675,7 +680,7 @@ def run_case(base, new, files, tree, argv, d: Path, fx: Path):
         env.update(OMP_NUM_THREADS="1", TMPDIR=str(d / "tmp"))
         cmd, cwd, as_json = list(base), d, "NOJSON" not in run
         for a in run:
-            a = a.replace("<d>", str(d))
+            a = _here(a, d, ".json" if "=[" in a else "")
             if a.startswith("ENV:"):
                 k, _, v = a[4:].partition("=")
                 env[k] = v

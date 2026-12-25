@@ -3729,7 +3729,7 @@ pub fn main() {
             "wrote {ass_path} ({} cues, animate={}, karaoke={})",
             cues_for_ass.len(),
             c.animate,
-            if c.karaoke { "True" } else { "False" }
+            if c.karaoke { "yes" } else { "no" }
         ));
         c.ass = Some(ass_path);
         generated_ass = true;

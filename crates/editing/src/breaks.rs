@@ -155,6 +155,32 @@ pub fn pieces(text: &str, lang: &str) -> Vec<String> {
     out
 }
 
+/// `piece`, which no line has room for, in the smallest pieces a line may still break between: each letter
+/// but a mark that may not begin a line, or one that belongs to the letter before it. The last way out:
+/// a word broken anywhere can be read, one that runs out of the picture cannot.
+pub fn apart(piece: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut last = ' ';
+    for c in piece.chars() {
+        let stays =
+            never_first(c) || never_last(last) || joins_previous(last, c) || c.is_whitespace();
+        match out.last_mut() {
+            Some(l) if stays => l.push(c),
+            _ => out.push(c.into()),
+        }
+        last = c;
+    }
+    out
+}
+
+/// Whether a line breaks inside `piece`, `wide` where there is room for `widest`. Writing that has no spaces
+/// between its words does; a long word of the others is drawn smaller, down to half of its size.
+pub fn has_to_break(piece: &str, wide: f32, widest: f32) -> bool {
+    let whole = |c: &char| matches!(c, '\u{1100}'..='\u{11ff}' | '\u{ac00}'..='\u{d7a3}');
+    let one = !script_of(piece).is_empty() || piece.chars().any(|c| whole(&c));
+    wide > if one { widest } else { 2.0 * widest }
+}
+
 /// `text` cut into its words, spaces kept at the end of the word before. Japanese has a model of its
 /// own for this; Chinese and Thai are cut at their phrases, which are close to words.
 pub fn words(text: &str, lang: &str) -> Vec<String> {
@@ -209,6 +235,16 @@ mod tests {
         let w = words("今日は三つの例を紹介しますね。", "ja");
         assert_eq!(w.concat(), "今日は三つの例を紹介しますね。");
         assert!(w.len() > 4 && w[0] == "今日", "{w:?}");
+    }
+
+    #[test]
+    fn a_word_no_line_has_room_for_comes_apart_between_letters() {
+        assert_eq!(apart("看看效果。"), ["看", "看", "效", "果。"]);
+        assert_eq!(apart("「東京」へ"), ["「東", "京」", "へ"]);
+        assert_eq!(apart("걷는지 "), ["걷", "는", "지 "]);
+        assert!(has_to_break("이영상에서", 11.0, 10.0));
+        assert!(!has_to_break("Donaudampfschiff", 19.0, 10.0));
+        assert!(has_to_break("https://example.com/a/b/c", 21.0, 10.0));
     }
 
     #[test]
