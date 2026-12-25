@@ -96,10 +96,12 @@ def call(rnd, all_, tool):
 def wrong(program, words, base, at, env):
     shutil.copytree(base, at)
     try:
-        r = subprocess.run([program, *words], cwd=at, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60, env=env)
+        r = subprocess.run([program, *words], cwd=at, capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=120, env=env)
         said = r.stdout + r.stderr
         if r.returncode < 0 or "internal error" in said or "INTERNAL_ERROR" in said or "panicked at" in said:
             return "a defect: " + (re.search(r"panicked at [^\n]*\n[^\n]*|internal error[^\n]*", said) or [f"signal {-r.returncode}"])[0]
+        if r.returncode == 124:
+            return f"{words[0]} runs on: more than half a minute for a second of video"
         if "--json" in words and r.returncode != 2:
             try:
                 doc = json.loads(r.stdout)
@@ -114,7 +116,7 @@ def wrong(program, words, base, at, env):
             return f"exit {r.returncode} without a word"
         return None
     except subprocess.TimeoutExpired:
-        return "still running after a minute"
+        return "still running after two minutes"
     finally:
         shutil.rmtree(at, ignore_errors=True)
 
@@ -135,7 +137,7 @@ def main() -> int:
     base = Path(a.keep) if a.keep else work / "base"
     base.mkdir(parents=True, exist_ok=True)
     files(base)
-    env = dict(os.environ, FFMPEG_SKILL_CACHE="off")
+    env = dict(os.environ, FFMPEG_SKILL_CACHE="off", FFMPEG_SKILL_TIMEOUT="30")  # it stops its own ffmpeg then
     rnd = random.Random(a.seed)
     calls = [call(rnd, all_, names[i % len(names)]) for i in range(a.count)]
     seen, bad = {}, 0
@@ -143,7 +145,7 @@ def main() -> int:
         for words, why in zip(calls, pool.map(lambda n: wrong(program, n[1], base, work / str(n[0]), env), enumerate(calls))):
             if why:
                 bad += 1
-                kind = re.sub(r"\d+", "N", why)[:120]
+                kind = words[0] + re.sub(r"\d+", "N", why)[:120]
                 seen[kind] = seen.get(kind, 0) + 1
                 if seen[kind] <= 2:
                     print(f"WRONG {json.dumps(words, ensure_ascii=False)[:600]}\n      {why[:400]}", flush=True)

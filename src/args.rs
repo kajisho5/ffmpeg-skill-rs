@@ -606,6 +606,12 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
     if let (Some(ch), Val::Str(s)) = (&o.choices, &v)
         && !ch.contains(&s.as_str())
     {
+        let small = s.trim().to_lowercase();
+        let same = ALSO.iter().find(|(name, _)| *name == small);
+        let same = same.map_or(small.as_str(), |(_, choice)| choice);
+        if ch.contains(&same) {
+            return Val::Str(same.into());
+        }
         let list: Vec<String> = ch.iter().map(|c| repr(c)).collect();
         usage_error(
             tool,
@@ -619,6 +625,18 @@ fn convert(tool: &str, o: &Opt, raw: &str, json_mode: bool) -> Val {
     }
     v
 }
+
+/// Names of the same thing that people and models write for a choice.
+const ALSO: [(&str, &str); 8] = [
+    ("h265", "hevc"),
+    ("h.265", "hevc"),
+    ("x265", "hevc"),
+    ("libx265", "hevc"),
+    ("h.264", "h264"),
+    ("avc", "h264"),
+    ("x264", "h264"),
+    ("libx264", "h264"),
+];
 
 /// Parse argv as the tool's argparse would; `opts` is every option in the parser's order.
 pub fn parse(tool: &str, opts: &[Opt]) -> Parsed {

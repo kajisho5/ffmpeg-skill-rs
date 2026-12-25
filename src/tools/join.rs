@@ -589,6 +589,10 @@ pub fn main() {
         channels: a.int("channels"),
         quality_given,
     };
+    c.sample_rate
+        .into_iter()
+        .filter(|r| *r != 0)
+        .for_each(super::audio::sample_rate_in_range);
     let cut_flag = if c.audio_lead.is_some() {
         Some("--audio-lead")
     } else if c.audio_lag.is_some() {
@@ -1646,6 +1650,9 @@ fn join_video(
         &c.preset,
     ));
     cmd.extend(aac_args());
+    if let Some(r) = c.sample_rate.filter(|r| *r != 0) {
+        cmd.extend(["-ar".into(), r.to_string()]);
+    }
     cmd.push(output.clone());
     run_ffmpeg(cmd, true);
     let mut expected = book.unpending_length(&lens, d);

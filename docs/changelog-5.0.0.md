@@ -47,6 +47,8 @@ call, and the file is measured after it is written. Everything 5.0 does another 
 - A second sound track that is left out is named by every command (#935, #939).
 - A mono cutaway in a 5.1 video is heard where it is placed (#947).
 - `render --init` and `--write-project` write nothing in a dry run (#942); six more from #940.
+- `join --sample-rate` counts for videos too; a time over a thousand hours or a sample rate nothing plays is refused at once
+  instead of running for days; `h265` is taken for `hevc`.
 - Thai, Hindi and other stacked scripts are shaped in every caption (#879); emoji are drawn in colour.
 - Beats: other tempos that fit are named (#887, #895). GIF: frame rate, dither and palette size (#889, #892).
 - Chapters follow a change of speed; interlaced and 10-bit sources are named (#696, #894).

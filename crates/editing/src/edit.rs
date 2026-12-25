@@ -352,6 +352,11 @@ fn stretches(v: &Value) -> Option<Vec<(f64, f64)>> {
 
 /// `12.5`, `1:30`, `1:02:03.5`, `1m30s`: a moment in seconds.
 pub fn time(text: &str) -> Option<f64> {
+    // nothing here is a thousand hours long; a photo for 1e9 seconds would be written for days
+    read(text).filter(|t| *t <= 3.6e6)
+}
+
+fn read(text: &str) -> Option<f64> {
     if let Some(t) = crate::clock::with_units(text) {
         return Some(t);
     }

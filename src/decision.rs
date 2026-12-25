@@ -1076,10 +1076,10 @@ pub fn time_arg_in(value: &str, flag: &str, fps: Option<f64>, source: Option<&Va
                     crate::py::repr(value)
                 ));
             }
-            // 1e308 s overflowed a frame count
-            if t.abs() > 2f64.powi(53) / 1000.0 {
+            // `pad --start 1e9` would write black for days
+            if t.abs() > 3.6e6 {
                 crate::state::die(format!(
-                    "{flag} {} is past 9007199254740 s, where a time is no longer held to the millisecond",
+                    "{flag} {} is more than a thousand hours: no file here is that long",
                     crate::py::repr(value)
                 ));
             }

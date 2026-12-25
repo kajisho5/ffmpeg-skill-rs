@@ -193,6 +193,20 @@ def every_time_is_written_in_any_way(run):
 
 
 @case
+def nothing_is_made_without_an_end(run):
+    for words, says in (("pad a.mp4 -o o.mp4 --start 1e9", "thousand hours"), ("loudness a.mp4 -o o.mp4 --sample-rate 50", "1000..768000"),
+                        ("join a.mp4 b.mp4 -o o.mp4 --sample-rate 50", "1000..768000"), ("audio a.mp4 -o o.mp4 --sample-rate 50", "1000..768000")):
+        assert says in run(words, fails=1)["error"]["message"], words
+
+
+@case
+def what_is_asked_for_is_done(run):
+    # 4.x wrote 48000 whatever was said, as soon as there was a picture
+    assert run("join a.mp4 b.mp4 -o o.mp4 --sample-rate 22050")["probe"]["audio"]["sample_rate"] == 22050
+    assert run("fit a.mp4 -o o.mp4 --width 160 --codec H265")["probe"]["video"]["codec"] == "hevc"
+
+
+@case
 def a_number_may_have_its_unit(run):
     for words in ("audio a.mp4 -o o.mp4 --gain -3dB", "fit a.mp4 -o o.mp4 --width 160px", "speedramp a.mp4 -o o.mp4 --speed 2x",
                   "loudness a.mp4 -o o.mp4 --lufs -16LUFS", "fit a.mp4 -o o.mp4 --fps 25fps"):

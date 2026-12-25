@@ -664,6 +664,8 @@ pub fn main() {
             "--sample-rate must be a positive number of Hz, got {s}"
         ));
     }
+    let given = args.sample_rate.into_iter();
+    given.for_each(super::audio::sample_rate_in_range);
     if plan.is_some() && output_arg.is_some() {
         die(
             "--versions writes one file per target, named <name>_loudnorm_<target>.<ext>; it does not take -o",

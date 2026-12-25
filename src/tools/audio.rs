@@ -73,7 +73,17 @@ const GAIN_LEVEL_FLAGS: [&str; 16] = [
     "eq_file",
 ];
 const PAN_LAWS: [f64; 4] = [-3.0, -4.5, -6.0, 0.0];
-const SAMPLE_RATE_RANGE: (i128, i128) = (1000, 768000);
+pub const SAMPLE_RATE_RANGE: (i128, i128) = (1000, 768000);
+
+/// `--sample-rate` of any tool: FFmpeg works for ever towards 50 Hz, and no player takes it.
+pub fn sample_rate_in_range(sr: i128) {
+    if !(SAMPLE_RATE_RANGE.0 <= sr && sr <= SAMPLE_RATE_RANGE.1) {
+        die(format!(
+            "--sample-rate must be {}..{} Hz, got {sr}",
+            SAMPLE_RATE_RANGE.0, SAMPLE_RATE_RANGE.1
+        ));
+    }
+}
 const OPUS_DECODED_RATE: i64 = 48000;
 const TRACK_CONTAINERS: [&str; 3] = [".mov", ".mkv", ".mp4"];
 const TRACK_REFUSED: [&str; 34] = [
@@ -2188,14 +2198,7 @@ pub fn main() {
         }
     }
     let sample_rate = a.i("sample_rate");
-    if let Some(sr) = sample_rate
-        && !(SAMPLE_RATE_RANGE.0 <= sr && sr <= SAMPLE_RATE_RANGE.1)
-    {
-        die(format!(
-            "--sample-rate must be {}..{} Hz, got {sr}",
-            SAMPLE_RATE_RANGE.0, SAMPLE_RATE_RANGE.1
-        ));
-    }
+    sample_rate.into_iter().for_each(sample_rate_in_range);
     let channel = a.i("channel");
     let downmix = a.b("downmix");
     if let Some(c) = channel {
